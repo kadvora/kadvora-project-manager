@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   Building2,
@@ -52,7 +52,7 @@ import type {
   RunRecord,
 } from "../types";
 import type { HirePreset } from "./DelegateModal";
-import { OfficeCat, PixelChibi, PixelOfficeBackdrop } from "./OfficePixelArt";
+import { OfficeCat, OfficeRoomHotspots, PixelChibi, PixelOfficeBackdrop } from "./OfficePixelArt";
 import { OfficePopupModal, type OfficeHotspotKind } from "./OfficePopupModal";
 
 interface Office2DProps {
@@ -63,6 +63,7 @@ interface Office2DProps {
   projects: ProjectRecord[];
   providers: ProviderStatus[];
   selectedProjectId: string;
+  selectedRunId?: string | null;
   archivedCount: number;
   onRestoreArchived: () => void;
   onSelectProject: (projectId: string) => void;
@@ -91,6 +92,7 @@ export function Office2D({
   projects,
   providers,
   selectedProjectId,
+  selectedRunId = null,
   archivedCount,
   onRestoreArchived,
   onSelectProject,
@@ -104,6 +106,18 @@ export function Office2D({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [hoveredHotspot, setHoveredHotspot] = useState<OfficeHotspotKind>(null);
   const [activeHotspot, setActiveHotspot] = useState<OfficeHotspotKind>(null);
+
+  const handleEnterHotspot = useCallback((kind: Exclude<OfficeHotspotKind, null>) => {
+    setHoveredHotspot(kind);
+  }, []);
+
+  const handleLeaveHotspot = useCallback((kind: Exclude<OfficeHotspotKind, null>) => {
+    setHoveredHotspot((prev) => (prev === kind ? null : prev));
+  }, []);
+
+  const handleClickHotspot = useCallback((kind: Exclude<OfficeHotspotKind, null>) => {
+    setActiveHotspot(kind);
+  }, []);
   const [savingAutonomy, setSavingAutonomy] = useState(false);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [dayMode, setDayMode] = useState<DayMode>(() => {
@@ -583,9 +597,13 @@ export function Office2D({
                 clockHours={clockDate.getHours()}
                 clockMinutes={clockDate.getMinutes()}
                 occupiedDeskIndices={occupiedDesks}
+              />
+
+              <OfficeRoomHotspots
                 hoveredHotspot={hoveredHotspot}
-                onHoverHotspot={setHoveredHotspot}
-                onClickHotspot={setActiveHotspot}
+                onHoverHotspot={handleEnterHotspot}
+                onLeaveHotspot={handleLeaveHotspot}
+                onClickHotspot={handleClickHotspot}
               />
 
               {/* Resident live Director (your active orchestrator chat) seated in Despacho Director */}
@@ -689,8 +707,10 @@ export function Office2D({
             )}
             <button
               type="button"
+              onMouseEnter={() => handleEnterHotspot("kanban")}
+              onMouseLeave={() => handleLeaveHotspot("kanban")}
               onClick={() => setActiveHotspot("kanban")}
-              className="pointer-events-auto absolute inline-flex items-center gap-1 rounded border border-sky-400/75 bg-neutral-950/92 px-2 py-0.5 font-mono text-[10.5px] font-bold text-sky-200 shadow hover:bg-sky-900 transition"
+              className="pointer-events-auto absolute inline-flex items-center gap-1 rounded border border-sky-400/75 bg-neutral-950/92 px-2 py-0.5 font-mono text-[10.5px] font-bold text-sky-200 shadow hover:bg-sky-900 transition-colors"
               style={{ left: "19.2%", top: "10.3%" }}
             >
               <KanbanSquare className="h-3 w-3 shrink-0" />
@@ -698,8 +718,10 @@ export function Office2D({
             </button>
             <button
               type="button"
+              onMouseEnter={() => handleEnterHotspot("lessons")}
+              onMouseLeave={() => handleLeaveHotspot("lessons")}
               onClick={() => setActiveHotspot("lessons")}
-              className="pointer-events-auto absolute inline-flex items-center gap-1 rounded border border-amber-400/65 bg-neutral-950/92 px-2 py-0.5 font-mono text-[10.5px] font-bold text-amber-200 shadow hover:bg-amber-900 transition"
+              className="pointer-events-auto absolute inline-flex items-center gap-1 rounded border border-amber-400/65 bg-neutral-950/92 px-2 py-0.5 font-mono text-[10.5px] font-bold text-amber-200 shadow hover:bg-amber-900 transition-colors"
               style={{ left: "2.2%", top: "19.4%" }}
             >
               <BookOpen className="h-3 w-3 shrink-0" />
@@ -709,11 +731,15 @@ export function Office2D({
             {/* ROOM 2: SALA DE REUNIONES */}
             <button
               type="button"
+              onMouseEnter={() => handleEnterHotspot("contracts")}
+              onMouseLeave={() => handleLeaveHotspot("contracts")}
               onClick={() => setActiveHotspot("contracts")}
-              className="pointer-events-auto absolute -translate-x-1/2 inline-flex items-center gap-1 rounded border border-teal-400/70 bg-neutral-950/92 px-2 py-0.5 font-mono text-[10.5px] font-bold text-teal-200 shadow hover:bg-teal-900 transition whitespace-nowrap"
+              className={`pointer-events-auto absolute -translate-x-1/2 inline-flex items-center gap-1.5 rounded-lg border-2 border-indigo-400 px-2.5 py-0.5 font-mono text-[10.5px] font-bold text-indigo-200 shadow-lg transition-colors whitespace-nowrap ${
+                hoveredHotspot === "contracts" ? "bg-indigo-950" : "bg-neutral-950/95 hover:bg-indigo-950"
+              }`}
               style={{ left: "40.5%", top: "10.3%" }}
             >
-              <MessageSquare className="h-3 w-3 shrink-0" />
+              <MessageSquare className="h-3.5 w-3.5 shrink-0" />
               {t("office.hotspot.boardAndChat")}
             </button>
 
@@ -721,9 +747,11 @@ export function Office2D({
             {extraSecurityRunsCount > 0 && (
               <button
                 type="button"
+                onMouseEnter={() => handleEnterHotspot("security")}
+                onMouseLeave={() => handleLeaveHotspot("security")}
                 onClick={() => setActiveHotspot("security")}
                 title={t("office.hotspot.extraSecurityTitle")}
-                className="pointer-events-auto absolute rounded border border-rose-400/75 bg-neutral-950/95 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-200 shadow hover:bg-rose-950 transition whitespace-nowrap"
+                className="pointer-events-auto absolute rounded border border-rose-400/75 bg-neutral-950/95 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-200 shadow hover:bg-rose-950 transition-colors whitespace-nowrap"
                 style={{ left: "54.4%", top: "9.8%" }}
               >
                 {t("office.hotspot.extraInRoom", { count: extraSecurityRunsCount })}
@@ -731,8 +759,12 @@ export function Office2D({
             )}
             <button
               type="button"
+              onMouseEnter={() => handleEnterHotspot("security")}
+              onMouseLeave={() => handleLeaveHotspot("security")}
               onClick={() => setActiveHotspot("security")}
-              className="pointer-events-auto absolute -translate-x-1/2 inline-flex items-center gap-1.5 rounded-lg border-2 border-rose-400 bg-neutral-950/95 px-2.5 py-0.5 font-mono text-[10.5px] font-bold text-rose-200 shadow-lg hover:scale-105 hover:bg-rose-950 transition whitespace-nowrap"
+              className={`pointer-events-auto absolute -translate-x-1/2 inline-flex items-center gap-1.5 rounded-lg border-2 border-rose-400 px-2.5 py-0.5 font-mono text-[10.5px] font-bold text-rose-200 shadow-lg transition-colors whitespace-nowrap ${
+                hoveredHotspot === "security" ? "bg-rose-950" : "bg-neutral-950/95 hover:bg-rose-950"
+              }`}
               style={{ left: "65.0%", top: "36.8%" }}
             >
               <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
@@ -742,8 +774,12 @@ export function Office2D({
             {/* ROOM 4: CONTABILIDAD */}
             <button
               type="button"
+              onMouseEnter={() => handleEnterHotspot("accounting")}
+              onMouseLeave={() => handleLeaveHotspot("accounting")}
               onClick={() => setActiveHotspot("accounting")}
-              className="pointer-events-auto absolute -translate-x-1/2 inline-flex items-center gap-1.5 rounded-lg border-2 border-emerald-400 bg-neutral-950/95 px-2.5 py-0.5 font-mono text-[10.5px] font-bold text-emerald-200 shadow-lg hover:scale-105 hover:bg-emerald-900 transition whitespace-nowrap"
+              className={`pointer-events-auto absolute -translate-x-1/2 inline-flex items-center gap-1.5 rounded-lg border-2 border-emerald-400 px-2.5 py-0.5 font-mono text-[10.5px] font-bold text-emerald-200 shadow-lg transition-colors whitespace-nowrap ${
+                hoveredHotspot === "accounting" ? "bg-emerald-950" : "bg-neutral-950/95 hover:bg-emerald-950"
+              }`}
               style={{ left: "87.8%", top: "34.4%" }}
             >
               <Coins className="h-3.5 w-3.5 shrink-0" />
@@ -755,7 +791,7 @@ export function Office2D({
               <button
                 type="button"
                 onClick={() => setActiveHotspot("kanban")}
-                className="pointer-events-auto absolute rounded border border-sky-400/75 bg-neutral-950/92 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-200 shadow hover:bg-sky-900 transition whitespace-nowrap"
+                className="pointer-events-auto absolute rounded border border-sky-400/75 bg-neutral-950/92 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-200 shadow hover:bg-sky-900 transition-colors whitespace-nowrap"
                 style={{ left: "1.9%", top: "54.2%" }}
                 title={t("office.hotspot.hiddenActiveTitle")}
               >
@@ -767,9 +803,11 @@ export function Office2D({
             {extraQaRunsCount > 0 && (
               <button
                 type="button"
+                onMouseEnter={() => handleEnterHotspot("qa")}
+                onMouseLeave={() => handleLeaveHotspot("qa")}
                 onClick={() => setActiveHotspot("qa")}
                 title={t("office.hotspot.extraQaTitle")}
-                className="pointer-events-auto absolute rounded border border-cyan-400/75 bg-neutral-950/95 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-200 shadow hover:bg-cyan-950 transition whitespace-nowrap"
+                className="pointer-events-auto absolute rounded border border-cyan-400/75 bg-neutral-950/95 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-200 shadow hover:bg-cyan-950 transition-colors whitespace-nowrap"
                 style={{ left: "44.8%", top: "59.8%" }}
               >
                 {t("office.hotspot.extraInRoom", { count: extraQaRunsCount })}
@@ -777,8 +815,12 @@ export function Office2D({
             )}
             <button
               type="button"
+              onMouseEnter={() => handleEnterHotspot("qa")}
+              onMouseLeave={() => handleLeaveHotspot("qa")}
               onClick={() => setActiveHotspot("qa")}
-              className="pointer-events-auto absolute -translate-x-1/2 inline-flex items-center gap-1.5 rounded-lg border-2 border-cyan-400 bg-neutral-950/95 px-2.5 py-0.5 font-mono text-[10.5px] font-bold text-cyan-200 shadow-lg hover:scale-105 hover:bg-cyan-950 transition whitespace-nowrap"
+              className={`pointer-events-auto absolute -translate-x-1/2 inline-flex items-center gap-1.5 rounded-lg border-2 border-cyan-400 px-2.5 py-0.5 font-mono text-[10.5px] font-bold text-cyan-200 shadow-lg transition-colors whitespace-nowrap ${
+                hoveredHotspot === "qa" ? "bg-cyan-950" : "bg-neutral-950/95 hover:bg-cyan-950"
+              }`}
               style={{ left: "53.5%", top: "89.2%" }}
             >
               <FlaskConical className="h-3.5 w-3.5 shrink-0" />
@@ -788,8 +830,12 @@ export function Office2D({
             {/* ROOM 7: RRHH */}
             <button
               type="button"
+              onMouseEnter={() => handleEnterHotspot("hr")}
+              onMouseLeave={() => handleLeaveHotspot("hr")}
               onClick={() => setActiveHotspot("hr")}
-              className="pointer-events-auto absolute -translate-x-1/2 inline-flex items-center gap-1.5 rounded-lg border-2 border-violet-400 bg-neutral-950/95 px-2.5 py-0.5 font-mono text-[10.5px] font-bold text-violet-200 shadow-lg hover:scale-105 hover:bg-violet-900 transition whitespace-nowrap"
+              className={`pointer-events-auto absolute -translate-x-1/2 inline-flex items-center gap-1.5 rounded-lg border-2 border-violet-400 px-2.5 py-0.5 font-mono text-[10.5px] font-bold text-violet-200 shadow-lg transition-colors whitespace-nowrap ${
+                hoveredHotspot === "hr" ? "bg-violet-950" : "bg-neutral-950/95 hover:bg-violet-950"
+              }`}
               style={{ left: "71.9%", top: "89.2%" }}
             >
               <UserPlus className="h-3.5 w-3.5 shrink-0" />
@@ -800,11 +846,12 @@ export function Office2D({
             {hiddenLoungeCount > 0 && (
               <button
                 type="button"
-                onClick={() => setActiveHotspot("kanban")}
-                className="pointer-events-auto absolute rounded border border-orange-400/75 bg-neutral-950/95 px-2 py-0.5 font-mono text-[10px] font-bold text-orange-200 shadow hover:bg-orange-950 transition whitespace-nowrap"
+                onClick={() => setActiveHotspot("cafe")}
+                className="pointer-events-auto absolute inline-flex items-center gap-1 rounded border border-orange-400/75 bg-neutral-950/95 px-2 py-0.5 font-mono text-[10px] font-bold text-orange-200 shadow hover:bg-orange-950 transition-colors whitespace-nowrap"
                 style={{ left: "81.8%", top: "54.2%" }}
                 title={t("office.hotspot.hiddenLoungeTitle", { count: hiddenLoungeCount })}
               >
+                <Coffee className="h-3 w-3 shrink-0" />
                 {t("office.hotspot.extraHistory", { count: hiddenLoungeCount })}
               </button>
             )}
@@ -872,7 +919,7 @@ export function Office2D({
                   <button
                     type="button"
                     onClick={() => setActiveHotspot("kanban")}
-                    className="group flex flex-col items-center rounded-lg border-2 bg-neutral-950/95 px-1.5 py-0.5 shadow-lg transition hover:scale-105"
+                    className="group flex flex-col items-center rounded-lg border-2 bg-neutral-950/95 px-1.5 py-0.5 shadow-lg transition-colors"
                     style={{
                       borderColor: isHovered ? "#ffffff" : dirTheme.hoodie,
                       maxWidth: `${NAMEPLATE_MAX_W}px`,
@@ -972,7 +1019,7 @@ export function Office2D({
                   <button
                     type="button"
                     onClick={() => onSelectRun(actor.run)}
-                    className="group flex flex-col items-center rounded-lg border-2 bg-neutral-950/95 px-1.5 py-0.5 shadow-lg transition hover:scale-105"
+                    className="group flex flex-col items-center rounded-lg border-2 bg-neutral-950/95 px-1.5 py-0.5 shadow-lg transition-colors"
                     style={{
                       borderColor: isErr ? "#ef4444" : isHovered ? "#ffffff" : theme.hoodie,
                       maxWidth: `${NAMEPLATE_MAX_W}px`,
@@ -1143,6 +1190,7 @@ export function Office2D({
         boardEntries={boardEntries}
         kanbanColumns={kanbanColumns}
         providers={providers}
+        selectedRunId={selectedRunId}
         onClose={() => setActiveHotspot(null)}
         onSelectRun={onSelectRun}
         onHirePreset={onHirePreset}

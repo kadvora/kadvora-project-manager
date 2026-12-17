@@ -19,6 +19,7 @@ import { KadvoraLogo } from "./components/KadvoraLogo";
 import { LessonsView } from "./components/LessonsView";
 import { MissionControl } from "./components/MissionControl";
 import { Office2D } from "./components/Office2D";
+import { ProjectSelectorDropdown } from "./components/ProjectSelectorDropdown";
 import { RosterView } from "./components/RosterView";
 import { RunInspectorDrawer } from "./components/RunInspectorDrawer";
 import { TeamTemplatesModal } from "./components/TeamTemplatesModal";
@@ -290,19 +291,12 @@ export default function App() {
 
             {/* Global Controls */}
             <div className="flex flex-wrap items-center gap-2.5">
-              <select
+              <ProjectSelectorDropdown
+                projects={projects}
+                runs={runs}
                 value={selectedProjectId}
-                onChange={(e) => setSelectedProjectId(e.target.value)}
-                aria-label={t("header.filterByProject")}
-                className="ui-input px-3 py-2 text-sm"
-              >
-                <option value="">{t("header.allProjectsCount", { count: projects.length })}</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
+                onChange={setSelectedProjectId}
+              />
 
               <div
                 role="group"
@@ -435,6 +429,7 @@ export default function App() {
               projects={projects}
               providers={headerProviders}
               selectedProjectId={selectedProjectId}
+              selectedRunId={activeSelectedRun?.id ?? null}
               archivedCount={archivedOfficeRuns.length}
               onRestoreArchived={() => {
                 Promise.all(archivedOfficeRuns.map((r) => api.archiveRun(r.id, false)))

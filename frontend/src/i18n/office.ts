@@ -17,7 +17,16 @@ export const ES_OFFICE = {
   "header.providersTitle": "Ver y configurar proveedores disponibles",
   "header.providersCount": "{available}/{total} proveedores",
   "header.filterByProject": "Filtrar por proyecto",
+  "header.allProjects": "Todos los proyectos",
   "header.allProjectsCount": "Todos los proyectos ({count})",
+  "header.projectCount": "{count} proyectos",
+  "header.projectCountOne": "1 proyecto",
+  "header.activeRunsCompact": "{count} en curso",
+  "header.runsCount": "{count} tareas",
+  "header.runsCountOne": "1 tarea",
+  "header.searchProjects": "Buscar proyecto…",
+  "header.noProjectsYet": "Aún no hay proyectos registrados",
+  "header.noProjectsMatch": "Ningún proyecto coincide con la búsqueda",
   "header.languageSwitchLabel": "Idioma de la interfaz",
   "header.switchToEs": "Cambiar idioma a Español",
   "header.switchToEn": "Cambiar idioma a Inglés",
@@ -90,8 +99,8 @@ export const ES_OFFICE = {
   "office.hotspot.qaTestsMerge": "QA · Tests y Merge",
   "office.hotspot.hrHire": "RRHH · Contratar",
   "office.hotspot.hiddenLoungeTitle":
-    "{count} agentes completados adicionales en el historial. Haz clic para abrir el Kanban.",
-  "office.hotspot.extraHistory": "+{count} historial",
+    "{count} agentes completados más descansando en Zona Café. Haz clic para ver sus tareas completadas.",
+  "office.hotspot.extraHistory": "+{count} descansando",
 
   // Office2D Director & Agent popovers / cards
   "office.director.popoverTitle": "Director · Chat Principal",
@@ -228,6 +237,20 @@ export const ES_OFFICE = {
   "popup.lessons.whatFailed": "Qué falló",
   "popup.lessons.howPrevented": "Cómo se evita",
   "popup.lessons.showTechDetail": "Ver detalle técnico para agentes",
+
+  // Popup 8: Café Zone (Completed / Resting agents)
+  "popup.cafe.title": "Zona Café · Agentes en descanso ({project})",
+  "popup.cafe.cta": "Ver Tablero completo",
+  "popup.cafe.bannerLead": "¿Quién descansa aquí?",
+  "popup.cafe.bannerBody":
+    "Los agentes que ya completaron su tarea vienen a la Zona Café (en planta se muestran hasta 3 avatares para evitar solapamientos). Haz clic en cualquiera para inspeccionar su resultado o diff.",
+  "popup.cafe.completedHeading": "Tareas completadas ({count})",
+  "popup.cafe.empty": "Aún no hay tareas completadas descansando en la Zona Café.",
+  "popup.cafe.showingRange": "Mostrando {start}–{end} de {total}",
+  "popup.cafe.perPage": "Por página:",
+  "popup.cafe.prevPage": "Anterior",
+  "popup.cafe.nextPage": "Siguiente",
+  "popup.cafe.paginationAria": "Paginación de tareas completadas",
 } as const;
 
 export const EN_OFFICE: Record<keyof typeof ES_OFFICE, string> = {
@@ -246,7 +269,16 @@ export const EN_OFFICE: Record<keyof typeof ES_OFFICE, string> = {
   "header.providersTitle": "View and configure available providers",
   "header.providersCount": "{available}/{total} providers",
   "header.filterByProject": "Filter by project",
+  "header.allProjects": "All projects",
   "header.allProjectsCount": "All projects ({count})",
+  "header.projectCount": "{count} projects",
+  "header.projectCountOne": "1 project",
+  "header.activeRunsCompact": "{count} active",
+  "header.runsCount": "{count} runs",
+  "header.runsCountOne": "1 run",
+  "header.searchProjects": "Search projects…",
+  "header.noProjectsYet": "No projects registered yet",
+  "header.noProjectsMatch": "No matching projects",
   "header.languageSwitchLabel": "Interface language",
   "header.switchToEs": "Switch language to Spanish",
   "header.switchToEn": "Switch language to English",
@@ -319,8 +351,8 @@ export const EN_OFFICE: Record<keyof typeof ES_OFFICE, string> = {
   "office.hotspot.qaTestsMerge": "QA · Tests & Merge",
   "office.hotspot.hrHire": "HR · Hire",
   "office.hotspot.hiddenLoungeTitle":
-    "{count} additional completed agents in history. Click to open the Kanban.",
-  "office.hotspot.extraHistory": "+{count} history",
+    "{count} more completed agents resting in Café Zone. Click to inspect their completed tasks.",
+  "office.hotspot.extraHistory": "+{count} resting",
 
   // Office2D Director & Agent popovers / cards
   "office.director.popoverTitle": "Director · Main Chat",
@@ -456,4 +488,18 @@ export const EN_OFFICE: Record<keyof typeof ES_OFFICE, string> = {
   "popup.lessons.whatFailed": "What failed",
   "popup.lessons.howPrevented": "How it's prevented",
   "popup.lessons.showTechDetail": "Show technical detail for agents",
+
+  // Popup 8: Café Zone (Completed / Resting agents)
+  "popup.cafe.title": "Café Zone · Resting Agents ({project})",
+  "popup.cafe.cta": "Open full Task Board",
+  "popup.cafe.bannerLead": "Who rests here?",
+  "popup.cafe.bannerBody":
+    "Agents who finished their task unwind in the Café Zone (up to 3 avatars sit on the floor so they never stack). Click any completed task below to inspect its summary or diff.",
+  "popup.cafe.completedHeading": "Completed tasks ({count})",
+  "popup.cafe.empty": "No completed tasks resting in the Café Zone yet.",
+  "popup.cafe.showingRange": "Showing {start}–{end} of {total}",
+  "popup.cafe.perPage": "Per page:",
+  "popup.cafe.prevPage": "Previous",
+  "popup.cafe.nextPage": "Next",
+  "popup.cafe.paginationAria": "Completed tasks pagination",
 };

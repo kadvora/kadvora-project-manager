@@ -44,6 +44,9 @@
   --ui-shadow-card: 0 4px 20px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(245, 243, 239, 0.05);
   --ui-shadow-modal: 0 28px 70px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(245, 243, 239, 0.07);
 
+  /* Elevated custom dropdown popover */
+  --ui-shadow-dropdown: 0 16px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px -2px rgba(0, 0, 0, 0.36);
+
   /* Crisp Mineral Ivory & Warm Stone typography */
   --ui-text: #f5f3ef;
   --ui-text-secondary: #d4d4d8;
@@ -129,6 +132,9 @@
   --ui-backdrop: rgba(24, 24, 27, 0.46);
   --ui-shadow-card: 0 2px 10px rgba(24, 24, 27, 0.05), 0 1px 2px rgba(24, 24, 27, 0.04);
   --ui-shadow-modal: 0 24px 64px rgba(24, 24, 27, 0.22);
+
+  /* Elevated custom dropdown popover */
+  --ui-shadow-dropdown: 0 14px 32px -8px rgba(24, 24, 27, 0.16), 0 4px 10px -2px rgba(24, 24, 27, 0.08);
 
   /* Graphite Ink & Warm Stone typography */
   --ui-text: #18181b;
@@ -536,6 +542,30 @@
     background-color: var(--ui-surface-2);
     border: 1px solid var(--ui-border);
   }
+
+  /* Bespoke floating dropdown surface & authored reveal */
+  .ui-dropdown-panel {
+    background-color: var(--ui-surface-solid);
+    border: 1px solid var(--ui-border-strong);
+    box-shadow: var(--ui-shadow-dropdown);
+    transform-origin: top left;
+    animation: dropdownReveal 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .ui-dropdown-panel[data-align="right"] {
+    transform-origin: top right;
+  }
+}
+
+@keyframes dropdownReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 /* Custom scrollbars */
@@ -817,7 +847,8 @@
   .anim-star-b,
   .anim-bubble,
   .anim-chill,
-  .anim-sun-mote {
+  .anim-sun-mote,
+  .ui-dropdown-panel {
     animation: none !important;
   }
 }

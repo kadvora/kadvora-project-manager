@@ -1,21 +1,26 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
  * Traps keyboard Tab focus inside an open modal dialog and restores focus to the trigger on close.
+ * Pass `paused = true` when another higher-z dialog (e.g. RunInspectorDrawer) is stacked on top.
  */
 export function useModalFocusTrap(
   containerRef: RefObject<HTMLElement | null>,
   active: boolean,
+  paused = false,
 ): void {
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+
   useEffect(() => {
     if (!active) return;
     const prevFocused = document.activeElement as HTMLElement | null;
     const container = containerRef.current;
 
-    if (container) {
+    if (container && !pausedRef.current) {
       const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
       if (focusables.length > 0) {
         focusables[0].focus();
@@ -25,7 +30,7 @@ export function useModalFocusTrap(
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Tab" || !container) return;
+      if (pausedRef.current || e.key !== "Tab" || !container) return;
       const focusables = Array.from(
         container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
       ).filter((el) => el.offsetParent !== null);

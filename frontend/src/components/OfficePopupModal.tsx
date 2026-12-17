@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import {
   AlertCircle,
@@ -6,9 +6,12 @@ import {
   BookOpen,
   Building2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   ClipboardList,
   Code2,
+  Coffee,
   Coins,
   FlaskConical,
   GitBranch,
@@ -57,6 +60,7 @@ export type OfficeHotspotKind =
   | "hr"
   | "security"
   | "qa"
+  | "cafe"
   | null;
 
 interface OfficePopupModalProps {
@@ -68,6 +72,7 @@ interface OfficePopupModalProps {
   boardEntries: BoardEntry[];
   kanbanColumns: KanbanColumnRecord[];
   providers: ProviderStatus[];
+  selectedRunId?: string | null;
   onClose: () => void;
   onSelectRun: (run: RunRecord) => void;
   onHirePreset: (preset: HirePreset) => void;
@@ -86,6 +91,21 @@ const COL_TOP_BAR: Record<string, string> = {
   emerald: "bg-emerald-500",
 };
 
+const CAFE_PAGE_SIZES = [8, 15, 25] as const;
+
+function buildPaginationSlots(current: number, total: number): Array<number | "ellipsis"> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, idx) => idx + 1);
+  }
+  if (current <= 4) {
+    return [1, 2, 3, 4, 5, "ellipsis", total];
+  }
+  if (current >= total - 3) {
+    return [1, "ellipsis", total - 4, total - 3, total - 2, total - 1, total];
+  }
+  return [1, "ellipsis", current - 1, current, current + 1, "ellipsis", total];
+}
+
 export function OfficePopupModal({
   hotspot,
   projectId,
@@ -95,6 +115,7 @@ export function OfficePopupModal({
   boardEntries,
   kanbanColumns,
   providers,
+  selectedRunId = null,
   onClose,
   onSelectRun,
   onHirePreset,
@@ -107,17 +128,38 @@ export function OfficePopupModal({
   const [expandedLessonTech, setExpandedLessonTech] = useState<Set<string>>(new Set());
   const [expandedBoardTech, setExpandedBoardTech] = useState<Set<string>>(new Set());
   const [loadingQuotas, setLoadingQuotas] = useState(false);
+  const [cafePage, setCafePage] = useState(1);
+  const [cafePageSize, setCafePageSize] = useState<number>(CAFE_PAGE_SIZES[0]);
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  useModalFocusTrap(dialogRef, Boolean(hotspot));
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const inspectorOpen = Boolean(selectedRunId);
+  useModalFocusTrap(dialogRef, Boolean(hotspot), inspectorOpen);
+
+  const cafeCompletedRuns = useMemo(() => {
+    if (hotspot !== "cafe") return [];
+    return runs
+      .filter((r) => r.status === "done")
+      .sort(
+        (a, b) =>
+          new Date(b.finished_at || b.started_at).getTime() -
+          new Date(a.finished_at || a.started_at).getTime(),
+      );
+  }, [hotspot, runs]);
 
   useEffect(() => {
-    if (!hotspot) return;
+    if (hotspot === "cafe") {
+      setCafePage(1);
+    }
+  }, [hotspot, projectId]);
+
+  useEffect(() => {
+    if (!hotspot || inspectorOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [hotspot, onClose]);
+  }, [hotspot, inspectorOpen, onClose]);
 
   useEffect(() => {
     if (hotspot === "accounting") {
@@ -186,6 +228,13 @@ export function OfficePopupModal({
       targetTab: "lessons" as const,
       cta: t("popup.lessons.cta"),
     },
+    cafe: {
+      title: t("popup.cafe.title", { project: projectName }),
+      icon: Coffee,
+      color: "text-[var(--sem-low-text)]",
+      targetTab: "mission" as const,
+      cta: t("popup.cafe.cta"),
+    },
   }[hotspot];
 
   const Icon = meta.icon;
@@ -232,6 +281,19 @@ export function OfficePopupModal({
   const popupSlugs = new Set(popupCols.map((c) => c.slug));
   const activeProviders = providers.filter((p) => p.available);
 
+  const cafeTotalItems = cafeCompletedRuns.length;
+  const cafeTotalPages = Math.max(1, Math.ceil(cafeTotalItems / cafePageSize));
+  const cafeSafePage = Math.min(cafePage, cafeTotalPages);
+  const cafePageStart = (cafeSafePage - 1) * cafePageSize;
+  const cafePageItems = cafeCompletedRuns.slice(cafePageStart, cafePageStart + cafePageSize);
+  const cafePageSlots = buildPaginationSlots(cafeSafePage, cafeTotalPages);
+
+  function goToCafePage(nextPage: number) {
+    const clamped = Math.max(1, Math.min(cafeTotalPages, nextPage));
+    setCafePage(clamped);
+    contentRef.current?.scrollTo({ top: 0 });
+  }
+
   function toggleTech(id: string) {
     setExpandedLessonTech((prev) => {
       const next = new Set(prev);
@@ -255,7 +317,11 @@ export function OfficePopupModal({
         aria-modal="true"
         aria-labelledby="office-popup-title"
         className={`ui-card-solid flex w-full max-w-5xl flex-col overflow-hidden rounded-2xl ${
-          hotspot === "kanban" ? "h-[630px] max-h-[90vh]" : "max-h-[88vh]"
+          hotspot === "kanban"
+            ? "h-[630px] max-h-[90vh]"
+            : hotspot === "cafe"
+              ? "h-[680px] max-h-[88vh]"
+              : "max-h-[88vh]"
         }`}
       >
         {/* Header */}
@@ -290,7 +356,7 @@ export function OfficePopupModal({
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        <div ref={contentRef} className="flex-1 overflow-y-auto p-5 space-y-5">
           {hotspot === "accounting" && (
             <>
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
@@ -916,6 +982,99 @@ export function OfficePopupModal({
             </div>
           )}
 
+          {hotspot === "cafe" && (
+            <div className="space-y-4">
+              <div className="rounded-xl tone-low px-4 py-3 text-sm leading-relaxed">
+                <strong>{t("popup.cafe.bannerLead")}</strong> {t("popup.cafe.bannerBody")}
+              </div>
+              <div>
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--sem-low-text)]">
+                    {t("popup.cafe.completedHeading", { count: cafeTotalItems })}
+                  </h4>
+                  {cafeTotalItems > CAFE_PAGE_SIZES[0] && (
+                    <div className="inline-flex items-center gap-2 text-xs text-[var(--ui-text-muted)]">
+                      <span>{t("popup.cafe.perPage")}</span>
+                      <div className="inline-flex items-center rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-2)] p-0.5">
+                        {CAFE_PAGE_SIZES.map((size) => (
+                          <button
+                            key={size}
+                            type="button"
+                            onClick={() => {
+                              setCafePageSize(size);
+                              setCafePage(1);
+                              contentRef.current?.scrollTo({ top: 0 });
+                            }}
+                            aria-pressed={cafePageSize === size}
+                            className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition ${
+                              cafePageSize === size
+                                ? "ui-pill-active"
+                                : "text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)]"
+                            }`}
+                          >
+                            {size}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {cafeTotalItems === 0 ? (
+                  <p className="text-sm text-[var(--ui-text-muted)]">{t("popup.cafe.empty")}</p>
+                ) : (
+                  <div className="space-y-2">
+                    {cafePageItems.map((run) => {
+                      const theme = getProviderTheme(run.provider);
+                      const isInspecting = selectedRunId === run.id;
+                      return (
+                        <button
+                          key={run.id}
+                          type="button"
+                          onClick={() => {
+                            onSelectRun(run);
+                          }}
+                          className={`flex w-full items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
+                            isInspecting
+                              ? "border-[var(--ui-accent)] bg-[var(--ui-accent-bg)]"
+                              : "ui-inset hover:border-[var(--ui-accent)]"
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className="h-2.5 w-2.5 shrink-0 rounded-sm"
+                                style={{ backgroundColor: theme.hoodie }}
+                              />
+                              <span className="text-sm font-semibold text-[var(--ui-text)]">
+                                {formatRoleName(run.role_name, lang)}
+                              </span>
+                              <span
+                                className="rounded px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-neutral-950"
+                                style={{ backgroundColor: theme.accent }}
+                              >
+                                {formatProviderShortLabel(run.provider, lang)}
+                              </span>
+                              <span className="font-mono text-xs text-[var(--ui-text-muted)] truncate">
+                                {formatModelName(run.model, run.provider)}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs leading-snug text-[var(--ui-text-secondary)] truncate">
+                              {run.task_title}
+                            </p>
+                          </div>
+                          <span className="shrink-0 rounded-full tone-ok px-2.5 py-0.5 text-xs font-semibold">
+                            {formatPopupRunStatus(run)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {hotspot === "lessons" && (
             <div className="space-y-4">
               <div className="rounded-xl tone-warn px-4 py-3 text-sm leading-relaxed">
@@ -996,6 +1155,67 @@ export function OfficePopupModal({
             </div>
           )}
         </div>
+
+        {/* Sticky Pagination Footer for Café Zone (always visible without scrolling) */}
+        {hotspot === "cafe" && cafeTotalPages > 1 && (
+          <nav
+            aria-label={t("popup.cafe.paginationAria")}
+            className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[var(--ui-border)] bg-[var(--ui-surface-2)] px-5 py-3 text-xs"
+          >
+            <span className="tabular-nums text-[var(--ui-text-muted)]">
+              {t("popup.cafe.showingRange", {
+                start: cafePageStart + 1,
+                end: Math.min(cafePageStart + cafePageSize, cafeTotalItems),
+                total: cafeTotalItems,
+              })}
+            </span>
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                disabled={cafeSafePage <= 1}
+                onClick={() => goToCafePage(cafeSafePage - 1)}
+                className="ui-btn-secondary inline-flex min-w-[92px] items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-xs"
+              >
+                <ChevronLeft className="h-3.5 w-3.5 shrink-0" />
+                {t("popup.cafe.prevPage")}
+              </button>
+
+              {cafePageSlots.map((slot, idx) =>
+                slot === "ellipsis" ? (
+                  <span
+                    key={`slot-${idx}`}
+                    aria-hidden="true"
+                    className="inline-flex h-7 w-8 items-center justify-center text-[var(--ui-text-muted)] select-none"
+                  >
+                    …
+                  </span>
+                ) : (
+                  <button
+                    key={`slot-${idx}`}
+                    type="button"
+                    onClick={() => goToCafePage(slot)}
+                    aria-current={slot === cafeSafePage ? "page" : undefined}
+                    className={`inline-flex h-7 w-8 items-center justify-center rounded-lg text-xs font-semibold tabular-nums ${
+                      slot === cafeSafePage ? "ui-pill-active" : "ui-btn-secondary"
+                    }`}
+                  >
+                    {slot}
+                  </button>
+                ),
+              )}
+
+              <button
+                type="button"
+                disabled={cafeSafePage >= cafeTotalPages}
+                onClick={() => goToCafePage(cafeSafePage + 1)}
+                className="ui-btn-secondary inline-flex min-w-[92px] items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-xs"
+              >
+                {t("popup.cafe.nextPage")}
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              </button>
+            </div>
+          </nav>
+        )}
       </div>
     </div>
   );

@@ -1414,9 +1414,6 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
   clockHours = 12,
   clockMinutes = 15,
   occupiedDeskIndices,
-  hoveredHotspot,
-  onHoverHotspot,
-  onClickHotspot,
 }: {
   meetingActive: boolean;
   securityActive: boolean;
@@ -1426,9 +1423,6 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
   clockHours?: number;
   clockMinutes?: number;
   occupiedDeskIndices: Set<number>;
-  hoveredHotspot: OfficeHotspotKind;
-  onHoverHotspot: (k: OfficeHotspotKind) => void;
-  onClickHotspot: (k: OfficeHotspotKind) => void;
 }) {
   const { lang } = useI18n();
   const roomPlaques = OFFICE_ROOM_PLAQUES[lang];
@@ -1589,6 +1583,10 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
           <stop offset="86%" stopColor="#1d4ed8" stopOpacity="0.04" />
           <stop offset="100%" stopColor="#1d4ed8" stopOpacity="0" />
         </linearGradient>
+
+        <clipPath id="directorWinClip">
+          <rect x="172" y="32" width="96" height="26" />
+        </clipPath>
       </defs>
 
       {/* Outer studio border */}
@@ -1662,11 +1660,6 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       <rect x="322" y="244" width="6" height="6" fill="#fbbf24" opacity="0.7" />
 
       {/* Dynamic Cityscape Window (Dawn / Day / Dusk / Night synchronized to local clock) */}
-      <defs>
-        <clipPath id="directorWinClip">
-          <rect x="172" y="32" width="96" height="26" />
-        </clipPath>
-      </defs>
       <rect x="166" y="26" width="108" height="38" fill="#0f172a" stroke="#64748b" strokeWidth="3" />
       <g clipPath="url(#directorWinClip)">
         <rect x="172" y="32" width="96" height="10" fill={sky.skyTop} />
@@ -1739,23 +1732,10 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       </g>
       <rect x="218" y="26" width="4" height="38" fill="#64748b" />
 
-      {/* Clickable Bookshelf (Lecciones) */}
-      <g
-        className="cursor-pointer"
-        onMouseEnter={() => onHoverHotspot("lessons")}
-        onMouseLeave={() => onHoverHotspot(null)}
-        onClick={() => onClickHotspot("lessons")}
-      >
+      {/* Bookshelf (Lecciones — interactive hitbox handled in OfficeRoomHotspots) */}
+      <g>
         <rect x="34" y="125" width="74" height="5" fill="rgba(2,6,23,0.45)" />
-        <rect
-          x="34"
-          y="90"
-          width="74"
-          height="36"
-          fill="#5c3a21"
-          stroke={hoveredHotspot === "lessons" ? "#fbbf24" : "#2d1b0e"}
-          strokeWidth={hoveredHotspot === "lessons" ? "3" : "2"}
-        />
+        <rect x="34" y="90" width="74" height="36" fill="#5c3a21" stroke="#2d1b0e" strokeWidth="2" />
         <rect x="36" y="92" width="70" height="14" fill="#3f2614" />
         <rect x="36" y="109" width="70" height="14" fill="#3f2614" />
         <rect x="40" y="95" width="9" height="11" fill="#ef4444" />
@@ -1773,22 +1753,9 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         <rect x="91" y="78" width="3" height="3" fill="#16a34a" />
       </g>
 
-      {/* Clickable Kanban Whiteboard */}
-      <g
-        className="cursor-pointer"
-        onMouseEnter={() => onHoverHotspot("kanban")}
-        onMouseLeave={() => onHoverHotspot(null)}
-        onClick={() => onClickHotspot("kanban")}
-      >
-        <rect
-          x="286"
-          y="26"
-          width="114"
-          height="38"
-          fill="#f1f5f9"
-          stroke={hoveredHotspot === "kanban" ? "#38bdf8" : "#475569"}
-          strokeWidth="3"
-        />
+      {/* Kanban Whiteboard (interactive hitbox handled in OfficeRoomHotspots) */}
+      <g>
+        <rect x="286" y="26" width="114" height="38" fill="#f1f5f9" stroke="#475569" strokeWidth="3" />
         <rect x="294" y="33" width="15" height="11" fill="#fde047" />
         <rect x="314" y="33" width="15" height="11" fill="#7dd3fc" />
         <rect x="334" y="33" width="15" height="11" fill="#86efac" />
@@ -1861,22 +1828,9 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
 
       <rect x="492" y="102" width="248" height="148" fill="#1e1b4b" opacity="0.38" stroke="#6366f1" strokeWidth="1.5" />
 
-      {/* Clickable Presentation Screen (Acuerdos y Chat) */}
-      <g
-        className="cursor-pointer"
-        onMouseEnter={() => onHoverHotspot("contracts")}
-        onMouseLeave={() => onHoverHotspot(null)}
-        onClick={() => onClickHotspot("contracts")}
-      >
-        <rect
-          x="540"
-          y="26"
-          width="152"
-          height="38"
-          fill="#0f172a"
-          stroke={hoveredHotspot === "contracts" ? "#818cf8" : "#64748b"}
-          strokeWidth="3"
-        />
+      {/* Presentation Screen (Acuerdos y Chat — whole room interactive via OfficeRoomHotspots) */}
+      <g>
+        <rect x="540" y="26" width="152" height="38" fill="#0f172a" stroke="#64748b" strokeWidth="3" />
         <rect x="550" y="33" width="68" height="5" fill="#818cf8" className="anim-screen" />
         <rect x="550" y="42" width="110" height="4" fill="#38bdf8" />
         <rect x="550" y="50" width="88" height="4" fill="#34d399" />
@@ -1921,20 +1875,15 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       {/* ============================================================
           ROOM 3 (Top-Mid-Right): SEGURIDAD · SOC (x: 818..1156)
       ============================================================ */}
-      <g
-        className="cursor-pointer"
-        onMouseEnter={() => onHoverHotspot("security")}
-        onMouseLeave={() => onHoverHotspot(null)}
-        onClick={() => onClickHotspot("security")}
-      >
+      <g>
         <rect
           x="818"
           y="22"
           width="338"
           height="272"
           fill="url(#securityTiles)"
-          stroke={securityActive || hoveredHotspot === "security" ? "#f43f5e" : "#475569"}
-          strokeWidth={securityActive || hoveredHotspot === "security" ? "3.5" : "3"}
+          stroke={securityActive ? "#f43f5e" : "#475569"}
+          strokeWidth={securityActive ? "3.5" : "3"}
         />
         <rect x="820" y="24" width="334" height="44" fill="#211018" />
         <rect x="820" y="66" width="334" height="6" fill="#be123c" />
@@ -1945,15 +1894,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         <rect x="1021" y="288" width="5" height="10" fill="#be123c" />
 
         {/* Wall SOC Threat & Shield Radar Monitor */}
-        <rect
-          x="952"
-          y="26"
-          width="186"
-          height="40"
-          fill="#090d16"
-          stroke={hoveredHotspot === "security" ? "#fb7185" : "#475569"}
-          strokeWidth="2.5"
-        />
+        <rect x="952" y="26" width="186" height="40" fill="#090d16" stroke="#475569" strokeWidth="2.5" />
         {/* Glowing pixel shield icon on monitor */}
         <rect x="962" y="32" width="20" height="20" fill="#1e293b" stroke="#f43f5e" strokeWidth="1.5" />
         <rect x="967" y="36" width="10" height="10" fill="#10b981" className="anim-screen" />
@@ -2014,20 +1955,15 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       {/* ============================================================
           ROOM 4 (Top-Right): DESPACHO DE CONTABILIDAD (x: 1172..1498)
       ============================================================ */}
-      <g
-        className="cursor-pointer"
-        onMouseEnter={() => onHoverHotspot("accounting")}
-        onMouseLeave={() => onHoverHotspot(null)}
-        onClick={() => onClickHotspot("accounting")}
-      >
+      <g>
         <rect
           x="1172"
           y="22"
           width="326"
           height="272"
           fill="url(#accountingTiles)"
-          stroke={hoveredHotspot === "accounting" ? "#34d399" : "#475569"}
-          strokeWidth={hoveredHotspot === "accounting" ? "3.5" : "3"}
+          stroke="#475569"
+          strokeWidth="3"
         />
         <rect x="1174" y="24" width="322" height="44" fill="#0c241e" />
         <rect x="1174" y="66" width="322" height="6" fill="#059669" />
@@ -2042,15 +1978,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         <rect x="1244" y="136" width="198" height="102" fill="none" stroke="#34d399" strokeWidth="1" opacity="0.35" />
 
         {/* Financial Bar Chart Board */}
-        <rect
-          x="1318"
-          y="26"
-          width="166"
-          height="40"
-          fill="#020617"
-          stroke={hoveredHotspot === "accounting" ? "#34d399" : "#334155"}
-          strokeWidth="2.5"
-        />
+        <rect x="1318" y="26" width="166" height="40" fill="#020617" stroke="#334155" strokeWidth="2.5" />
         <rect x="1328" y="48" width="12" height="12" fill="#38bdf8" className="anim-screen" />
         <rect x="1346" y="40" width="12" height="20" fill="#34d399" className="anim-screen" />
         <rect x="1364" y="44" width="12" height="16" fill="#fb923c" className="anim-screen" />
@@ -2283,20 +2211,15 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
           ROOM 6 (Bottom-Mid-Left): QA & RELEASES · LAB TESTS (x: 672..954)
           Doorway on left (x = 736) opens into wide clear lane!
       ============================================================ */}
-      <g
-        className="cursor-pointer"
-        onMouseEnter={() => onHoverHotspot("qa")}
-        onMouseLeave={() => onHoverHotspot(null)}
-        onClick={() => onClickHotspot("qa")}
-      >
+      <g>
         <rect
           x="672"
           y="344"
           width="282"
           height="334"
           fill="url(#qaTiles)"
-          stroke={qaActive || hoveredHotspot === "qa" ? "#22d3ee" : "#475569"}
-          strokeWidth={qaActive || hoveredHotspot === "qa" ? "3.5" : "3"}
+          stroke={qaActive ? "#22d3ee" : "#475569"}
+          strokeWidth={qaActive ? "3.5" : "3"}
         />
         <rect x="674" y="346" width="278" height="28" fill="#0d2230" />
         <rect x="674" y="372" width="278" height="4" fill="#0891b2" />
@@ -2307,15 +2230,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         <rect x="769" y="338" width="5" height="10" fill="#0891b2" />
 
         {/* Wall CI / Test Pipeline Status Board */}
-        <rect
-          x="802"
-          y="349"
-          width="138"
-          height="22"
-          fill="#090d16"
-          stroke={hoveredHotspot === "qa" ? "#22d3ee" : "#155e75"}
-          strokeWidth="2"
-        />
+        <rect x="802" y="349" width="138" height="22" fill="#090d16" stroke="#155e75" strokeWidth="2" />
         <rect x="810" y="354" width="12" height="12" fill="#10b981" className="anim-screen" />
         <rect x="828" y="354" width="12" height="12" fill="#10b981" />
         <rect x="846" y="354" width="12" height="12" fill="#22d3ee" className="anim-led-a" />
@@ -2359,20 +2274,15 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
           ROOM 7 (Bottom-Mid-Right): DESPACHO RRHH · CONTRATACIÓN (x: 970..1216)
           Clear 80px reception foyer inside doorway before recruiter desk!
       ============================================================ */}
-      <g
-        className="cursor-pointer"
-        onMouseEnter={() => onHoverHotspot("hr")}
-        onMouseLeave={() => onHoverHotspot(null)}
-        onClick={() => onClickHotspot("hr")}
-      >
+      <g>
         <rect
           x="970"
           y="344"
           width="246"
           height="334"
           fill="url(#hrTiles)"
-          stroke={hoveredHotspot === "hr" ? "#c084fc" : "#475569"}
-          strokeWidth={hoveredHotspot === "hr" ? "3.5" : "3"}
+          stroke="#475569"
+          strokeWidth="3"
         />
         <rect x="972" y="346" width="242" height="28" fill="#1e1535" />
         <rect x="972" y="372" width="242" height="4" fill="#7c3aed" />
@@ -2383,15 +2293,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         <rect x="1126" y="338" width="5" height="10" fill="#7c3aed" />
 
         {/* Talent CV Pinboard on top-right wall */}
-        <rect
-          x="1136"
-          y="349"
-          width="70"
-          height="22"
-          fill="#0f172a"
-          stroke={hoveredHotspot === "hr" ? "#c084fc" : "#4c1d95"}
-          strokeWidth="2"
-        />
+        <rect x="1136" y="349" width="70" height="22" fill="#0f172a" stroke="#4c1d95" strokeWidth="2" />
         <rect x="1142" y="353" width="16" height="14" fill="#38bdf8" />
         <rect x="1163" y="353" width="16" height="14" fill="#fb923c" />
         <rect x="1184" y="353" width="16" height="14" fill="#34d399" />
@@ -2543,11 +2445,12 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         style={{ pointerEvents: "none" }}
       />
 
-      {/* Cinematic HD-2D Lighting Layer: smooth radial & linear light pools blended with screen */}
+      {/* Cinematic HD-2D Lighting Layer: smooth alpha-composited radial & linear light pools
+          (standard alpha avoids Chromium/Brave GPU mix-blend-mode:screen orange flicker glitches!) */}
       <g
         className="office-light-layer"
         shapeRendering="geometricPrecision"
-        style={{ pointerEvents: "none", mixBlendMode: "screen" }}
+        style={{ pointerEvents: "none" }}
       >
         {/* Exterior window light shaft (Director north-facade window only — hallway walls have no sky windows) */}
         <g>
@@ -2925,6 +2828,278 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
             </g>
           );
         })}
+      </g>
+    </g>
+  );
+});
+
+/**
+ * Lightweight interactive SVG hitbox & hover-highlight layer kept decoupled from
+ * PixelOfficeBackdrop so hovering rooms or CTA buttons NEVER re-renders the
+ * full 1,500-node floorplan or glitches GPU compositing.
+ */
+export const OfficeRoomHotspots = memo(function OfficeRoomHotspots({
+  hoveredHotspot,
+  onHoverHotspot,
+  onLeaveHotspot,
+  onClickHotspot,
+}: {
+  hoveredHotspot: OfficeHotspotKind;
+  onHoverHotspot: (k: Exclude<OfficeHotspotKind, null>) => void;
+  onLeaveHotspot: (k: Exclude<OfficeHotspotKind, null>) => void;
+  onClickHotspot: (k: Exclude<OfficeHotspotKind, null>) => void;
+}) {
+  const clearIf = (kind: Exclude<OfficeHotspotKind, null>) => () => {
+    onLeaveHotspot(kind);
+  };
+
+  return (
+    <g className="pixel-art">
+      {/* Room 1 (Director): 2 distinct clickable items (Bookshelf & Kanban Whiteboard) */}
+      <g
+        className="cursor-pointer"
+        onMouseEnter={() => onHoverHotspot("lessons")}
+        onMouseLeave={clearIf("lessons")}
+        onClick={() => onClickHotspot("lessons")}
+      >
+        <rect
+          x="34"
+          y="82"
+          width="74"
+          height="46"
+          fill="transparent"
+        />
+        {hoveredHotspot === "lessons" && (
+          <rect
+            x="34"
+            y="90"
+            width="74"
+            height="36"
+            fill="#fbbf24"
+            fillOpacity="0.08"
+            stroke="#fbbf24"
+            strokeWidth="3"
+            style={{ pointerEvents: "none" }}
+          />
+        )}
+      </g>
+
+      <g
+        className="cursor-pointer"
+        onMouseEnter={() => onHoverHotspot("kanban")}
+        onMouseLeave={clearIf("kanban")}
+        onClick={() => onClickHotspot("kanban")}
+      >
+        <rect
+          x="286"
+          y="26"
+          width="114"
+          height="38"
+          fill="transparent"
+        />
+        {hoveredHotspot === "kanban" && (
+          <rect
+            x="286"
+            y="26"
+            width="114"
+            height="38"
+            fill="#38bdf8"
+            fillOpacity="0.08"
+            stroke="#38bdf8"
+            strokeWidth="3"
+            style={{ pointerEvents: "none" }}
+          />
+        )}
+      </g>
+
+      {/* Room 2 (Meetings): entire room clickable & highlights cleanly with open doorway */}
+      <g
+        className="cursor-pointer"
+        onMouseEnter={() => onHoverHotspot("contracts")}
+        onMouseLeave={clearIf("contracts")}
+        onClick={() => onClickHotspot("contracts")}
+      >
+        <rect
+          x="430"
+          y="22"
+          width="372"
+          height="272"
+          fill="#818cf8"
+          fillOpacity={hoveredHotspot === "contracts" ? 0.05 : 0}
+        />
+        {hoveredHotspot === "contracts" && (
+          <>
+            <path
+              d="M 582 294 L 430 294 L 430 22 L 802 22 L 802 294 L 650 294"
+              fill="none"
+              stroke="#818cf8"
+              strokeWidth="3.5"
+              style={{ pointerEvents: "none" }}
+            />
+            <rect
+              x="540"
+              y="26"
+              width="152"
+              height="38"
+              fill="none"
+              stroke="#818cf8"
+              strokeWidth="3"
+              style={{ pointerEvents: "none" }}
+            />
+          </>
+        )}
+      </g>
+
+      {/* Room 3 (Security · SOC): entire room clickable & highlights cleanly with open doorway */}
+      <g
+        className="cursor-pointer"
+        onMouseEnter={() => onHoverHotspot("security")}
+        onMouseLeave={clearIf("security")}
+        onClick={() => onClickHotspot("security")}
+      >
+        <rect
+          x="818"
+          y="22"
+          width="338"
+          height="272"
+          fill="#f43f5e"
+          fillOpacity={hoveredHotspot === "security" ? 0.05 : 0}
+        />
+        {hoveredHotspot === "security" && (
+          <>
+            <path
+              d="M 954 294 L 818 294 L 818 22 L 1156 22 L 1156 294 L 1022 294"
+              fill="none"
+              stroke="#f43f5e"
+              strokeWidth="3.5"
+              style={{ pointerEvents: "none" }}
+            />
+            <rect
+              x="952"
+              y="26"
+              width="186"
+              height="40"
+              fill="none"
+              stroke="#fb7185"
+              strokeWidth="2.5"
+              style={{ pointerEvents: "none" }}
+            />
+          </>
+        )}
+      </g>
+
+      {/* Room 4 (Accounting): entire room clickable & highlights cleanly with open doorway */}
+      <g
+        className="cursor-pointer"
+        onMouseEnter={() => onHoverHotspot("accounting")}
+        onMouseLeave={clearIf("accounting")}
+        onClick={() => onClickHotspot("accounting")}
+      >
+        <rect
+          x="1172"
+          y="22"
+          width="326"
+          height="272"
+          fill="#34d399"
+          fillOpacity={hoveredHotspot === "accounting" ? 0.05 : 0}
+        />
+        {hoveredHotspot === "accounting" && (
+          <>
+            <path
+              d="M 1300 294 L 1172 294 L 1172 22 L 1498 22 L 1498 294 L 1368 294"
+              fill="none"
+              stroke="#34d399"
+              strokeWidth="3.5"
+              style={{ pointerEvents: "none" }}
+            />
+            <rect
+              x="1318"
+              y="26"
+              width="166"
+              height="40"
+              fill="none"
+              stroke="#34d399"
+              strokeWidth="2.5"
+              style={{ pointerEvents: "none" }}
+            />
+          </>
+        )}
+      </g>
+
+      {/* Room 6 (QA & Releases): entire room clickable & highlights cleanly with open doorway */}
+      <g
+        className="cursor-pointer"
+        onMouseEnter={() => onHoverHotspot("qa")}
+        onMouseLeave={clearIf("qa")}
+        onClick={() => onClickHotspot("qa")}
+      >
+        <rect
+          x="672"
+          y="344"
+          width="282"
+          height="334"
+          fill="#22d3ee"
+          fillOpacity={hoveredHotspot === "qa" ? 0.05 : 0}
+        />
+        {hoveredHotspot === "qa" && (
+          <>
+            <path
+              d="M 702 344 L 672 344 L 672 678 L 954 678 L 954 344 L 770 344"
+              fill="none"
+              stroke="#22d3ee"
+              strokeWidth="3.5"
+              style={{ pointerEvents: "none" }}
+            />
+            <rect
+              x="802"
+              y="349"
+              width="138"
+              height="22"
+              fill="none"
+              stroke="#22d3ee"
+              strokeWidth="2"
+              style={{ pointerEvents: "none" }}
+            />
+          </>
+        )}
+      </g>
+
+      {/* Room 7 (HR): entire room clickable & highlights cleanly with open doorway */}
+      <g
+        className="cursor-pointer"
+        onMouseEnter={() => onHoverHotspot("hr")}
+        onMouseLeave={clearIf("hr")}
+        onClick={() => onClickHotspot("hr")}
+      >
+        <rect
+          x="970"
+          y="344"
+          width="246"
+          height="334"
+          fill="#c084fc"
+          fillOpacity={hoveredHotspot === "hr" ? 0.05 : 0}
+        />
+        {hoveredHotspot === "hr" && (
+          <>
+            <path
+              d="M 1059 344 L 970 344 L 970 678 L 1216 678 L 1216 344 L 1127 344"
+              fill="none"
+              stroke="#c084fc"
+              strokeWidth="3.5"
+              style={{ pointerEvents: "none" }}
+            />
+            <rect
+              x="1136"
+              y="349"
+              width="70"
+              height="22"
+              fill="none"
+              stroke="#c084fc"
+              strokeWidth="2"
+              style={{ pointerEvents: "none" }}
+            />
+          </>
+        )}
       </g>
     </g>
   );

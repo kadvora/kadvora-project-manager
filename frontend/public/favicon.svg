@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <title>Kadvora — Favicon SVG</title>
+  <rect width="128" height="128" rx="26" fill="#18181B"/>
+  <g transform="translate(4.8 4.8) scale(0.925)">
+    <path d="M34 16H90L52 54V32H37V96H52V74L90 112H34L16 94V34L34 16Z" fill="#F5F3EF"/>
+    <path d="M103 25L112 34V94L103 103L64 64L103 25Z" fill="#D97706"/>
+  </g>
+</svg>

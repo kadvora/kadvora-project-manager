@@ -1,0 +1,45 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+hub.token
+roster.yaml
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/dist-demo/
+backend/src/kadvora_pm/static/
+
+# Local runtime artifacts & SQLite
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.pm-worktrees/
+.playwright-mcp/
+data/
+logs/
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

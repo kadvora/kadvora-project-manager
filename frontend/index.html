@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="icon" href="./favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="manifest" href="./site.webmanifest" />
+    <meta name="theme-color" content="#18181B" />
+    <meta property="og:title" content="Kadvora Project Manager" />
+    <meta property="og:image" content="./og-image-1200x630.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <title>Kadvora Project Manager</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("kadvora-pm-theme");
+          var theme = saved === "light" || saved === "dark" ? saved : "dark";
+          document.documentElement.dataset.theme = theme;
+          var qLang = new URLSearchParams(window.location.search).get("lang");
+          var savedLang = localStorage.getItem("kadvora-pm-lang");
+          var lang =
+            qLang === "es" || qLang === "en"
+              ? qLang
+              : savedLang === "es" || savedLang === "en"
+                ? savedLang
+                : "en";
+          document.documentElement.lang = lang;
+        } catch (_) {
+          document.documentElement.dataset.theme = "dark";
+        }
+      })();
+    </script>
+  </head>
+  <body class="antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

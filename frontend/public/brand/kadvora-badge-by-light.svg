@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 212 48" fill="none">
+  <title>Sello by Kadvora (claro)</title>
+  <rect x="0.5" y="0.5" width="211" height="47" rx="12" fill="#F5F3EF" stroke="#DDD9D0"/>
+  <g transform="translate(13 10) scale(0.21875)">
+    <path d="M34 16H90L52 54V32H37V96H52V74L90 112H34L16 94V34L34 16Z" fill="#18181B"/>
+    <path d="M103 25L112 34V94L103 103L64 64L103 25Z" fill="#B45309"/>
+  </g>
+  <text x="50" y="29" fill="#78716C" font-family="'Inter', system-ui, sans-serif" font-size="14" font-weight="500">by</text>
+  <text x="72" y="29.5" fill="#18181B" font-family="'Bricolage Grotesque', system-ui, sans-serif" font-size="20" font-weight="700" letter-spacing="-0.4">Kadvora</text>
+</svg>

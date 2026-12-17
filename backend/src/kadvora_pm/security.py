@@ -1,0 +1,392 @@
+"""Security primitives for Kadvora Project Manager: local auth token, SSRF validation, path checks, and env isolation."""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+import re
+import secrets
+import socket
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from .config import get_config_dir, get_data_dir, get_repo_root, parse_dotenv_file
+
+# Env var names that must NEVER be referenced as a provider api_key_env or leaked to child CLIs
+FORBIDDEN_ENV_EXACT: frozenset[str] = frozenset(
+    {
+        "OPENROUTER_MANAGEMENT_KEY",
+        "KADVORA_PM_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GITLAB_TOKEN",
+        "NPM_TOKEN",
+        "PYPI_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_ACCESS_KEY_ID",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "SSH_AUTH_SOCK",
+        "DATABASE_URL",
+    }
+)
+
+FORBIDDEN_ENV_PREFIXES: tuple[str, ...] = (
+    "AWS_",
+    "GCP_",
+    "AZURE_",
+    "GITHUB_",
+    "GH_",
+    "SSH_",
+    "DOCKER_",
+    "KUBE",
+    "KADVORA_PM_TOKEN",
+)
+
+ALLOWED_API_KEY_ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,60}_(?:API_KEY|KEY|TOKEN)$")
+
+SENSITIVE_PATH_PREFIXES: tuple[str, ...] = (
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/root",
+    "/var",
+    "/boot",
+)
+
+
+def get_token_file() -> Path:
+    return get_data_dir(create=False) / "hub.token"
+
+
+def get_or_create_auth_token(*, override: str | None = None) -> str:
+    """Return the local API auth token, persisting a random 256-bit secret with chmod 600 if absent."""
+    if override and override.strip():
+        return override.strip()
+    env_tok = os.environ.get("KADVORA_PM_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+
+    token_file = get_token_file()
+    if token_file.exists():
+        try:
+            existing = token_file.read_text(encoding="utf-8").strip()
+            if len(existing) >= 24:
+                return existing
+        except OSError:
+            pass
+
+    token = secrets.token_urlsafe(32)
+    try:
+        token_file.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(token_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(token + "\n")
+        os.chmod(token_file, 0o600)
+    except OSError:
+        # Read-only fallback in constrained test/sandbox environments
+        pass
+    return token
+
+
+def _is_forbidden_ip(ip_str: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return True
+    return bool(
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
+def validate_provider_url(url: str, *, resolve_dns: bool = False) -> str:
+    """Validate an external provider base_url against SSRF (HTTPS only, public hosts only)."""
+    cleaned = (url or "").strip().rstrip("/")
+    if not cleaned:
+        raise ValueError("base_url no puede estar vacío para un proveedor API.")
+
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() != "https":
+        raise ValueError(
+            f"base_url insegura ('{cleaned}'): solo se permiten endpoints HTTPS públicos."
+        )
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError(f"base_url sin host válido: '{cleaned}'.")
+    if parsed.username or parsed.password:
+        raise ValueError("base_url no puede incluir credenciales embebidas en la URL.")
+    if host in {"localhost", "localhost.localdomain", "metadata.google.internal"} or host.endswith(
+        (".local", ".internal", ".localhost")
+    ):
+        raise ValueError(f"Host interno no permitido en base_url: '{host}'.")
+
+    # Reject literal private/loopback/link-local/metadata IPs
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if _is_forbidden_ip(host):
+            raise ValueError(f"Dirección IP privada/interna bloqueada en base_url: '{host}'.")
+
+    if resolve_dns:
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise ValueError(f"No se pudo resolver el host '{host}': {exc}") from exc
+        for info in infos:
+            ip_str = info[4][0]
+            if _is_forbidden_ip(ip_str):
+                raise ValueError(
+                    f"El host '{host}' resuelve a una IP interna/privada bloqueada ({ip_str})."
+                )
+
+    return cleaned
+
+
+def validate_api_key_env(env_name: str) -> str:
+    """Validate an api_key_env reference to prevent arbitrary environment secret exfiltration."""
+    cleaned = (env_name or "").strip()
+    if not cleaned:
+        raise ValueError("api_key_env no puede estar vacío.")
+    if cleaned in FORBIDDEN_ENV_EXACT or any(cleaned.startswith(p) for p in FORBIDDEN_ENV_PREFIXES):
+        raise ValueError(
+            f"Variable '{cleaned}' bloqueada por seguridad: no puede usarse como api_key_env."
+        )
+    if "MANAGEMENT" in cleaned:
+        raise ValueError(
+            f"Variable de administración '{cleaned}' bloqueada como api_key_env."
+        )
+    if not ALLOWED_API_KEY_ENV_RE.match(cleaned):
+        raise ValueError(
+            f"Nombre de variable api_key_env inválido ('{cleaned}'): usa formato MAYÚSCULAS terminado en _API_KEY (ej. MI_PROVEEDOR_API_KEY)."
+        )
+    return cleaned
+
+
+def validate_roster_payload(roster: dict[str, Any]) -> dict[str, Any]:
+    """Strictly validate a PUT /api/roster payload before writing to roster.yaml."""
+    if not isinstance(roster, dict):
+        raise ValueError("El payload de roster debe ser un objeto JSON.")
+
+    allowed_top_keys = {"guardrails", "providers", "custom_pricing_per_mtok", "security"}
+    unknown_top = set(roster.keys()) - allowed_top_keys
+    if unknown_top:
+        raise ValueError(f"Claves no permitidas en roster: {', '.join(sorted(unknown_top))}")
+
+    guardrails = roster.get("guardrails")
+    if guardrails is not None:
+        if not isinstance(guardrails, dict):
+            raise ValueError("guardrails debe ser un objeto.")
+        for int_key, lo, hi in (
+            ("max_depth", 1, 6),
+            ("max_runs_per_tree", 1, 50),
+            ("default_timeout_seconds", 30, 7200),
+            ("default_stall_timeout_seconds", 0, 3600),
+        ):
+            if int_key in guardrails:
+                val = guardrails[int_key]
+                if not isinstance(val, int) or isinstance(val, bool) or not (lo <= val <= hi):
+                    raise ValueError(f"guardrails.{int_key} debe ser un entero entre {lo} y {hi}.")
+
+    providers = roster.get("providers")
+    if providers is not None:
+        if not isinstance(providers, dict):
+            raise ValueError("providers debe ser un diccionario de proveedores.")
+        for pid, pcfg in providers.items():
+            if not isinstance(pid, str) or not re.match(r"^[a-z0-9][a-z0-9_-]{0,40}$", pid):
+                raise ValueError(f"ID de proveedor inválido: '{pid}'.")
+            if not isinstance(pcfg, dict):
+                raise ValueError(f"Configuración inválida para el proveedor '{pid}'.")
+
+            enabled = pcfg.get("enabled", "auto")
+            if enabled not in ("auto", True, False):
+                raise ValueError(f"providers.{pid}.enabled debe ser 'auto', true o false.")
+
+            billing = pcfg.get("billing")
+            if billing is not None and billing not in ("subscription", "api"):
+                raise ValueError(f"providers.{pid}.billing debe ser 'subscription' o 'api'.")
+
+            base_url = pcfg.get("base_url")
+            if base_url is not None and str(base_url).strip():
+                validate_provider_url(str(base_url), resolve_dns=False)
+
+            api_key_env = pcfg.get("api_key_env")
+            if api_key_env is not None and str(api_key_env).strip():
+                validate_api_key_env(str(api_key_env))
+
+            fallbacks = pcfg.get("api_key_env_fallbacks")
+            if fallbacks is not None:
+                if not isinstance(fallbacks, list):
+                    raise ValueError(f"providers.{pid}.api_key_env_fallbacks debe ser una lista.")
+                for fb in fallbacks:
+                    if str(fb).strip():
+                        validate_api_key_env(str(fb))
+
+            extra_headers = pcfg.get("extra_headers")
+            if extra_headers is not None:
+                if not isinstance(extra_headers, dict):
+                    raise ValueError(f"providers.{pid}.extra_headers debe ser un objeto.")
+                for hk, hv in extra_headers.items():
+                    if str(hk).strip().lower() in {"authorization", "host", "cookie"}:
+                        raise ValueError(
+                            f"Cabecera '{hk}' no permitida en providers.{pid}.extra_headers."
+                        )
+                    if not isinstance(hv, str) or len(hv) > 512:
+                        raise ValueError(f"Valor inválido para cabecera '{hk}'.")
+
+    pricing = roster.get("custom_pricing_per_mtok")
+    if pricing is not None and not isinstance(pricing, dict):
+        raise ValueError("custom_pricing_per_mtok debe ser un diccionario.")
+
+    return roster
+
+
+def get_allowed_project_roots(
+    *,
+    db: Any | None = None,
+    roster: dict[str, Any] | None = None,
+) -> list[Path]:
+    """Compute allowed root directories for HTTP-triggered project delegations."""
+    roots: list[Path] = []
+    home = Path.home().resolve()
+    projects_dir = home / "projects"
+    if projects_dir.exists():
+        roots.append(projects_dir)
+    roots.append(get_repo_root().resolve())
+
+    if roster:
+        sec_cfg = roster.get("security")
+        if isinstance(sec_cfg, dict):
+            for raw_root in sec_cfg.get("allowed_project_roots") or []:
+                if isinstance(raw_root, str) and raw_root.strip():
+                    roots.append(Path(raw_root).expanduser().resolve())
+
+    if db is not None:
+        try:
+            for proj in db.list_projects():
+                rp = proj.get("root_path")
+                if rp:
+                    roots.append(Path(rp).expanduser().resolve())
+        except Exception:
+            pass
+
+    # Deduplicate preserving order
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for r in roots:
+        key = str(r)
+        if key not in seen:
+            seen.add(key)
+            unique.append(r)
+    return unique
+
+
+def validate_project_path(
+    project_path: str,
+    *,
+    db: Any | None = None,
+    roster: dict[str, Any] | None = None,
+) -> Path:
+    """Resolve and validate that an HTTP-submitted project_path is a safe, authorized directory."""
+    resolved = Path(project_path).expanduser().resolve()
+    if not resolved.exists() or not resolved.is_dir():
+        raise ValueError(f"Ruta de proyecto no válida: {project_path}")
+
+    resolved_str = str(resolved)
+    home = Path.home().resolve()
+    sensitive_home = (
+        home / ".ssh",
+        home / ".gnupg",
+        home / ".aws",
+        home / ".config" / "gcloud",
+        home / ".config" / "kadvora-pm",
+        home / ".local" / "share" / "kadvora-pm",
+    )
+    if resolved == Path("/") or any(
+        resolved_str == p or resolved_str.startswith(p + "/") for p in SENSITIVE_PATH_PREFIXES
+    ):
+        raise PermissionError(f"Ruta del sistema bloqueada por seguridad: {resolved}")
+    if any(resolved == s or resolved.is_relative_to(s) for s in sensitive_home):
+        raise PermissionError(f"Directorio sensible bloqueado por seguridad: {resolved}")
+
+    allowed_roots = get_allowed_project_roots(db=db, roster=roster)
+    if not any(resolved == root or resolved.is_relative_to(root) for root in allowed_roots):
+        raise PermissionError(
+            f"Ruta fuera de las raíces de proyectos autorizadas ({resolved}). "
+            "Usa un directorio dentro de ~/projects o regístralo en roster.yaml (security.allowed_project_roots)."
+        )
+    return resolved
+
+
+def _collect_secret_env_keys(roster: dict[str, Any]) -> set[str]:
+    """Collect all API/secret env var names from local .env files and roster providers."""
+    keys: set[str] = set(FORBIDDEN_ENV_EXACT)
+    for env_path in (get_config_dir(create=False) / ".env", get_repo_root() / ".env"):
+        keys.update(parse_dotenv_file(env_path).keys())
+    providers = roster.get("providers") or {}
+    if isinstance(providers, dict):
+        for pcfg in providers.values():
+            if not isinstance(pcfg, dict):
+                continue
+            env_name = str(pcfg.get("api_key_env") or "").strip()
+            if env_name:
+                keys.add(env_name)
+            for fb in pcfg.get("api_key_env_fallbacks") or []:
+                fb_str = str(fb).strip()
+                if fb_str:
+                    keys.add(fb_str)
+    return keys
+
+
+def build_isolated_child_env(
+    *,
+    provider_id: str,
+    model: str,
+    roster: dict[str, Any],
+    base_env: dict[str, str],
+    pm_vars: dict[str, str],
+) -> dict[str, str]:
+    """Build subprocess env stripping unrelated provider API keys & management secrets."""
+    secret_keys = _collect_secret_env_keys(roster)
+    child_env = {k: v for k, v in base_env.items() if k not in secret_keys}
+
+    # Determine which specific API key env vars (if any) belong to this exact provider run
+    allowed_keys: set[str] = set()
+    providers = roster.get("providers") or {}
+    pcfg = providers.get(provider_id) if isinstance(providers, dict) else None
+    if isinstance(pcfg, dict):
+        primary = str(pcfg.get("api_key_env") or "").strip()
+        if primary and primary not in FORBIDDEN_ENV_EXACT:
+            allowed_keys.add(primary)
+        for fb in pcfg.get("api_key_env_fallbacks") or []:
+            fb_str = str(fb).strip()
+            if fb_str and fb_str not in FORBIDDEN_ENV_EXACT:
+                allowed_keys.add(fb_str)
+
+    # For OpenCode CLI, allow only the provider key matching the selected model prefix (e.g. lutheos/...)
+    if provider_id == "opencode" and "/" in (model or ""):
+        prefix = model.split("/", 1)[0].strip().lower()
+        prefix_cfg = providers.get(prefix) if isinstance(providers, dict) else None
+        if isinstance(prefix_cfg, dict):
+            pk = str(prefix_cfg.get("api_key_env") or "").strip()
+            if pk and pk not in FORBIDDEN_ENV_EXACT:
+                allowed_keys.add(pk)
+
+    for key in allowed_keys:
+        val = base_env.get(key) or os.environ.get(key)
+        if val:
+            child_env[key] = val
+
+    # Never propagate forged PM_MAX_* override vars to child processes
+    child_env.pop("PM_MAX_DEPTH", None)
+    child_env.pop("PM_MAX_RUNS_PER_TREE", None)
+    child_env.update(pm_vars)
+    return child_env

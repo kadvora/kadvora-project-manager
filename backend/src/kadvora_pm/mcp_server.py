@@ -1,0 +1,504 @@
+"""MCP stdio server exposing Kadvora Agent Hub tools to any MCP-compatible CLI."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+
+from .config import detect_providers, load_local_env, load_roster
+from .db import HubDB
+from .runner import (
+    DelegateRequest,
+    GuardrailError,
+    execute_delegation,
+    generate_postmortem,
+    kill_run,
+)
+
+mcp = MCPServer("kadvora-pm")
+load_local_env()
+
+
+@mcp.tool()
+def list_available_providers(probe_versions: bool = False) -> dict[str, Any]:
+    """List all configured CLI/API providers, whether installed/available today, models, and guardrails."""
+    roster = load_roster()
+    providers = [p.to_dict() for p in detect_providers(roster=roster, probe_versions=probe_versions)]
+    return {
+        "providers": providers,
+        "guardrails": roster.get("guardrails", {}),
+    }
+
+
+@mcp.tool()
+async def delegate_task(
+    provider: str,
+    task_title: str,
+    prompt: str,
+    project_path: str = ".",
+    model: str | None = None,
+    effort: str | None = None,
+    isolation: str = "worktree",
+    role_name: str = "worker",
+    caller_label: str = "MCP Director",
+    parent_run_id: str | None = None,
+    root_run_id: str | None = None,
+    supersedes_run_id: str | None = None,
+    timeout_seconds: int | None = None,
+    stall_timeout_seconds: int | None = None,
+    autonomy_profile: str | None = None,
+    auto_retry_on_recoverable_failure: bool | None = None,
+) -> dict[str, Any]:
+    """Delegate a task to a specific local CLI or isolated API provider (e.g. agy, codex, claude, opencode, openrouter, lutheos, openuncensored, or custom). Always call list_available_providers first to pick the exact provider ID and model. Set role_name accurately so the agent routes to the right office department: 'security'/'auditor' (Security SOC, use isolation='readonly'), 'qa'/'tester'/'release' (QA & Releases), 'frontend'/'backend'/'architect'/'infra'/'devops'/'reviewer'/'worker' (Development — Infra sits beside the Development server rack), 'director' (Director's Office, orchestration only). When retrying a previously failed, killed, or stuck running worker, ALWAYS pass `supersedes_run_id` — if still active it is cancelled automatically before starting the substitute so duplicate work can never overwrite results. In worktree isolation, the project's autonomy_profile (default 'project_autonomous') auto-grants workspace-scoped terminal commands while keeping irreversible guardrails blocked."""
+    req = DelegateRequest(
+        provider=provider,
+        task_title=task_title,
+        prompt=prompt,
+        project_path=project_path,
+        model=model,
+        effort=effort,
+        isolation=isolation,
+        role_name=role_name,
+        caller_label=caller_label,
+        parent_run_id=parent_run_id,
+        root_run_id=root_run_id,
+        supersedes_run_id=supersedes_run_id,
+        timeout_seconds=timeout_seconds,
+        stall_timeout_seconds=stall_timeout_seconds,
+        autonomy_profile=autonomy_profile,
+        auto_retry_on_recoverable_failure=auto_retry_on_recoverable_failure,
+    )
+    try:
+        run = await execute_delegation(req)
+    except (GuardrailError, ValueError, RuntimeError) as exc:
+        return {"error": str(exc)}
+    return {
+        "run_id": run["id"],
+        "root_run_id": run["root_run_id"],
+        "status": run["status"],
+        "provider": run["provider"],
+        "model": run["model"],
+        "provider_session_id": run.get("provider_session_id"),
+        "branch_name": run.get("branch_name"),
+        "worktree_path": run.get("worktree_path"),
+        "supersedes_run_id": run.get("supersedes_run_id"),
+        "superseded_by_run_id": run.get("superseded_by_run_id"),
+        "resolution_status": run.get("resolution_status"),
+        "input_tokens": run.get("input_tokens", 0),
+        "output_tokens": run.get("output_tokens", 0),
+        "cost_usd": run.get("cost_usd", 0.0),
+        "estimated_equivalent_usd": run.get("estimated_equivalent_usd", 0.0),
+        "git_diff_stat": run.get("git_diff_stat", ""),
+        "summary": run.get("summary", ""),
+        "error_message": run.get("error_message", ""),
+        "auto_triage": run.get("auto_triage"),
+    }
+
+
+@mcp.tool()
+async def resume_task(
+    run_id: str,
+    prompt: str,
+    project_path: str = ".",
+    caller_label: str = "MCP Director",
+) -> dict[str, Any]:
+    """Continue a previous delegated agent session by run_id without losing its conversation context."""
+    db = HubDB()
+    prev = db.get_run(run_id)
+    if not prev:
+        return {"error": f"Run no encontrado: {run_id}"}
+    req = DelegateRequest(
+        provider=prev["provider"],
+        task_title=f"Continuación: {prev['task_title']}",
+        prompt=prompt,
+        project_path=prev.get("project_root_path") or project_path,
+        role_name=prev.get("role_name", "worker"),
+        caller_label=caller_label,
+        resume_run_id=run_id,
+    )
+    try:
+        run = await execute_delegation(req, db=db)
+    except (GuardrailError, ValueError, RuntimeError) as exc:
+        return {"error": str(exc)}
+    return {
+        "run_id": run["id"],
+        "resumed_from": run_id,
+        "status": run["status"],
+        "summary": run.get("summary", ""),
+        "git_diff_stat": run.get("git_diff_stat", ""),
+        "error_message": run.get("error_message", ""),
+    }
+
+
+@mcp.tool()
+def get_run_status(run_id: str) -> dict[str, Any]:
+    """Inspect a run's live status, recent tool calls, tokens, and diff summary."""
+    db = HubDB()
+    run = db.get_run(run_id)
+    if not run:
+        return {"error": f"Run no encontrado: {run_id}"}
+    events = db.list_events(run_id, limit=40)
+    return {"run": run, "recent_events": events[-20:]}
+
+
+@mcp.tool()
+def list_project_runs(project_path: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+    """List recent delegated runs globally or filtered by project path."""
+    db = HubDB()
+    project_id = None
+    if project_path:
+        proj = db.upsert_project(project_path)
+        project_id = proj["id"]
+    return db.list_runs(project_id=project_id, limit=limit)
+
+
+@mcp.tool()
+def stop_run(run_id: str, reason: str = "Detenido vía MCP") -> dict[str, Any]:
+    """Terminate a running delegated agent cleanly and preserve its worktree for post-mortem."""
+    try:
+        return kill_run(run_id, reason=reason)
+    except ValueError as exc:
+        return {"error": str(exc)}
+
+
+@mcp.tool()
+def postmortem_run(run_id: str, save_as_lesson: bool = False) -> dict[str, Any]:
+    """Generate a structured post-mortem for a failed or killed run."""
+    return generate_postmortem(run_id, save_as_lesson=save_as_lesson)
+
+
+@mcp.tool()
+def resolve_failed_run(
+    run_id: str,
+    resolution: str = "superseded",
+    superseded_by_run_id: str | None = None,
+    note: str = "",
+) -> dict[str, Any]:
+    """Resolve an obsolete failed or killed run as 'superseded' or 'dismissed' so it exits 'Error / Revisar' cleanly without mixing into 'Completado'. Never use move_task_column(..., 'done') for failed runs."""
+    db = HubDB()
+    try:
+        updated = db.resolve_failed_run(
+            run_id,
+            resolution=resolution,
+            superseded_by_run_id=superseded_by_run_id,
+            note=note,
+            actor_label="MCP Director",
+        )
+    except (KeyError, ValueError) as exc:
+        return {"error": str(exc)}
+    return {
+        "run_id": updated["id"],
+        "status": updated["status"],
+        "resolution_status": updated.get("resolution_status"),
+        "superseded_by_run_id": updated.get("superseded_by_run_id"),
+        "resolution_note": updated.get("resolution_note", ""),
+        "kanban_column": updated.get("kanban_column"),
+    }
+
+
+@mcp.tool()
+def send_agent_message(
+    root_run_id: str,
+    to_target: str,
+    body: str,
+    from_label: str = "Agent",
+    kind: str = "note",
+) -> dict[str, Any]:
+    """Send a directed message to another agent role, run_id, 'parent', or 'all' within a mission."""
+    db = HubDB()
+    return db.create_message(
+        root_run_id=root_run_id,
+        from_label=from_label,
+        to_target=to_target,
+        body=body,
+        kind=kind,
+    )
+
+
+@mcp.tool()
+def read_agent_inbox(
+    root_run_id: str | None = None,
+    to_target: str | None = None,
+    project_path: str | None = None,
+) -> list[dict[str, Any]]:
+    """Read messages sent within a mission or project (optionally filtered by recipient role such as 'director' or 'parent')."""
+    db = HubDB()
+    project_id = None
+    if project_path:
+        proj = db.upsert_project(project_path)
+        project_id = proj["id"]
+    return db.list_messages(root_run_id=root_run_id, project_id=project_id, to_target=to_target)
+
+
+@mcp.tool()
+def set_board_entry(
+    root_run_id: str,
+    key: str,
+    value: str,
+    updated_by_label: str = "Director",
+) -> dict[str, Any]:
+    """Publish or update a shared contract/decision on the mission board (e.g. api_contract, db_schema)."""
+    db = HubDB()
+    return db.set_board_entry(
+        root_run_id=root_run_id,
+        key=key,
+        value=value,
+        updated_by_label=updated_by_label,
+    )
+
+
+@mcp.tool()
+def get_board(root_run_id: str) -> list[dict[str, Any]]:
+    """Read all shared contract entries on a mission board."""
+    db = HubDB()
+    return db.list_board_entries(root_run_id)
+
+
+@mcp.tool()
+def get_usage_summary(days: int = 30) -> dict[str, Any]:
+    """Return token consumption, real API spend, and subscription-equivalent usage summary."""
+    db = HubDB()
+    return db.get_usage_summary(days=days)
+
+
+@mcp.tool()
+def list_kanban_columns(project_path: str = ".") -> list[dict[str, Any]]:
+    """List all Kanban board columns (base + custom stages) for a project."""
+    db = HubDB()
+    proj = db.upsert_project(project_path)
+    return db.list_kanban_columns(project_id=proj["id"])
+
+
+@mcp.tool()
+def create_kanban_column(
+    title: str,
+    project_path: str = ".",
+    subtitle: str = "",
+    color: str = "indigo",
+    slug: str | None = None,
+    created_by: str = "Director",
+) -> dict[str, Any]:
+    """Create a custom Kanban column (e.g. 'Revisión / QA', 'Bloqueado', 'Listo para Merge') so agents can organize project workflow better."""
+    db = HubDB()
+    proj = db.upsert_project(project_path)
+    return db.create_kanban_column(
+        project_id=proj["id"],
+        title=title,
+        subtitle=subtitle,
+        color=color,
+        slug=slug,
+        created_by=created_by,
+    )
+
+
+@mcp.tool()
+def move_task_column(run_id: str, column_slug: str) -> dict[str, Any]:
+    """Move a delegated task card to a specific Kanban column slug (or 'auto' to follow run status). Never accepts 'done' for failed/killed runs — use resolve_failed_run instead."""
+    db = HubDB()
+    try:
+        updated = db.move_run_kanban_column(run_id, column_slug)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    if not updated:
+        return {"error": f"Run no encontrado: {run_id}"}
+    return {"run_id": run_id, "kanban_column": updated.get("kanban_column")}
+
+
+@mcp.tool()
+def register_external_run(
+    task_title: str,
+    role_name: str,
+    project_path: str = ".",
+    origin: str = "",
+    provider: str = "agy",
+    model: str = "",
+    prompt: str = "",
+    caller_label: str = "Director",
+    root_run_id: str | None = None,
+    parent_run_id: str | None = None,
+    kanban_column: str | None = None,
+    branch_name: str | None = None,
+    supersedes_run_id: str | None = None,
+) -> dict[str, Any]:
+    """Register direct Director work or a native subagent (`invoke_subagent`/`swarm`) in Kanban & 2D Office without spawning an external CLI subprocess.
+
+    `role_name` is REQUIRED and ALWAYS decides the 2D Office department:
+    - 'director' -> Director's Office (ONLY 1 active director run per project; use `update_external_run` to update it, NEVER register subtasks/subagents as 'director'!).
+    - 'frontend' | 'backend' | 'fullstack' | 'architect' | 'infra' | 'devops' | 'reviewer' | 'worker' -> Development (6 desks).
+    - 'qa' | 'tester' | 'release' -> QA & Releases.
+    - 'security' | 'auditor' -> Security SOC.
+    `origin` ('director' for direct work, 'subagent' for native subagents) defaults to 'director' for executive roles and 'subagent' for specialist roles. Always close with `complete_external_run` when finished."""
+    db = HubDB()
+    try:
+        run = db.register_external_run(
+            project_path=project_path,
+            task_title=task_title,
+            role_name=role_name,
+            origin=origin,
+            provider=provider,
+            model=model,
+            prompt=prompt,
+            caller_label=caller_label,
+            root_run_id=root_run_id,
+            parent_run_id=parent_run_id,
+            kanban_column=kanban_column,
+            branch_name=branch_name,
+            supersedes_run_id=supersedes_run_id,
+        )
+    except ValueError as exc:
+        return {"error": str(exc)}
+    resp: dict[str, Any] = {
+        "run_id": run["id"],
+        "root_run_id": run["root_run_id"],
+        "parent_run_id": run.get("parent_run_id"),
+        "project_id": run["project_id"],
+        "role_name": run["role_name"],
+        "origin": run.get("origin", origin),
+        "status": run["status"],
+    }
+    if run.get("role_reclassified_from"):
+        resp["role_reclassified_from"] = run["role_reclassified_from"]
+        resp["notice"] = run.get("role_reclassified_reason")
+    return resp
+
+
+@mcp.tool()
+def update_external_run(
+    run_id: str,
+    progress_note: str = "",
+    task_title: str | None = None,
+    role_name: str | None = None,
+    kanban_column: str | None = None,
+    summary: str | None = None,
+    git_diff_stat: str | None = None,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    cached_tokens: int | None = None,
+) -> dict[str, Any]:
+    """Append a live progress milestone, update task title/column, or report token/diff metrics for an active Director or native subagent run."""
+    db = HubDB()
+    try:
+        run = db.update_external_run(
+            run_id,
+            progress_note=progress_note,
+            task_title=task_title,
+            role_name=role_name,
+            kanban_column=kanban_column,
+            summary=summary,
+            git_diff_stat=git_diff_stat,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
+        )
+    except KeyError as exc:
+        return {"error": str(exc)}
+    return {
+        "run_id": run["id"],
+        "status": run["status"],
+        "task_title": run["task_title"],
+        "kanban_column": run.get("kanban_column"),
+    }
+
+
+@mcp.tool()
+def complete_external_run(
+    run_id: str,
+    status: str = "done",
+    summary: str = "",
+    error_message: str = "",
+    git_diff_stat: str | None = None,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    cached_tokens: int | None = None,
+) -> dict[str, Any]:
+    """Complete a tracked Director or native subagent run (status: 'done'|'failed'|'killed'). Moves the card to Completado and walks the avatar to Zona Café when done."""
+    db = HubDB()
+    try:
+        run = db.complete_external_run(
+            run_id,
+            status=status,
+            summary=summary,
+            error_message=error_message,
+            git_diff_stat=git_diff_stat,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
+        )
+    except (KeyError, ValueError) as exc:
+        return {"error": str(exc)}
+    return {
+        "run_id": run["id"],
+        "status": run["status"],
+        "duration_ms": run.get("duration_ms", 0),
+        "kanban_column": run.get("kanban_column"),
+    }
+
+
+@mcp.tool()
+def get_project_autonomy(project_path: str = ".") -> dict[str, Any]:
+    """Return the active autonomy/permissions profile and auto-retry policy for a project."""
+    db = HubDB()
+    proj = db.upsert_project(project_path)
+    return {
+        "project_id": proj["id"],
+        "project_name": proj["name"],
+        "autonomy_profile": proj.get("autonomy_profile", "project_autonomous"),
+        "auto_retry_on_recoverable_failure": bool(proj.get("auto_retry_on_recoverable_failure", False)),
+    }
+
+
+@mcp.tool()
+def set_project_autonomy(
+    autonomy_profile: str,
+    project_path: str = ".",
+    auto_retry_on_recoverable_failure: bool | None = None,
+) -> dict[str, Any]:
+    """Set a project's autonomy profile ('supervised' | 'project_autonomous' | 'full_auto') and optional capped auto-retry policy (max_retries=1). Restricted to top-level Directors (delegated child workers cannot escalate autonomy)."""
+    if os.environ.get("PM_PARENT_RUN_ID"):
+        return {
+            "error": "Acceso denegado: un worker delegado no puede modificar la autonomía ni la política del proyecto."
+        }
+    db = HubDB()
+    proj = db.upsert_project(project_path)
+    try:
+        updated = db.update_project_autonomy(
+            proj["id"],
+            autonomy_profile,
+            auto_retry_on_recoverable_failure=auto_retry_on_recoverable_failure,
+        )
+    except ValueError as exc:
+        return {"error": str(exc)}
+    return {
+        "project_id": updated["id"],
+        "project_name": updated["name"],
+        "autonomy_profile": updated["autonomy_profile"],
+        "auto_retry_on_recoverable_failure": bool(updated.get("auto_retry_on_recoverable_failure", False)),
+    }
+
+
+@mcp.tool()
+def save_lesson(
+    project_path: str,
+    title: str,
+    root_cause: str,
+    rule_snippet: str,
+    run_id: str | None = None,
+    scope: str = "project",
+) -> dict[str, Any]:
+    """Record a durable post-mortem lesson for a project (scope: 'project' or 'global')."""
+    db = HubDB()
+    proj = db.upsert_project(project_path)
+    return db.create_lesson(
+        project_id=proj["id"],
+        run_id=run_id,
+        title=title,
+        root_cause=root_cause,
+        rule_snippet=rule_snippet,
+        scope=scope,
+    )
+
+
+def run_mcp_server() -> None:
+    mcp.run(transport="stdio")

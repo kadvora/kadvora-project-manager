@@ -1,0 +1,43 @@
+/* Kadvora Brand Design Tokens — v1.0 (Sello en Espacio Negativo) */
+:root {
+  /* Core Brand Palette */
+  --kadvora-graphite: #18181b;
+  --kadvora-graphite-deep: #0f0f12;
+  --kadvora-graphite-elevated: #27272a;
+  --kadvora-ivory: #f5f3ef;
+  --kadvora-paper: #ffffff;
+  --kadvora-bronze: #b45309;
+  --kadvora-amber-forge: #d97706;
+  --kadvora-stone: #78716c;
+  --kadvora-stone-muted: #a1a1aa;
+  --kadvora-border-light: #e4e1da;
+  --kadvora-border-dark: #2d2c30;
+
+  /* Semantic Defaults (Light Mode) */
+  --kadvora-bg: var(--kadvora-ivory);
+  --kadvora-surface: var(--kadvora-paper);
+  --kadvora-fg: var(--kadvora-graphite);
+  --kadvora-fg-muted: var(--kadvora-stone);
+  --kadvora-accent: var(--kadvora-bronze);
+  --kadvora-border: var(--kadvora-border-light);
+
+  /* Typography */
+  --kadvora-font-display: "Bricolage Grotesque", system-ui, -apple-system, sans-serif;
+  --kadvora-font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --kadvora-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Geometry */
+  --kadvora-radius-sm: 8px;
+  --kadvora-radius-md: 12px;
+  --kadvora-radius-lg: 18px;
+}
+
+.dark,
+[data-theme="dark"] {
+  --kadvora-bg: var(--kadvora-graphite);
+  --kadvora-surface: var(--kadvora-graphite-elevated);
+  --kadvora-fg: var(--kadvora-ivory);
+  --kadvora-fg-muted: var(--kadvora-stone-muted);
+  --kadvora-accent: var(--kadvora-amber-forge);
+  --kadvora-border: var(--kadvora-border-dark);
+}

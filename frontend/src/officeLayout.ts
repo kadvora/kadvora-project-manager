@@ -1,0 +1,791 @@
+import { formatModelName, formatRoleName } from "./officeData.ts";
+import type { AgentMessage, RunRecord } from "./types.ts";
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export type ZoneId = "director" | "meeting" | "security" | "desk" | "qa" | "lounge";
+
+export interface RoomBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface TargetActor {
+  id: string;
+  run: RunRecord;
+  provider: string;
+  roleLabel: string;
+  modelLabel: string;
+  taskTitle: string;
+  status: "running" | "meeting" | "done" | "failed" | "killed" | "queued";
+  zone: ZoneId;
+  target: Point;
+  isInfra: boolean;
+}
+
+export interface StickySeatMemory {
+  officeKey: string;
+  desk: Record<string, number>;
+  security: Record<string, number>;
+  qa: Record<string, number>;
+  lounge: Record<string, number>;
+  meeting: Record<string, number>;
+}
+
+export interface OfficeFloorPlan {
+  targetActors: TargetActor[];
+  cardRuns: RunRecord[];
+  occupiedDeskIndices: number[];
+  hasActiveDirectorRun: boolean;
+  extraDirectorRunsCount: number;
+  extraSecurityRunsCount: number;
+  extraQaRunsCount: number;
+  infraActive: boolean;
+  hiddenLoungeCount: number;
+  hiddenActiveCount: number;
+  activeRunningCount: number;
+}
+
+// Organic 8-room studio layout (4 top + 4 bottom, asymmetric real-company sizing, ZERO blocked doorways):
+// Top row (y: 22..294):
+//   [Director 22..414]  [Reuniones 430..802]  [Seguridad SOC 818..1156]  [Contabilidad 1172..1498]
+// Central Corridor (y = 319, clear 42px walkway connecting all 8 doorways)
+// Bottom row (y: 344..678):
+//   [Desarrollo 6 mesas 22..656]  [QA & Releases 672..954]  [RRHH 970..1216]  [Zona Café 1232..1498]
+export const OFFICE_W = 1520;
+export const OFFICE_H = 700;
+export const CORRIDOR_Y = 319;
+
+// Nameplate spatial envelope used to guarantee zero overlap and clean personal space
+export const NAMEPLATE_MAX_W = 172;
+export const NAMEPLATE_HALF_W = NAMEPLATE_MAX_W / 2;
+export const MIN_PERSONAL_SPACE_X = 172;
+export const MIN_PERSONAL_SPACE_Y = 88;
+
+export const ROOM_BOUNDS: Record<ZoneId, RoomBounds> = {
+  director: { x: 22, y: 22, width: 392, height: 272 },
+  meeting: { x: 430, y: 22, width: 372, height: 272 },
+  security: { x: 818, y: 22, width: 338, height: 272 },
+  desk: { x: 22, y: 344, width: 634, height: 334 },
+  qa: { x: 672, y: 344, width: 282, height: 334 },
+  lounge: { x: 1232, y: 344, width: 266, height: 334 },
+};
+
+// Resident NPC anchor positions (kept clear of active agent slots & nameplates)
+export const SECURITY_NPC_POS: Point = { x: 924, y: 178 };
+export const QA_NPC_POS: Point = { x: 908, y: 482 };
+export const ACCOUNTANT_NPC_POS: Point = { x: 1342, y: 184 };
+export const RECRUITER_NPC_POS: Point = { x: 1093, y: 538 };
+
+// Room 1: Despacho del Director (exclusively for the Director; 0 intruders!)
+export const DIRECTOR_SLOT: Point = { x: 224, y: 188 };
+
+// Room 2: Sala de Reuniones — widened to Δx=192px, Δy=100px and ordered DIAGONALLY first
+// so 2-agent meetings sit across from each other with huge breathing room!
+export const MEETING_CHAIRS: Point[] = [
+  { x: 520, y: 122 }, // Top-left
+  { x: 712, y: 222 }, // Bottom-right (diagonal partner for 2-agent meetings)
+  { x: 712, y: 122 }, // Top-right
+  { x: 520, y: 222 }, // Bottom-left
+];
+
+// Room 3: Seguridad · SOC — 1 spacious active audit chair (matches physical chair, Δx=130px from NPC)
+export const SECURITY_SLOTS: Point[] = [{ x: 1054, y: 178 }];
+
+// Room 5: Zona de Desarrollo — 6 developer bays with wide vertical entry aisle (x: 178..294)
+// Bays 2 & 5 sit right next to the right-wall Server Rack (preferred by Infra/DevOps agents!)
+export const DESK_BAYS: Array<{ desk: Point; seat: Point; label: string }> = [
+  { desk: { x: 116, y: 434 }, seat: { x: 116, y: 468 }, label: "DESK 01" },
+  { desk: { x: 356, y: 434 }, seat: { x: 356, y: 468 }, label: "DESK 02" },
+  { desk: { x: 532, y: 434 }, seat: { x: 532, y: 468 }, label: "DESK 03" },
+  { desk: { x: 116, y: 566 }, seat: { x: 116, y: 600 }, label: "DESK 04" },
+  { desk: { x: 356, y: 566 }, seat: { x: 356, y: 600 }, label: "DESK 05" },
+  { desk: { x: 532, y: 566 }, seat: { x: 532, y: 600 }, label: "DESK 06" },
+];
+
+export const INFRA_PREFERRED_DESK_ORDER = [2, 5, 1, 4, 0, 3];
+export const DEFAULT_DESK_ORDER = [0, 1, 2, 3, 4, 5];
+
+// Room 6: QA & Releases — 1 spacious active QA workbench chair (matches physical chair, Δx=114px from NPC)
+export const QA_SLOTS: Point[] = [{ x: 794, y: 482 }];
+
+// Room 8: Zona Café — 3 generously staggered lounge spots (Δy>=92px each, zero wall/furniture/nameplate collisions)
+export const LOUNGE_SLOTS: Point[] = [
+  { x: 1322, y: 416 }, // Upper-left by bistro rug & water cooler
+  { x: 1388, y: 508 }, // Mid-right near espresso bar
+  { x: 1322, y: 602 }, // Lower-center relaxing on plush sofa
+];
+
+export function createEmptySeatMemory(officeKey = ""): StickySeatMemory {
+  return {
+    officeKey,
+    desk: {},
+    security: {},
+    qa: {},
+    lounge: {},
+    meeting: {},
+  };
+}
+
+export function doorXForZone(zone: ZoneId): number {
+  switch (zone) {
+    case "director":
+      return 218;
+    case "meeting":
+      return 616;
+    case "security":
+      return 988;
+    case "desk":
+      return 234;
+    case "qa":
+      return 736;
+    case "lounge":
+      return 1298;
+  }
+}
+
+export function isTopZone(zone: ZoneId): boolean {
+  return zone === "director" || zone === "meeting" || zone === "security";
+}
+
+/**
+ * Compute clean corridor-and-aisle waypoints between any two positions/rooms.
+ * Never cuts through developer desks, QA workbench, café counter, or the conference table!
+ */
+export function buildWalkPath(from: Point, fromZone: ZoneId, to: Point, toZone: ZoneId): Point[] {
+  if (Math.hypot(from.x - to.x, from.y - to.y) < 4) return [];
+
+  const points: Point[] = [];
+  const pushUnique = (pt: Point) => {
+    const prev = points.length > 0 ? points[points.length - 1] : from;
+    if (Math.hypot(prev.x - pt.x, prev.y - pt.y) > 4) {
+      points.push(pt);
+    }
+  };
+
+  if (fromZone === toZone) {
+    if (fromZone === "desk") {
+      const fromAisleY = from.y < 530 ? 492 : 624;
+      const toAisleY = to.y < 530 ? 492 : 624;
+      pushUnique({ x: from.x, y: fromAisleY });
+      if (Math.abs(fromAisleY - toAisleY) > 10) {
+        pushUnique({ x: 234, y: fromAisleY });
+        pushUnique({ x: 234, y: toAisleY });
+      }
+      pushUnique({ x: to.x, y: toAisleY });
+    } else if (fromZone === "meeting") {
+      // Walk around conference table (x: 508..724, y: 150..196) if crossing top <-> bottom
+      const crossesTable = (from.y < 160 && to.y > 190) || (from.y > 190 && to.y < 160);
+      if (crossesTable) {
+        const sideX = from.x < 616 ? 466 : 766;
+        pushUnique({ x: sideX, y: from.y });
+        pushUnique({ x: sideX, y: to.y });
+      }
+    }
+    pushUnique(to);
+    return points;
+  }
+
+  const exitX = doorXForZone(fromZone);
+  const enterX = doorXForZone(toZone);
+
+  // Leave current room cleanly along open aisles (never crossing furniture!)
+  if (fromZone === "desk") {
+    const fromAisleY = from.y < 530 ? 492 : 624;
+    pushUnique({ x: from.x, y: fromAisleY });
+    pushUnique({ x: exitX, y: fromAisleY });
+  } else if (fromZone === "meeting" && from.y < 160) {
+    const sideX = from.x < 616 ? 466 : 766;
+    pushUnique({ x: sideX, y: from.y });
+    pushUnique({ x: sideX, y: 266 });
+  } else if (fromZone === "qa") {
+    pushUnique({ x: exitX, y: Math.max(from.y, 492) });
+  } else if (fromZone === "lounge") {
+    pushUnique({ x: exitX, y: Math.min(from.y, 460) });
+  }
+
+  const exitInsideY = isTopZone(fromZone) ? 270 : 386;
+  pushUnique({ x: exitX, y: exitInsideY });
+  pushUnique({ x: exitX, y: CORRIDOR_Y });
+
+  pushUnique({ x: enterX, y: CORRIDOR_Y });
+
+  const enterInsideY = isTopZone(toZone) ? 270 : 386;
+  pushUnique({ x: enterX, y: enterInsideY });
+
+  // Enter destination room cleanly along its open aisle before turning to seat
+  if (toZone === "desk") {
+    const toAisleY = to.y < 530 ? 492 : 624;
+    pushUnique({ x: enterX, y: toAisleY });
+    pushUnique({ x: to.x, y: toAisleY });
+  } else if (toZone === "meeting" && to.y < 160) {
+    const sideX = to.x < 616 ? 466 : 766;
+    pushUnique({ x: sideX, y: 266 });
+    pushUnique({ x: sideX, y: to.y });
+  } else if (toZone === "qa") {
+    pushUnique({ x: enterX, y: to.y });
+  } else if (toZone === "lounge") {
+    pushUnique({ x: enterX, y: Math.min(to.y, 460) });
+  }
+
+  pushUnique(to);
+  return points;
+}
+
+export interface RoleClassification {
+  preferredZone: Exclude<ZoneId, "meeting" | "lounge">;
+  isInfra: boolean;
+}
+
+const DIRECTOR_ROLE_KEYS = new Set(["director", "orchestrator", "pm", "lead", "manager"]);
+const DEV_ROLE_KEYS = new Set([
+  "frontend",
+  "backend",
+  "fullstack",
+  "full-stack",
+  "mobile",
+  "architect",
+  "arquitecto",
+  "developer",
+  "dev",
+  "engineer",
+  "reviewer",
+  "docs",
+  "designer",
+  "ui",
+  "ux",
+]);
+
+/**
+ * Department-first classification: `role_name` ALWAYS decides which department room
+ * an agent belongs to (NEVER `origin`!).
+ * - Only explicit executive roles (director/orchestrator/pm/lead) or generic direct-director
+ *   work without a specialist role belong in Despacho Director.
+ * - Frontend, Backend, Architect, Reviewer, Infra/DevOps all belong in Zona de Desarrollo.
+ * - Security/Auditor belong in Seguridad · SOC.
+ * - QA/Tester/Release belong in QA & Releases.
+ */
+export function classifyRunDepartment(run: RunRecord): RoleClassification {
+  const roleKey = (run.role_name || "").trim().toLowerCase();
+  const titleLow = (run.task_title || "").toLowerCase();
+  const isGenericRole = !roleKey || roleKey === "worker" || roleKey === "reviewer";
+
+  const isInfraRole =
+    roleKey.includes("infra") ||
+    roleKey.includes("devops") ||
+    roleKey.includes("setup") ||
+    roleKey.includes("bootstrap") ||
+    roleKey.includes("docker") ||
+    roleKey === "ops" ||
+    (isGenericRole &&
+      run.origin === "director" &&
+      /(docker|infra|setup|bootstrap|mariadb|postgres|opensearch|valkey|nginx|deploy)/.test(
+        titleLow,
+      ));
+
+  if (isInfraRole) {
+    // Infra / DevOps works in Desarrollo right beside the blinking Server Rack
+    return { preferredZone: "desk", isInfra: true };
+  }
+
+  const isSecurityRole =
+    roleKey.includes("security") ||
+    roleKey.includes("seguridad") ||
+    roleKey.includes("auditor") ||
+    roleKey === "sec" ||
+    (isGenericRole &&
+      /(seguridad|security|owasp|vulnerab|pentest|secretos|auditor[ií]a)/.test(titleLow));
+
+  if (isSecurityRole) {
+    return { preferredZone: "security", isInfra: false };
+  }
+
+  const isQaRole =
+    roleKey === "qa" ||
+    roleKey === "qa-docs" ||
+    roleKey.includes("test") ||
+    roleKey === "release" ||
+    (isGenericRole &&
+      /(^|\b)(qa|test|tests|pytest|vitest|playwright|e2e|lint|release|pre-release)(\b|$)/.test(
+        titleLow,
+      ));
+
+  if (isQaRole) {
+    return { preferredZone: "qa", isInfra: false };
+  }
+
+  // Explicit development / architecture / design roles ALWAYS go to Desarrollo, even if origin==="director"
+  if (DEV_ROLE_KEYS.has(roleKey)) {
+    return { preferredZone: "desk", isInfra: false };
+  }
+
+  // Only true executive/orchestration tasks belong in Despacho Director
+  const isExecutiveRole =
+    DIRECTOR_ROLE_KEYS.has(roleKey) ||
+    (run.origin === "director" && (!roleKey || roleKey === "worker"));
+
+  if (isExecutiveRole) {
+    return { preferredZone: "director", isInfra: false };
+  }
+
+  return { preferredZone: "desk", isInfra: false };
+}
+
+/**
+ * Strict sticky seat allocator: NEVER stacks two IDs onto the same slot!
+ * Returns null for any ID that cannot fit cleanly without colliding.
+ */
+function allocateStickyStrict(
+  entries: Array<{ id: string; preferredOrder?: number[] }>,
+  store: Record<string, number>,
+  capacity: number,
+  reservedIndices: Set<number> = new Set(),
+): Record<string, number> {
+  const assigned: Record<string, number> = {};
+  const used = new Set<number>();
+
+  // Pass 1: preserve existing seats so working agents never hop between desks
+  for (const { id } of entries) {
+    const prev = store[id];
+    if (typeof prev === "number" && prev >= 0 && prev < capacity && !used.has(prev)) {
+      assigned[id] = prev;
+      used.add(prev);
+    }
+  }
+
+  // Pass 2: assign free non-reserved seats in preferred order, then free reserved seats; NEVER collide
+  for (const { id, preferredOrder } of entries) {
+    if (id in assigned) continue;
+    const order =
+      preferredOrder && preferredOrder.length === capacity
+        ? preferredOrder
+        : Array.from({ length: capacity }, (_, i) => i);
+
+    let pick = -1;
+    for (const idx of order) {
+      if (idx >= 0 && idx < capacity && !used.has(idx) && !reservedIndices.has(idx)) {
+        pick = idx;
+        break;
+      }
+    }
+    if (pick === -1) {
+      for (const idx of order) {
+        if (idx >= 0 && idx < capacity && !used.has(idx)) {
+          pick = idx;
+          break;
+        }
+      }
+    }
+    if (pick !== -1) {
+      assigned[id] = pick;
+      store[id] = pick;
+      used.add(pick);
+    }
+  }
+
+  return assigned;
+}
+
+export function isResolvedFailedRun(run: RunRecord): boolean {
+  return run.resolution_status === "superseded" || run.resolution_status === "dismissed";
+}
+
+export function isHiddenFromOfficeFloor(
+  run: RunRecord,
+  activelyRetriedIds?: ReadonlySet<string>,
+): boolean {
+  if (run.archived_from_office || isResolvedFailedRun(run)) return true;
+  if (run.status === "failed" || run.status === "killed") {
+    if (run.resolution_status === "retried") return true;
+    if (activelyRetriedIds && activelyRetriedIds.has(run.id)) return true;
+  }
+  return false;
+}
+
+/**
+ * Compute the complete, collision-free office floor plan from runs + recent messages.
+ * Guarantees:
+ * - Zero coordinate stacking across ALL rooms.
+ * - Strict department routing (`role_name` drives the room; `director`, `security`, and `qa` NEVER invade Desarrollo desks!).
+ * - Resolved or actively-retried failed runs (`superseded`, `dismissed`, `retried`) vacate active seats immediately.
+ * - Zona Café shows at most `LOUNGE_SLOTS.length` (3) cozy recent completed runs + `hiddenLoungeCount` overflow badge.
+ */
+export function planOfficeFloor(
+  runs: RunRecord[],
+  messages: AgentMessage[],
+  seats: StickySeatMemory,
+  nowMs: number = Date.now(),
+): OfficeFloorPlan {
+  const activelyRetriedIds = new Set<string>();
+  for (const r of runs) {
+    if ((r.status === "running" || r.status === "queued") && r.supersedes_run_id) {
+      activelyRetriedIds.add(r.supersedes_run_id);
+    }
+  }
+
+  const visibleSourceRuns = runs.filter(
+    (r) => !isHiddenFromOfficeFloor(r, activelyRetriedIds),
+  );
+
+  const isClosedDone = (r: RunRecord) => r.status === "done";
+
+  const sortedAll = [...visibleSourceRuns].sort((a, b) => {
+    const doneA = isClosedDone(a);
+    const doneB = isClosedDone(b);
+    const rank = (r: RunRecord, doneFlag: boolean) =>
+      doneFlag ? 2 : r.status === "running" ? 0 : r.status === "failed" || r.status === "killed" ? 1 : 2;
+    const diff = rank(a, doneA) - rank(b, doneB);
+    return diff !== 0 ? diff : b.started_at.localeCompare(a.started_at);
+  });
+
+  // Bottom cards show up to 8 recent runs (even if some older completed runs are grouped in Zona Café history)
+  const cardRuns = sortedAll.slice(0, 8);
+
+  const activeRuns = sortedAll.filter((r) => !isClosedDone(r));
+  const completedRuns = sortedAll.filter((r) => isClosedDone(r));
+
+  // Cap completed avatars on the Zona Café floor to LOUNGE_SLOTS.length (3) so they NEVER crowd or stack.
+  // Executive ('director') runs never spawn clone avatars in Zona Café because the Resident/Active Director
+  // is already seated in Despacho Director; they stay accessible in '+N historial' and bottom cards.
+  const loungeCandidates = completedRuns.filter(
+    (r) => classifyRunDepartment(r).preferredZone !== "director",
+  );
+  const loungeRuns = loungeCandidates.slice(0, LOUNGE_SLOTS.length);
+  const hiddenLoungeCount = Math.max(0, completedRuns.length - loungeRuns.length);
+
+  // Only route agents to Sala de Reuniones when 2+ RUNNING agents are actively communicating
+  const meetingRunIds = new Set<string>();
+  const latest = messages[messages.length - 1];
+  if (latest) {
+    const ageMs = nowMs - new Date(latest.created_at).getTime();
+    const maxWindowMs = latest.kind === "handoff" ? 12_000 : 180_000;
+    if (ageMs >= 0 && ageMs < maxWindowMs) {
+      const latestFromLabel = (latest.from_label || "").toLowerCase();
+      const targetToken =
+        latest.to_target && latest.to_target !== "all" ? latest.to_target.toLowerCase() : "";
+      const matchedRunning = activeRuns.filter((run) => {
+        if (run.status !== "running") return false;
+        const rk = (run.role_name || "worker").toLowerCase();
+        return (
+          (latest.from_run_id && latest.from_run_id === run.id) ||
+          (targetToken.length > 0 && (targetToken === rk || targetToken === run.id.toLowerCase())) ||
+          (latestFromLabel.length > 0 && latestFromLabel.includes(rk))
+        );
+      });
+      if (matchedRunning.length >= 2) {
+        for (const r of matchedRunning.slice(0, MEETING_CHAIRS.length)) {
+          meetingRunIds.add(r.id);
+        }
+      }
+    }
+  }
+
+  let hasActiveDirectorRun = false;
+  let extraDirectorRunsCount = 0;
+  let extraSecurityRunsCount = 0;
+  let extraQaRunsCount = 0;
+  let securityUsed = 0;
+  let qaUsed = 0;
+  let deskBudgetRemaining = DESK_BAYS.length;
+  let hiddenActiveCount = 0;
+
+  interface PlannedItem {
+    run: RunRecord;
+    roleLabel: string;
+    modelLabel: string;
+    zone: ZoneId;
+    status: TargetActor["status"];
+    isInfra: boolean;
+  }
+
+  const planned: PlannedItem[] = [];
+
+  for (const run of activeRuns) {
+    const roleLabel = formatRoleName(run.role_name);
+    const modelLabel = formatModelName(run.model, run.provider);
+    const cls = classifyRunDepartment(run);
+    const matchesMeeting = run.status === "running" && meetingRunIds.has(run.id);
+
+    // Strictly at most 1 Director avatar across the entire office — NEVER clone a 2nd Director into Desarrollo!
+    if (cls.preferredZone === "director") {
+      if (!hasActiveDirectorRun) {
+        hasActiveDirectorRun = true;
+        planned.push({
+          run,
+          roleLabel,
+          modelLabel,
+          zone: matchesMeeting ? "meeting" : "director",
+          status: matchesMeeting ? "meeting" : run.status,
+          isInfra: false,
+        });
+      } else {
+        extraDirectorRunsCount++;
+      }
+      continue;
+    }
+
+    if (matchesMeeting) {
+      planned.push({
+        run,
+        roleLabel,
+        modelLabel,
+        zone: "meeting",
+        status: "meeting",
+        isInfra: cls.isInfra,
+      });
+      continue;
+    }
+
+    // Strictly keep Security & QA inside their own department rooms — NEVER spill them into Desarrollo desks!
+    if (cls.preferredZone === "security") {
+      if (securityUsed < SECURITY_SLOTS.length) {
+        securityUsed++;
+        planned.push({
+          run,
+          roleLabel,
+          modelLabel,
+          zone: "security",
+          status: run.status,
+          isInfra: false,
+        });
+      } else {
+        extraSecurityRunsCount++;
+      }
+      continue;
+    }
+
+    if (cls.preferredZone === "qa") {
+      if (qaUsed < QA_SLOTS.length) {
+        qaUsed++;
+        planned.push({
+          run,
+          roleLabel,
+          modelLabel,
+          zone: "qa",
+          status: run.status,
+          isInfra: false,
+        });
+      } else {
+        extraQaRunsCount++;
+      }
+      continue;
+    }
+
+    // Desarrollo (frontend, backend, architect, infra, reviewer, worker)
+    if (deskBudgetRemaining > 0) {
+      deskBudgetRemaining--;
+      planned.push({
+        run,
+        roleLabel,
+        modelLabel,
+        zone: "desk",
+        status: run.status,
+        isInfra: cls.isInfra,
+      });
+    } else {
+      hiddenActiveCount++;
+    }
+  }
+
+  for (const run of loungeRuns) {
+    const cls = classifyRunDepartment(run);
+    planned.push({
+      run,
+      roleLabel: formatRoleName(run.role_name),
+      modelLabel: formatModelName(run.model, run.provider),
+      zone: "lounge",
+      status: "done",
+      isInfra: cls.isInfra,
+    });
+  }
+
+  // Prune stale sticky seat memories
+  for (const id of Object.keys(seats.desk)) {
+    const p = planned.find((x) => x.run.id === id);
+    if (!p || (p.zone !== "desk" && p.zone !== "meeting")) delete seats.desk[id];
+  }
+  for (const id of Object.keys(seats.security)) {
+    const p = planned.find((x) => x.run.id === id);
+    if (!p || p.zone !== "security") delete seats.security[id];
+  }
+  for (const id of Object.keys(seats.qa)) {
+    const p = planned.find((x) => x.run.id === id);
+    if (!p || p.zone !== "qa") delete seats.qa[id];
+  }
+  for (const id of Object.keys(seats.lounge)) {
+    const p = planned.find((x) => x.run.id === id);
+    if (!p || p.zone !== "lounge") delete seats.lounge[id];
+  }
+  for (const id of Object.keys(seats.meeting)) {
+    const p = planned.find((x) => x.run.id === id);
+    if (!p || p.zone !== "meeting") delete seats.meeting[id];
+  }
+
+  // Keep a developer's desk reserved while they briefly visit Sala de Reuniones
+  const activeIdSet = new Set(planned.map((p) => p.run.id));
+  const reservedDeskIndices = new Set<number>();
+  for (const p of planned) {
+    if (
+      p.zone === "meeting" &&
+      typeof seats.desk[p.run.id] === "number" &&
+      activeIdSet.has(p.run.id)
+    ) {
+      reservedDeskIndices.add(seats.desk[p.run.id]);
+    }
+  }
+
+  const deskMap = allocateStickyStrict(
+    planned
+      .filter((p) => p.zone === "desk")
+      .map((p) => ({
+        id: p.run.id,
+        preferredOrder: p.isInfra ? INFRA_PREFERRED_DESK_ORDER : DEFAULT_DESK_ORDER,
+      })),
+    seats.desk,
+    DESK_BAYS.length,
+    reservedDeskIndices,
+  );
+  const securityMap = allocateStickyStrict(
+    planned.filter((p) => p.zone === "security").map((p) => ({ id: p.run.id })),
+    seats.security,
+    SECURITY_SLOTS.length,
+  );
+  const qaMap = allocateStickyStrict(
+    planned.filter((p) => p.zone === "qa").map((p) => ({ id: p.run.id })),
+    seats.qa,
+    QA_SLOTS.length,
+  );
+  const meetingMap = allocateStickyStrict(
+    planned.filter((p) => p.zone === "meeting").map((p) => ({ id: p.run.id })),
+    seats.meeting,
+    MEETING_CHAIRS.length,
+  );
+  const loungeMap = allocateStickyStrict(
+    planned.filter((p) => p.zone === "lounge").map((p) => ({ id: p.run.id })),
+    seats.lounge,
+    LOUNGE_SLOTS.length,
+  );
+
+  const occDesks = new Set<number>();
+  const targetActors: TargetActor[] = [];
+
+  for (const item of planned) {
+    const { run, roleLabel, modelLabel, zone, status, isInfra } = item;
+    if (zone === "meeting") {
+      const idx = meetingMap[run.id];
+      if (idx === undefined) continue;
+      targetActors.push({
+        id: run.id,
+        run,
+        provider: run.provider,
+        roleLabel,
+        modelLabel,
+        taskTitle: run.task_title,
+        status,
+        zone,
+        target: MEETING_CHAIRS[idx],
+        isInfra,
+      });
+    } else if (zone === "director") {
+      targetActors.push({
+        id: run.id,
+        run,
+        provider: run.provider,
+        roleLabel,
+        modelLabel,
+        taskTitle: run.task_title,
+        status,
+        zone,
+        target: DIRECTOR_SLOT,
+        isInfra: false,
+      });
+    } else if (zone === "security") {
+      const idx = securityMap[run.id];
+      if (idx === undefined) continue;
+      targetActors.push({
+        id: run.id,
+        run,
+        provider: run.provider,
+        roleLabel,
+        modelLabel,
+        taskTitle: run.task_title,
+        status,
+        zone,
+        target: SECURITY_SLOTS[idx],
+        isInfra: false,
+      });
+    } else if (zone === "qa") {
+      const idx = qaMap[run.id];
+      if (idx === undefined) continue;
+      targetActors.push({
+        id: run.id,
+        run,
+        provider: run.provider,
+        roleLabel,
+        modelLabel,
+        taskTitle: run.task_title,
+        status,
+        zone,
+        target: QA_SLOTS[idx],
+        isInfra: false,
+      });
+    } else if (zone === "lounge") {
+      const idx = loungeMap[run.id];
+      if (idx === undefined) continue;
+      targetActors.push({
+        id: run.id,
+        run,
+        provider: run.provider,
+        roleLabel,
+        modelLabel,
+        taskTitle: run.task_title,
+        status,
+        zone,
+        target: LOUNGE_SLOTS[idx],
+        isInfra,
+      });
+    } else {
+      const bayIndex = deskMap[run.id];
+      if (bayIndex === undefined) continue;
+      if (status === "running") {
+        occDesks.add(bayIndex);
+      }
+      targetActors.push({
+        id: run.id,
+        run,
+        provider: run.provider,
+        roleLabel,
+        modelLabel,
+        taskTitle: run.task_title,
+        status,
+        zone,
+        target: DESK_BAYS[bayIndex].seat,
+        isInfra,
+      });
+    }
+  }
+
+  const infraActive = targetActors.some(
+    (a) => a.isInfra && (a.status === "running" || a.status === "meeting"),
+  );
+  const activeRunningCount = activeRuns.filter((r) => r.status === "running").length;
+
+  return {
+    targetActors,
+    cardRuns,
+    occupiedDeskIndices: Array.from(occDesks).sort((a, b) => a - b),
+    hasActiveDirectorRun,
+    extraDirectorRunsCount,
+    extraSecurityRunsCount,
+    extraQaRunsCount,
+    infraActive,
+    hiddenLoungeCount,
+    hiddenActiveCount,
+    activeRunningCount,
+  };
+}

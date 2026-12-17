@@ -1,0 +1,287 @@
+"""Unit tests for all CLI/API drivers and transparent cost calculation."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from kadvora_pm.drivers import RunSpec, get_driver
+from kadvora_pm.pricing import compute_cost
+
+
+def _spec(provider: str, **overrides) -> RunSpec:
+    defaults = dict(
+        provider=provider,
+        model="neon",
+        effort="high",
+        mode="accept-edits",
+        isolation="worktree",
+        prompt="/boost Implement feature X",
+        cwd="/tmp",
+        resume_session_id=None,
+        sandbox=True,
+    )
+    defaults.update(overrides)
+    return RunSpec(**defaults)
+
+
+def test_agy_command_and_stream_parsing() -> None:
+    drv = get_driver("agy")
+    cmd = drv.build_command(_spec("agy", resume_session_id="conv-123"))
+    assert cmd[:3] == ["agy", "--output-format", "stream-json"]
+    assert "--model" in cmd and "neon" in cmd
+    assert "--effort" in cmd and "high" in cmd
+    assert "--conversation" in cmd and "conv-123" in cmd
+    assert cmd[-2:] == ["--print", "/boost Implement feature X"]
+
+    # When model already encodes effort suffix (real agy catalog IDs), omit --effort to avoid CLI conflict
+    cmd_suffixed = drv.build_command(_spec("agy", model="gemini-4-hydrogen-low", effort="medium"))
+    assert "--model" in cmd_suffixed and "gemini-4-hydrogen-low" in cmd_suffixed
+    assert "--effort" not in cmd_suffixed
+
+    # Subagent spawn detection
+    ev_sub = drv.parse_line(json.dumps({"event": "tool_call", "name": "invoke_subagent", "args": {"Role": "QA"}}))
+    assert len(ev_sub) == 1
+    assert ev_sub[0].kind == "subagent_spawn"
+
+    # Real nested `agy --output-format stream-json` schema (step_update + result with cache_read_tokens)
+    ev_step = drv.parse_line(
+        json.dumps(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "conversation_id": "conv-real-1",
+                    "step_index": 1,
+                    "state": "DONE",
+                    "step_type": "agent_response",
+                    "text_delta": "OK\n",
+                    "usage": {"input_tokens": 14987, "output_tokens": 50, "cache_read_tokens": 900},
+                },
+            }
+        )
+    )
+    assert len(ev_step) == 1
+    assert ev_step[0].kind == "text"
+    assert ev_step[0].session_id == "conv-real-1"
+    assert ev_step[0].input_tokens == 15887  # 14987 uncached + 900 cache_read_tokens normalized
+    assert ev_step[0].cached_tokens == 900
+
+    ev_res = drv.parse_line(
+        json.dumps(
+            {
+                "event": "result",
+                "result": {
+                    "conversation_id": "conv-abc",
+                    "status": "SUCCESS",
+                    "response": "Todo hecho",
+                    "usage": {"input_tokens": 2000, "output_tokens": 500, "cache_read_tokens": 800},
+                },
+            }
+        )
+    )
+    assert len(ev_res) == 1
+    assert ev_res[0].kind == "done"
+    assert ev_res[0].session_id == "conv-abc"
+    assert ev_res[0].input_tokens == 2800  # 2000 uncached + 800 cache_read_tokens normalized
+    assert ev_res[0].output_tokens == 500
+    assert ev_res[0].cached_tokens == 800
+    assert ev_res[0].final_summary == "Todo hecho"
+
+    # Tolerant fallback for malformed / non-JSON line
+    ev_plain = drv.parse_line("not-json output line")
+    assert len(ev_plain) == 1
+    assert ev_plain[0].kind == "text"
+
+
+def test_codex_command_resume_and_parsing() -> None:
+    drv = get_driver("codex")
+    cmd = drv.build_command(_spec("codex", model="gpt-6.3-astra", isolation="readonly"))
+    assert cmd[:4] == ["codex", "exec", "--json", "--sandbox"]
+    assert "read-only" in cmd
+    assert "gpt-6.3-astra" in cmd
+
+    res_cmd = drv.build_command(_spec("codex", model="gpt-6.3-astra", resume_session_id="thr_99"))
+    assert res_cmd[:4] == ["codex", "exec", "resume", "thr_99"]
+
+    evs = drv.parse_line(
+        json.dumps(
+            {
+                "type": "turn.completed",
+                "thread_id": "thr_99",
+                "usage": {"input_tokens": 1200, "output_tokens": 300, "cached_input_tokens": 400},
+            }
+        )
+    )
+    assert evs[0].kind == "done"
+    assert evs[0].session_id == "thr_99"
+    assert evs[0].input_tokens == 1200  # Codex cached_input_tokens is already included in input_tokens
+    assert evs[0].cached_tokens == 400
+
+
+def test_claude_command_and_parsing() -> None:
+    drv = get_driver("claude")
+    cmd = drv.build_command(_spec("claude", model="sonnet", isolation="readonly", resume_session_id="sess_1"))
+    assert "claude" in cmd and "--resume" in cmd and "sess_1" in cmd
+    assert "--permission-mode" in cmd and "plan" in cmd
+
+    evs = drv.parse_line(
+        json.dumps(
+            {
+                "type": "result",
+                "session_id": "sess_1",
+                "result": "Auditoría completada",
+                "total_cost_usd": 0.042,
+                "usage": {"input_tokens": 5000, "output_tokens": 1000, "cache_read_input_tokens": 2000},
+            }
+        )
+    )
+    assert evs[0].kind == "done"
+    assert evs[0].cost_usd == pytest.approx(0.042)
+    assert evs[0].input_tokens == 7000  # 5000 uncached + 2000 cache_read_input_tokens normalized
+    assert evs[0].cached_tokens == 2000
+
+
+def test_opencode_command_and_parsing() -> None:
+    drv = get_driver("opencode")
+    cmd = drv.build_command(_spec("opencode", model="openrouter/deepseek/deepseek-chat", resume_session_id="oc_7"))
+    assert cmd[:4] == ["opencode", "run", "--format", "json"]
+    assert "--session" in cmd and "oc_7" in cmd
+
+    evs = drv.parse_line(
+        json.dumps(
+            {
+                "type": "step_finish",
+                "sessionID": "oc_7",
+                "part": {"cost": 0.0031, "tokens": {"input": 900, "output": 200, "cache": {"read": 100}}},
+            }
+        )
+    )
+    assert evs[0].session_id == "oc_7"
+    assert evs[0].cost_usd == pytest.approx(0.0031)
+    assert evs[0].input_tokens == 1000  # 900 uncached + 100 cache.read normalized
+    assert evs[0].cached_tokens == 100
+
+    # Partial text events accumulate via text_delta instead of overwriting final_summary
+    t1 = drv.parse_line(json.dumps({"type": "text", "sessionID": "oc_7", "part": {"text": "Parte 1. "}}))
+    t2 = drv.parse_line(json.dumps({"type": "text", "sessionID": "oc_7", "part": {"text": "Parte 2."}}))
+    assert t1[0].text_delta == "Parte 1. " and t1[0].final_summary is None
+    assert t2[0].text_delta == "Parte 2." and t2[0].final_summary is None
+
+
+def test_pricing_prefers_specific_uncensored_rate_and_rejects_reverse_substring() -> None:
+    # Uncensored variant must match $0.33/MTok (never $0.08/MTok base deepseek-v4.1-flash!)
+    unc = compute_cost(
+        model="deepseek-v4.1-flash-0501-uncensored",
+        billing_type="api",
+        input_tokens=1_000_000,
+        output_tokens=0,
+    )
+    assert unc.cost_usd == pytest.approx(0.33)
+
+    # Short unknown strings like "pro" or "v2" must NOT falsely match unrelated catalog models via `norm in key`
+    short_unknown = compute_cost(
+        model="v2",
+        billing_type="api",
+        input_tokens=1_000_000,
+        output_tokens=0,
+    )
+    assert short_unknown.cost_source == "unknown"
+    assert short_unknown.cost_usd == 0.0
+
+
+def test_pricing_separates_api_spend_vs_subscription_equivalent() -> None:
+    sub = compute_cost(
+        model="neon",
+        billing_type="subscription",
+        input_tokens=100_000,
+        output_tokens=10_000,
+        cached_tokens=50_000,
+    )
+    assert sub.cost_usd == 0.0
+    assert sub.estimated_equivalent_usd > 0.0
+    assert sub.cost_source == "estimated_subscription"
+
+    api_reported = compute_cost(
+        model="deepseek/deepseek-chat",
+        billing_type="api",
+        input_tokens=50_000,
+        output_tokens=5_000,
+        reported_cost_usd=0.019,
+    )
+    assert api_reported.cost_usd == pytest.approx(0.019)
+    assert api_reported.cost_source == "reported"
+
+    api_est = compute_cost(
+        model="deepseek/deepseek-chat",
+        billing_type="api",
+        input_tokens=1_000_000,
+        output_tokens=0,
+    )
+    assert api_est.cost_usd == pytest.approx(0.27)
+    assert api_est.cost_source == "estimated_api"
+
+    # Legacy unnormalized payload where cached_tokens > input_tokens must bill uncached + cached accurately
+    normalized_carbon = compute_cost(
+        model="gemini-4-carbon-high",
+        billing_type="subscription",
+        input_tokens=301_495,
+        output_tokens=1_277,
+        cached_tokens=255_324,
+    )
+    legacy_carbon = compute_cost(
+        model="gemini-4-carbon-high",
+        billing_type="subscription",
+        input_tokens=46_171,
+        output_tokens=1_277,
+        cached_tokens=255_324,
+    )
+    assert legacy_carbon.estimated_equivalent_usd == pytest.approx(normalized_carbon.estimated_equivalent_usd)
+    assert legacy_carbon.estimated_equivalent_usd > 0.30
+
+
+def test_openai_compat_drivers_lutheos_openuncensored_and_custom(monkeypatch) -> None:
+    from kadvora_pm.config import detect_providers
+    from kadvora_pm.drivers import OpenAICompatDriver
+
+    lutheos = get_driver("lutheos")
+    assert isinstance(lutheos, OpenAICompatDriver)
+    assert lutheos.completions_url == "https://lutheos.com/v1/chat/completions"
+    assert lutheos.api_key_env == "LUTHEOS_API_KEY"
+
+    monkeypatch.setenv("LUTHEOS_API_KEY", "lrsk-test-official")
+    key_val, matched_env = lutheos.resolve_api_key()
+    assert key_val == "lrsk-test-official"
+    assert matched_env == "LUTHEOS_API_KEY"
+
+    openunc = get_driver("openuncensored")
+    assert isinstance(openunc, OpenAICompatDriver)
+    assert openunc.completions_url == "https://api.openuncensored.com/v1/chat/completions"
+    assert openunc.api_key_env == "OPENUNCENSORED_API_KEY"
+
+    # Custom OpenAI-compatible provider declared in roster resolves dynamically
+    custom_roster = {
+        "providers": {
+            "venice": {
+                "enabled": "auto",
+                "display_name": "Venice API",
+                "billing": "api",
+                "base_url": "https://api.venice.ai/api/v1",
+                "api_key_env": "VENICE_API_KEY",
+                "default_model": "venice-uncensored",
+                "models": ["venice-uncensored"],
+            }
+        }
+    }
+    monkeypatch.setenv("VENICE_API_KEY", "venice-secret-test")
+    custom_drv = get_driver("venice", roster=custom_roster)
+    assert isinstance(custom_drv, OpenAICompatDriver)
+    assert custom_drv.completions_url == "https://api.venice.ai/api/v1/chat/completions"
+    assert custom_drv.resolve_api_key() == ("venice-secret-test", "VENICE_API_KEY")
+
+    detected = detect_providers(roster=custom_roster)
+    assert len(detected) == 1
+    assert detected[0].id == "venice"
+    assert detected[0].available is True
+    assert detected[0].base_url == "https://api.venice.ai/api/v1"
+    assert detected[0].api_key_env == "VENICE_API_KEY"

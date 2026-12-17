@@ -1,0 +1,1393 @@
+import { useEffect, useRef, useState } from "react";
+import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
+import {
+  AlertOctagon,
+  Archive,
+  ArrowUpRight,
+  BookPlus,
+  Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronRight,
+  Coins,
+  FileDiff,
+  GitBranch,
+  GitMerge,
+  Link2,
+  OctagonX,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  ShieldAlert,
+  ShieldCheck,
+  Terminal,
+  Trash2,
+  X,
+} from "lucide-react";
+import { api } from "../api";
+import { useI18n } from "../i18n";
+import {
+  formatModelName,
+  formatProviderShortLabel,
+  formatRoleName,
+  formatRunDuration,
+  formatUsageSummaryLine,
+  getProviderTheme,
+} from "../officeData";
+import type {
+  DiffPreviewResponse,
+  PostMortemReport,
+  RunEvent,
+  RunRecord,
+  TreeBudgetStatus,
+} from "../types";
+
+interface RunInspectorDrawerProps {
+  run: RunRecord | null;
+  runs?: RunRecord[];
+  refreshKey: number;
+  onClose: () => void;
+  onOpenRunById?: (runId: string) => void;
+  onRefresh: () => void;
+  onRelaunch: (run: RunRecord) => void;
+}
+
+type DrawerTab = "stream" | "summary" | "diff" | "resume" | "postmortem";
+
+export function RunInspectorDrawer({
+  run,
+  runs = [],
+  refreshKey,
+  onClose,
+  onOpenRunById,
+  onRefresh,
+  onRelaunch,
+}: RunInspectorDrawerProps) {
+  const { lang, locale, t } = useI18n();
+  const [tab, setTab] = useState<DrawerTab>("stream");
+  const [detail, setDetail] = useState<RunRecord | null>(run);
+  const [events, setEvents] = useState<RunEvent[]>([]);
+  const [resumePrompt, setResumePrompt] = useState("");
+  const [killReason, setKillReason] = useState("");
+  const [confirmAction, setConfirmAction] = useState<"kill" | "merge" | "discard" | "resolve" | null>(null);
+  const [resolveMode, setResolveMode] = useState<"dismissed" | "superseded">("dismissed");
+  const [resolveSubRunId, setResolveSubRunId] = useState("");
+  const [resolveNote, setResolveNote] = useState("");
+  const [pmReport, setPmReport] = useState<PostMortemReport | null>(null);
+  const [ruleDraft, setRuleDraft] = useState("");
+  const [lessonSaved, setLessonSaved] = useState(false);
+  const [diffPreview, setDiffPreview] = useState<DiffPreviewResponse | null>(null);
+  const [loadingDiff, setLoadingDiff] = useState(false);
+  const [expandedDiffFiles, setExpandedDiffFiles] = useState<Set<string>>(new Set());
+  const [squashMerge, setSquashMerge] = useState(false);
+  const [treeBudget, setTreeBudget] = useState<TreeBudgetStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const loadedRunIdRef = useRef<string | null>(null);
+  const lastPollTsRef = useRef<number>(0);
+  const diffReqSeqRef = useRef<number>(0);
+
+  useModalFocusTrap(dialogRef, Boolean(run));
+
+  useEffect(() => {
+    if (!run) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [run, onClose]);
+
+  useEffect(() => {
+    setDetail(run);
+    setTab("stream");
+    setResumePrompt("");
+    setKillReason("");
+    setConfirmAction(null);
+    setNotice(null);
+    setError(null);
+    setLessonSaved(false);
+    setEvents([]);
+    setPmReport(null);
+    setRuleDraft(run?.auto_triage?.suggested_rule_snippet || "");
+    setResolveNote("");
+    setResolveSubRunId(run?.superseded_by_run_id || "");
+    setResolveMode(run?.superseded_by_run_id ? "superseded" : "dismissed");
+    setDiffPreview(null);
+    setExpandedDiffFiles(new Set());
+    setSquashMerge(false);
+    setTreeBudget(null);
+    loadedRunIdRef.current = null;
+    lastPollTsRef.current = 0;
+    diffReqSeqRef.current += 1;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [run?.id]);
+
+  // Load mission budget status when run has a budget cap
+  useEffect(() => {
+    if (!run || !run.max_budget_usd) {
+      setTreeBudget(null);
+      return;
+    }
+    let active = true;
+    api
+      .getMission(run.root_run_id)
+      .then((m) => {
+        if (active && m.budget) setTreeBudget(m.budget);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [run?.id, run?.root_run_id, run?.max_budget_usd, detail?.cost_usd, detail?.estimated_equivalent_usd]);
+
+  // Load structured diff review gate preview whenever the Git Diff tab is opened (race-safe)
+  const loadDiffPreview = (runId: string) => {
+    const seq = ++diffReqSeqRef.current;
+    setLoadingDiff(true);
+    api
+      .getDiffPreview(runId)
+      .then((preview) => {
+        if (diffReqSeqRef.current !== seq) return;
+        setDiffPreview(preview);
+        setExpandedDiffFiles(new Set(preview.files.slice(0, 4).map((f) => f.path)));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (diffReqSeqRef.current === seq) setLoadingDiff(false);
+      });
+  };
+
+  useEffect(() => {
+    if (!run || tab !== "diff") return;
+    loadDiffPreview(run.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [run?.id, tab]);
+
+  useEffect(() => {
+    if (!run) return;
+    const isInitialLoad = loadedRunIdRef.current !== run.id;
+    const isActiveRun = run.status === "running" || detail?.status === "running";
+    const statusChanged = Boolean(detail && detail.id === run.id && detail.status !== run.status);
+    const resolutionChanged =
+      detail &&
+      detail.id === run.id &&
+      (detail.resolution_status !== run.resolution_status ||
+        detail.superseded_by_run_id !== run.superseded_by_run_id ||
+        detail.auto_postmortem_done !== run.auto_postmortem_done ||
+        detail.merged_at !== run.merged_at);
+    const now = Date.now();
+    // Never skip terminal status transitions or resolution changes due to throttle
+    if (
+      !isInitialLoad &&
+      !statusChanged &&
+      !resolutionChanged &&
+      (!isActiveRun || now - lastPollTsRef.current < 1500)
+    ) {
+      return;
+    }
+    lastPollTsRef.current = now;
+
+    let active = true;
+    api
+      .getRunDetail(run.id)
+      .then((res) => {
+        if (active) {
+          setDetail(res.run);
+          setEvents(res.events);
+          if (res.run.auto_triage?.suggested_rule_snippet) {
+            setRuleDraft((prev) => prev || res.run.auto_triage?.suggested_rule_snippet || "");
+          }
+          loadedRunIdRef.current = run.id;
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err instanceof Error ? err.message : t("inspector.errorLoadDetail"));
+        }
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [run?.id, run?.status, run?.resolution_status, run?.superseded_by_run_id, run?.auto_postmortem_done, run?.merged_at, refreshKey]);
+
+  if (!run) return null;
+  const current = detail && detail.id === run.id ? detail : run;
+  const isFailedOrKilled = current.status === "failed" || current.status === "killed";
+  const isResolvedFailure =
+    current.resolution_status === "superseded" || current.resolution_status === "dismissed";
+  const substituteRun = current.superseded_by_run_id
+    ? runs.find((r) => r.id === current.superseded_by_run_id)
+    : undefined;
+  const hasActiveOrDoneSub = Boolean(
+    current.superseded_by_run_id &&
+      (!substituteRun ||
+        substituteRun.status === "running" ||
+        substituteRun.status === "queued" ||
+        substituteRun.status === "done"),
+  );
+  const canResumeRun =
+    Boolean(current.provider_session_id) &&
+    current.status !== "running" &&
+    current.status !== "queued" &&
+    !isResolvedFailure &&
+    !(current.resolution_status === "retried" && hasActiveOrDoneSub);
+  const canMergeRun =
+    current.status === "done" &&
+    !current.merged_at &&
+    !isResolvedFailure &&
+    current.resolution_status !== "retried" &&
+    Boolean(current.branch_name && current.worktree_path);
+  const canRelaunchAsRetry = !isResolvedFailure && !(current.resolution_status === "retried" && hasActiveOrDoneSub);
+  const doneCandidates = runs
+    .filter((r) => r.project_id === current.project_id && r.status === "done" && r.id !== current.id)
+    .slice(0, 15);
+  const effectiveTriage = pmReport || current.auto_triage || null;
+
+  async function handleKill() {
+    setBusy(true);
+    setNotice(null);
+    setError(null);
+    try {
+      const killed = await api.killRun(
+        current.id,
+        killReason.trim() || t("inspector.killReasonDefault"),
+      );
+      setDetail(killed);
+      lastPollTsRef.current = 0;
+      setConfirmAction(null);
+      setNotice(t("inspector.noticeKilled"));
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("inspector.errorKill"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResume() {
+    if (!resumePrompt.trim() || !canResumeRun) return;
+    setBusy(true);
+    setNotice(null);
+    setError(null);
+    try {
+      await api.resumeRun(current.id, resumePrompt.trim());
+      lastPollTsRef.current = 0;
+      setResumePrompt("");
+      setNotice(t("inspector.noticeResumed"));
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("inspector.errorResume"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePostMortem(saveAsLesson = false) {
+    setBusy(true);
+    setNotice(null);
+    setError(null);
+    try {
+      const report = await api.postmortemRun(current.id, saveAsLesson);
+      setPmReport(report);
+      setRuleDraft(report.suggested_rule_snippet);
+      if (saveAsLesson) {
+        setLessonSaved(true);
+        setNotice(t("inspector.noticePostmortemLesson"));
+        onRefresh();
+      }
+      setTab("postmortem");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("inspector.errorPostmortem"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResolveFailed() {
+    setBusy(true);
+    setNotice(null);
+    setError(null);
+    try {
+      const res = await api.resolveRun(current.id, {
+        resolution: resolveMode,
+        superseded_by_run_id: resolveMode === "superseded" ? resolveSubRunId || null : null,
+        note: resolveNote.trim(),
+      });
+      setDetail(res.run);
+      setConfirmAction(null);
+      setResolveNote("");
+      setNotice(
+        resolveMode === "superseded"
+          ? t("inspector.noticeResolvedSuperseded")
+          : t("inspector.noticeResolvedDismissed"),
+      );
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("inspector.errorResolve"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveLesson() {
+    const src = pmReport || current.auto_triage;
+    if (!src) return;
+    setBusy(true);
+    setNotice(null);
+    setError(null);
+    try {
+      await api.createLesson({
+        project_id: current.project_id,
+        run_id: current.id,
+        title: src.suggested_lesson_title || `Post-mortem: ${current.task_title.slice(0, 80)}`,
+        root_cause: src.root_cause,
+        rule_snippet: ruleDraft || src.suggested_rule_snippet || src.recommendation || src.root_cause,
+      });
+      setLessonSaved(true);
+      setNotice(t("inspector.noticeLessonSaved"));
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("inspector.errorSaveLesson"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleMerge() {
+    if (!canMergeRun) return;
+    setBusy(true);
+    setNotice(null);
+    setError(null);
+    try {
+      const res = await api.mergeRun(current.id, squashMerge);
+      setDetail((prev) => (prev ? { ...prev, merged_at: new Date().toISOString() } : prev));
+      lastPollTsRef.current = 0;
+      setConfirmAction(null);
+      const backupNote = res.pre_merge_backup_ref
+        ? t("inspector.backupRefNote", { ref: res.pre_merge_backup_ref })
+        : "";
+      setNotice(
+        t("inspector.noticeMerged", {
+          squash: squashMerge ? "(squash) " : "",
+          source: res.source_branch,
+          target: res.target_branch,
+          backup: backupNote,
+        }),
+      );
+      if (tab === "diff") loadDiffPreview(current.id);
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("inspector.errorMerge"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDiscard() {
+    setBusy(true);
+    setNotice(null);
+    setError(null);
+    try {
+      const res = await api.discardRun(current.id);
+      setDetail((prev) => (prev ? { ...prev, worktree_path: null } : prev));
+      setDiffPreview(null);
+      lastPollTsRef.current = 0;
+      setConfirmAction(null);
+      const backupNote = res.backup_ref ? t("inspector.rescueRefNote", { ref: res.backup_ref }) : "";
+      setNotice(t("inspector.noticeDiscarded", { backup: backupNote }));
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("inspector.errorDiscard"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleArchive() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.archiveRun(current.id, true);
+      onRefresh();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("inspector.errorArchive"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-[var(--ui-backdrop)] backdrop-blur-[2px]"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="inspector-drawer-title"
+        className="flex h-full w-full max-w-2xl flex-col border-l border-[var(--ui-border-strong)] bg-[var(--ui-surface-solid)]"
+        style={{ boxShadow: "var(--ui-shadow-modal)" }}
+      >
+        {/* Header */}
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--ui-border)] px-5 py-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-xs font-bold text-neutral-950"
+                style={{ backgroundColor: getProviderTheme(current.provider).accent }}
+              >
+                {formatProviderShortLabel(current.provider, lang)}
+              </span>
+              <span
+                title={current.model || "default"}
+                className="rounded-md tone-accent px-2 py-0.5 font-mono text-xs font-semibold"
+              >
+                {formatModelName(current.model, current.provider)}
+              </span>
+              <span className="rounded-md tone-neutral px-2 py-0.5 text-xs font-medium">
+                {formatRoleName(current.role_name, lang)}
+              </span>
+              <span className="rounded-md tone-neutral px-2 py-0.5 text-xs">
+                {t("inspector.effortBadge", { effort: current.effort })}
+              </span>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                  current.status === "running"
+                    ? "tone-ok"
+                    : current.status === "done"
+                      ? "tone-ok"
+                      : current.status === "failed"
+                        ? "tone-danger"
+                        : current.status === "killed"
+                          ? "tone-warn"
+                          : "tone-neutral"
+                }`}
+              >
+                {current.status === "running"
+                  ? t("status.running")
+                  : current.status === "done"
+                    ? t("inspector.statusDone")
+                    : current.status === "failed"
+                      ? t("status.failed")
+                      : current.status === "killed"
+                        ? t("status.killed")
+                        : t("status.queued")}
+              </span>
+              {current.resolution_status === "superseded" && (
+                <span className="rounded-full tone-info px-2.5 py-0.5 text-xs font-semibold">
+                  {t("resolution.superseded")}
+                </span>
+              )}
+              {current.resolution_status === "dismissed" && (
+                <span className="rounded-full tone-neutral px-2.5 py-0.5 text-xs font-semibold">
+                  {t("resolution.dismissed")}
+                </span>
+              )}
+              {current.resolution_status === "retried" && (
+                <span className="rounded-full tone-accent px-2.5 py-0.5 text-xs font-semibold">
+                  {t("inspector.retryInProgress")}
+                </span>
+              )}
+            </div>
+            <h2
+              id="inspector-drawer-title"
+              className="mt-2 text-base font-bold text-[var(--ui-text)] leading-snug"
+            >
+              {current.task_title}
+            </h2>
+            <p className="mt-1 text-xs text-[var(--ui-text-muted)]">
+              <span className="font-mono">{current.id}</span> · {t("inspector.calledBy")}{" "}
+              <strong className="text-[var(--ui-text-secondary)]">{current.caller_label}</strong> ·{" "}
+              {formatRunDuration(current)} · {formatUsageSummaryLine(current, lang)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="ui-btn-ghost rounded-lg p-1.5"
+            aria-label={t("inspector.closeAria")}
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Action bar */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--ui-border)] bg-[var(--ui-surface-2)] px-5 py-3 text-sm">
+          {current.status === "running" ? (
+            <button
+              type="button"
+              onClick={() => setConfirmAction("kill")}
+              className="inline-flex items-center gap-1.5 rounded-lg tone-danger px-3 py-1.5 text-xs font-semibold hover:opacity-90 transition"
+            >
+              <OctagonX className="h-3.5 w-3.5" />
+              {t("inspector.actionKill")}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleArchive}
+              title={t("inspector.actionArchiveTitle")}
+              className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs"
+            >
+              <Archive className="h-3.5 w-3.5" />
+              {t("inspector.actionArchive")}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => handlePostMortem(false)}
+            className="inline-flex items-center gap-1.5 rounded-lg tone-warn px-3 py-1.5 text-xs font-semibold hover:opacity-90 transition"
+          >
+            <AlertOctagon className="h-3.5 w-3.5" />
+            {t("inspector.actionPostmortem")}
+          </button>
+          {isFailedOrKilled && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => handlePostMortem(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg tone-ok px-3 py-1.5 text-xs font-semibold hover:opacity-90 transition"
+            >
+              <BookPlus className="h-3.5 w-3.5" />
+              {t("inspector.actionPostmortemLesson")}
+            </button>
+          )}
+          {canRelaunchAsRetry && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onRelaunch(current)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                isFailedOrKilled
+                  ? "tone-accent hover:opacity-90"
+                  : "ui-btn-secondary"
+              }`}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              {isFailedOrKilled
+                ? t("inspector.actionRetryReplace")
+                : current.status === "running" || current.status === "queued"
+                  ? t("inspector.actionReplaceStuck")
+                  : t("inspector.actionRelaunchModel")}
+            </button>
+          )}
+          {isFailedOrKilled && !isResolvedFailure && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setResolveMode(current.superseded_by_run_id ? "superseded" : "dismissed");
+                setResolveSubRunId(current.superseded_by_run_id || doneCandidates[0]?.id || "");
+                setConfirmAction("resolve");
+              }}
+              className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs"
+            >
+              <CheckCheck className="h-3.5 w-3.5" />
+              {t("inspector.actionResolve")}
+            </button>
+          )}
+          {current.merged_at && (
+            <span className="inline-flex items-center gap-1 rounded-lg tone-ok px-2.5 py-1.5 text-xs font-semibold">
+              <Check className="h-3.5 w-3.5" />
+              {t("inspector.badgeMerged")}
+            </span>
+          )}
+          {canMergeRun && (
+            <button
+              type="button"
+              disabled={busy || Boolean(diffPreview && !diffPreview.can_merge)}
+              onClick={() => {
+                if (!diffPreview) {
+                  setTab("diff");
+                  return;
+                }
+                setConfirmAction("merge");
+              }}
+              title={
+                diffPreview
+                  ? diffPreview.can_merge
+                    ? t("inspector.mergeTitleCan", {
+                        branch: current.branch_name || "",
+                        base: current.base_branch || "",
+                      })
+                    : t("inspector.mergeTitleBlocked")
+                  : t("inspector.mergeTitleOpenDiff")
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg tone-ok px-3 py-1.5 text-xs font-semibold hover:opacity-90 transition disabled:opacity-45"
+            >
+              <GitMerge className="h-3.5 w-3.5" />
+              {diffPreview
+                ? t("inspector.mergeInto", { base: current.base_branch || "" })
+                : t("inspector.reviewAndMerge", { base: current.base_branch || "" })}
+            </button>
+          )}
+          {current.branch_name && current.worktree_path && current.status !== "running" && current.status !== "queued" && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmAction("discard")}
+              className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs hover:text-[var(--sem-danger-text)] disabled:opacity-45"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {t("inspector.actionDiscard")}
+            </button>
+          )}
+        </div>
+
+        {/* Inline confirmation banner */}
+        {confirmAction && (
+          <div className="border-b border-[var(--sem-warn-border)] bg-[var(--sem-warn-bg)] px-5 py-3.5 text-sm space-y-2.5">
+            {confirmAction === "kill" && (
+              <>
+                <p className="font-semibold text-[var(--sem-warn-text)]">
+                  {t("inspector.confirmKillTitle")}
+                </p>
+                <input
+                  type="text"
+                  aria-label={t("inspector.confirmKillAria")}
+                  value={killReason}
+                  onChange={(e) => setKillReason(e.target.value)}
+                  className="ui-input w-full px-3 py-2"
+                  placeholder={t("inspector.killReasonDefault")}
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleKill}
+                    className="ui-btn-solid-danger rounded-lg px-3.5 py-1.5 text-sm"
+                  >
+                    {t("inspector.confirmKillBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction(null)}
+                    className="ui-btn-secondary rounded-lg px-3.5 py-1.5 text-sm"
+                  >
+                    {t("common.cancel")}
+                  </button>
+                </div>
+              </>
+            )}
+            {confirmAction === "merge" && (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[var(--ui-text)]">
+                    {t("inspector.confirmMergePrefix")}{" "}
+                    <code className="font-mono text-xs">{current.branch_name}</code>{" "}
+                    {t("inspector.confirmMergeInto")}{" "}
+                    <code className="font-mono text-xs">{current.base_branch}</code>?
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleMerge}
+                      className="ui-btn-solid-ok rounded-lg px-3.5 py-1.5 text-sm"
+                    >
+                      {t("inspector.confirmMergeBtn")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAction(null)}
+                      className="ui-btn-secondary rounded-lg px-3.5 py-1.5 text-sm"
+                    >
+                      {t("common.cancel")}
+                    </button>
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs text-[var(--ui-text-secondary)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={squashMerge}
+                    onChange={(e) => setSquashMerge(e.target.checked)}
+                    className="rounded border-[var(--ui-border)]"
+                  />
+                  {t("inspector.squashConfirmLabel")}
+                </label>
+              </div>
+            )}
+            {confirmAction === "discard" && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[var(--sem-danger-text)]">
+                  {t("inspector.confirmDiscardPrefix")}{" "}
+                  <code className="font-mono text-xs">{current.branch_name}</code>?
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleDiscard}
+                    className="ui-btn-solid-danger rounded-lg px-3.5 py-1.5 text-sm"
+                  >
+                    {t("inspector.confirmDiscardBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction(null)}
+                    className="ui-btn-secondary rounded-lg px-3.5 py-1.5 text-sm"
+                  >
+                    {t("common.cancel")}
+                  </button>
+                </div>
+              </div>
+            )}
+            {confirmAction === "resolve" && (
+              <div className="space-y-2.5">
+                <p className="font-semibold text-[var(--sem-warn-text)]">
+                  {t("inspector.confirmResolveTitle")}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setResolveMode("dismissed")}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                      resolveMode === "dismissed" ? "ui-pill-active" : "ui-btn-secondary"
+                    }`}
+                  >
+                    {t("inspector.resolveDismissedBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setResolveMode("superseded")}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                      resolveMode === "superseded" ? "ui-pill-active" : "ui-btn-secondary"
+                    }`}
+                  >
+                    {t("inspector.resolveSupersededBtn")}
+                  </button>
+                </div>
+                {resolveMode === "superseded" && (
+                  <select
+                    aria-label={t("inspector.resolveSubSelectAria")}
+                    value={resolveSubRunId}
+                    onChange={(e) => setResolveSubRunId(e.target.value)}
+                    className="ui-input w-full px-3 py-2 text-xs"
+                  >
+                    <option value="">{t("inspector.resolveUnlinked")}</option>
+                    {doneCandidates.map((cand) => (
+                      <option key={cand.id} value={cand.id}>
+                        {cand.task_title} ({cand.id})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <input
+                  type="text"
+                  aria-label={t("inspector.resolveNoteAria")}
+                  value={resolveNote}
+                  onChange={(e) => setResolveNote(e.target.value)}
+                  className="ui-input w-full px-3 py-2 text-xs"
+                  placeholder={t("inspector.resolveNotePlaceholder")}
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleResolveFailed}
+                    className="ui-btn-primary rounded-lg px-3.5 py-1.5 text-xs"
+                  >
+                    {t("inspector.confirmResolveBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction(null)}
+                    className="ui-btn-secondary rounded-lg px-3.5 py-1.5 text-xs"
+                  >
+                    {t("common.cancel")}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {notice && (
+          <div className="border-b border-[var(--sem-ok-border)] bg-[var(--sem-ok-bg)] px-5 py-2.5 text-sm text-[var(--sem-ok-text)]">
+            {notice}
+          </div>
+        )}
+        {error && (
+          <div className="border-b border-[var(--sem-danger-border)] bg-[var(--sem-danger-bg)] px-5 py-2.5 text-sm text-[var(--sem-danger-text)]">
+            {error}
+          </div>
+        )}
+
+        {/* Unclipped Metadata strip */}
+        <div className="space-y-1.5 border-b border-[var(--ui-border)] bg-[var(--ui-inset)] px-5 py-3 text-xs text-[var(--ui-text-secondary)]">
+          <div className="break-all">
+            <Terminal className="mr-1.5 inline h-3.5 w-3.5 text-[var(--ui-text-muted)]" />
+            <code className="font-mono text-[var(--ui-text)]">
+              {current.command_preview || "-"}
+            </code>
+          </div>
+          {current.branch_name ? (
+            <div className="font-mono text-[var(--sem-ok-text)] break-all">
+              <GitBranch className="mr-1.5 inline h-3.5 w-3.5" />
+              {current.base_branch} → {current.branch_name}
+            </div>
+          ) : (
+            <div>{t("inspector.isolationPrefix", { isolation: current.isolation })}</div>
+          )}
+          {(current.superseded_by_run_id || current.supersedes_run_id || current.resolution_note) && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              {current.superseded_by_run_id && (
+                <button
+                  type="button"
+                  onClick={() => onOpenRunById?.(current.superseded_by_run_id!)}
+                  className="inline-flex items-center gap-1 rounded-md tone-info px-2 py-1 font-mono text-[11px] font-semibold hover:opacity-90 transition"
+                >
+                  <Link2 className="h-3 w-3" />
+                  {current.resolution_status === "retried"
+                    ? t("inspector.linkRetry")
+                    : t("inspector.linkSupersededBy")}{" "}
+                  {current.superseded_by_run_id}
+                  <ArrowUpRight className="h-3 w-3" />
+                </button>
+              )}
+              {current.supersedes_run_id && (
+                <button
+                  type="button"
+                  onClick={() => onOpenRunById?.(current.supersedes_run_id!)}
+                  className="inline-flex items-center gap-1 rounded-md tone-accent px-2 py-1 font-mono text-[11px] font-semibold hover:opacity-90 transition"
+                >
+                  <Link2 className="h-3 w-3" />
+                  {t("inspector.linkSupersedes")} {current.supersedes_run_id}
+                  <ArrowUpRight className="h-3 w-3" />
+                </button>
+              )}
+              {current.resolution_note && (
+                <span className="text-[var(--ui-text-secondary)]">
+                  · {current.resolution_note}
+                </span>
+              )}
+            </div>
+          )}
+          {treeBudget && treeBudget.max_budget_usd !== null && (
+            <div className="mt-1.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ui-text)]">
+                  <Coins className="h-3.5 w-3.5 text-[var(--sem-warn-text)]" />
+                  {t("inspector.missionBudget")}
+                </span>
+                <span
+                  className={`font-mono font-bold tabular-nums ${
+                    treeBudget.status === "exceeded"
+                      ? "text-[var(--sem-danger-text)]"
+                      : treeBudget.status === "warning"
+                        ? "text-[var(--sem-warn-text)]"
+                        : "text-[var(--sem-ok-text)]"
+                  }`}
+                >
+                  ${treeBudget.spent_usd.toFixed(4)} / ${treeBudget.max_budget_usd.toFixed(2)} ({treeBudget.pct}%)
+                </span>
+              </div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--ui-surface-2)]">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    treeBudget.status === "exceeded"
+                      ? "bg-[var(--sem-danger-bar)]"
+                      : treeBudget.status === "warning"
+                        ? "bg-[var(--sem-warn-bar)]"
+                        : "bg-[var(--sem-ok-bar)]"
+                  }`}
+                  style={{ width: `${Math.min(100, treeBudget.pct)}%` }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Tabs */}
+        <div className="flex gap-1 overflow-x-auto border-b border-[var(--ui-border)] px-5 pt-2 text-sm">
+          {(
+            [
+              ["stream", t("inspector.tabStream", { count: events.length })],
+              ["summary", t("inspector.tabSummary")],
+              ["diff", t("inspector.tabDiff")],
+              ["resume", t("inspector.tabResume")],
+              ["postmortem", t("inspector.tabPostmortem")],
+            ] as Array<[DrawerTab, string]>
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`border-b-2 px-3.5 py-2.5 font-medium whitespace-nowrap transition ${
+                tab === id
+                  ? "border-[var(--ui-accent)] text-[var(--ui-text)]"
+                  : "border-transparent text-[var(--ui-text-muted)] hover:text-[var(--ui-text)]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-5 text-sm">
+          {tab === "stream" && (
+            <div className="space-y-2.5">
+              {events.length === 0 ? (
+                <p className="text-[var(--ui-text-muted)]">{t("inspector.noEvents")}</p>
+              ) : (
+                events.map((ev) => (
+                  <div
+                    key={ev.id}
+                    className={`rounded-xl px-3.5 py-2.5 ${
+                      ev.kind === "error" || ev.kind === "stderr"
+                        ? "tone-danger"
+                        : ev.kind === "warning"
+                          ? "tone-warn"
+                          : ev.kind === "subagent_spawn"
+                            ? "tone-accent"
+                            : "ui-inset text-[var(--ui-text)]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs opacity-75">
+                      <span className="font-mono uppercase tracking-wider">
+                        #{ev.seq} · {ev.kind}
+                      </span>
+                      <span className="tabular-nums">
+                        {new Date(ev.ts).toLocaleTimeString(locale, { hour12: false })}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-sm font-medium">{ev.title}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {tab === "summary" && (
+            <div className="space-y-4">
+              <div>
+                <h4 className="mb-1.5 text-sm font-semibold text-[var(--ui-text)]">
+                  {t("inspector.promptSent")}
+                </h4>
+                <pre className="ui-inset whitespace-pre-wrap rounded-xl p-3.5 font-mono text-xs leading-relaxed text-[var(--ui-text-secondary)]">
+                  {current.prompt}
+                </pre>
+              </div>
+              <div>
+                <h4 className="mb-1.5 text-sm font-semibold text-[var(--ui-text)]">
+                  {t("inspector.responseResult")}
+                </h4>
+                <pre className="ui-inset whitespace-pre-wrap rounded-xl p-3.5 font-mono text-xs leading-relaxed text-[var(--ui-text)]">
+                  {current.summary || current.error_message || t("inspector.noFinalOutput")}
+                </pre>
+              </div>
+            </div>
+          )}
+
+          {tab === "diff" && (
+            <div className="space-y-4">
+              {/* Safe Merge Review Gate Header */}
+              {current.branch_name && (
+                <div className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-2)] p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[var(--ui-text)]">
+                      {diffPreview?.can_merge ? (
+                        <ShieldCheck className="h-4 w-4 text-[var(--sem-ok-text)]" />
+                      ) : (
+                        <ShieldAlert className="h-4 w-4 text-[var(--sem-warn-text)]" />
+                      )}
+                      <span>{t("inspector.diffGateTitle")}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => loadDiffPreview(current.id)}
+                      disabled={loadingDiff}
+                      className="ui-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${loadingDiff ? "animate-spin" : ""}`} />
+                      {t("inspector.refreshDiff")}
+                    </button>
+                  </div>
+
+                  {diffPreview && (
+                    <>
+                      <div className="flex flex-wrap gap-2 text-xs">
+                        <span className="rounded-md bg-[var(--ui-inset)] px-2 py-1 font-mono text-[var(--ui-text-secondary)]">
+                          {diffPreview.total_files}{" "}
+                          {diffPreview.total_files === 1
+                            ? t("inspector.fileSingular")
+                            : t("inspector.filePlural")}
+                        </span>
+                        <span className="rounded-md tone-ok px-2 py-1 font-mono font-semibold">
+                          +{diffPreview.total_additions}
+                        </span>
+                        <span className="rounded-md tone-danger px-2 py-1 font-mono font-semibold">
+                          -{diffPreview.total_deletions}
+                        </span>
+                        <span
+                          className={`rounded-md px-2 py-1 font-medium ${
+                            diffPreview.repo_clean ? "tone-ok" : "tone-warn"
+                          }`}
+                        >
+                          {diffPreview.repo_clean ? t("inspector.repoClean") : t("inspector.repoDirty")}
+                        </span>
+                        <span
+                          className={`rounded-md px-2 py-1 font-medium ${
+                            diffPreview.sensitive_files.length === 0 ? "tone-ok" : "tone-danger"
+                          }`}
+                        >
+                          {diffPreview.sensitive_files.length === 0
+                            ? t("inspector.noSensitiveFiles")
+                            : t("inspector.sensitiveFilesBlocked", {
+                                count: diffPreview.sensitive_files.length,
+                              })}
+                        </span>
+                      </div>
+
+                      {diffPreview.warnings.length > 0 && (
+                        <div className="space-y-1.5">
+                          {diffPreview.warnings.map((w, i) => (
+                            <div key={i} className="rounded-lg tone-danger px-3 py-2 text-xs">
+                              {w}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {current.status !== "running" && current.status !== "queued" && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ui-border)] pt-2.5">
+                          <label className="inline-flex items-center gap-2 text-xs text-[var(--ui-text-secondary)] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={squashMerge}
+                              onChange={(e) => setSquashMerge(e.target.checked)}
+                              className="rounded border-[var(--ui-border)]"
+                            />
+                            {t("inspector.squashDiffLabel")}
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={busy || !diffPreview.can_merge || !canMergeRun}
+                              onClick={() => setConfirmAction("merge")}
+                              title={
+                                canMergeRun
+                                  ? t("inspector.approveMergeTitleCan")
+                                  : t("inspector.approveMergeTitleBlocked")
+                              }
+                              className="ui-btn-solid-ok inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs disabled:opacity-45"
+                            >
+                              <GitMerge className="h-3.5 w-3.5" />
+                              {current.merged_at
+                                ? t("inspector.alreadyMerged")
+                                : t("inspector.approveAndMerge")}
+                            </button>
+                            {current.worktree_path && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => setConfirmAction("discard")}
+                                className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-[var(--sem-danger-text)]"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                {t("inspector.discardWithBackup")}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Per-file Collapsible Diff Cards */}
+              {diffPreview && diffPreview.files.length > 0 ? (
+                <div className="space-y-2.5">
+                  {diffPreview.files.map((file) => {
+                    const isOpen = expandedDiffFiles.has(file.path);
+                    const toggleFile = () => {
+                      setExpandedDiffFiles((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(file.path)) next.delete(file.path);
+                        else next.add(file.path);
+                        return next;
+                      });
+                    };
+                    return (
+                      <div
+                        key={file.path}
+                        className={`overflow-hidden rounded-xl border ${
+                          file.sensitive
+                            ? "border-[var(--sem-danger-border)]"
+                            : "border-[var(--ui-border)]"
+                        } bg-[var(--ui-inset)]`}
+                      >
+                        <button
+                          type="button"
+                          onClick={toggleFile}
+                          className="flex w-full items-center justify-between gap-2 bg-[var(--ui-surface-2)] px-3.5 py-2.5 text-left hover:opacity-95 transition"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            {isOpen ? (
+                              <ChevronDown className="h-4 w-4 shrink-0 text-[var(--ui-text-muted)]" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4 shrink-0 text-[var(--ui-text-muted)]" />
+                            )}
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                                file.status === "added"
+                                  ? "tone-ok"
+                                  : file.status === "deleted"
+                                    ? "tone-danger"
+                                    : "tone-info"
+                              }`}
+                            >
+                              {file.status === "added"
+                                ? t("inspector.fileStatusAdded")
+                                : file.status === "deleted"
+                                  ? t("inspector.fileStatusDeleted")
+                                  : t("inspector.fileStatusModified")}
+                            </span>
+                            <span className="truncate font-mono text-xs font-semibold text-[var(--ui-text)]">
+                              {file.path}
+                            </span>
+                            {file.sensitive && (
+                              <span className="rounded tone-danger px-1.5 py-0.5 text-[10px] font-bold">
+                                {t("inspector.badgeSensitive")}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2 font-mono text-xs tabular-nums">
+                            <span className="text-[var(--diff-add)]">+{file.additions}</span>
+                            <span className="text-[var(--diff-del)]">-{file.deletions}</span>
+                          </div>
+                        </button>
+                        {isOpen && (
+                          <pre className="max-h-80 overflow-auto border-t border-[var(--ui-border)] p-3 font-mono text-xs leading-relaxed">
+                            {file.patch.split("\n").map((line, i) => (
+                              <div
+                                key={i}
+                                className={
+                                  line.startsWith("+") && !line.startsWith("+++")
+                                    ? "bg-emerald-500/8 text-[var(--diff-add)]"
+                                    : line.startsWith("-") && !line.startsWith("---")
+                                      ? "bg-rose-500/8 text-[var(--diff-del)]"
+                                      : line.startsWith("@@")
+                                        ? "text-[var(--diff-hunk)] font-semibold"
+                                        : "text-[var(--ui-text-muted)]"
+                                }
+                              >
+                                {line}
+                              </div>
+                            ))}
+                          </pre>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : current.git_diff_stat ? (
+                <>
+                  <pre className="ui-inset overflow-x-auto rounded-xl p-3.5 font-mono text-xs text-[var(--sem-ok-text)]">
+                    {current.git_diff_stat}
+                  </pre>
+                  <pre className="ui-inset overflow-x-auto rounded-xl p-3.5 font-mono text-xs leading-relaxed">
+                    {(current.git_diff || "").split("\n").map((line, i) => (
+                      <div
+                        key={i}
+                        className={
+                          line.startsWith("+") && !line.startsWith("+++")
+                            ? "text-[var(--diff-add)]"
+                            : line.startsWith("-") && !line.startsWith("---")
+                              ? "text-[var(--diff-del)]"
+                              : line.startsWith("@@")
+                                ? "text-[var(--diff-hunk)]"
+                                : "text-[var(--ui-text-muted)]"
+                        }
+                      >
+                        {line}
+                      </div>
+                    ))}
+                  </pre>
+                </>
+              ) : (
+                <div className="ui-inset rounded-xl p-8 text-center text-sm text-[var(--ui-text-muted)]">
+                  <FileDiff className="mx-auto mb-2 h-8 w-8 opacity-60" />
+                  {t("inspector.noGitChanges", { isolation: current.isolation })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === "resume" && (
+            <div className="space-y-3.5">
+              {!canResumeRun ? (
+                <div className="rounded-xl tone-warn p-4 text-sm space-y-2.5">
+                  <p className="font-semibold">
+                    {!current.provider_session_id
+                      ? t("inspector.resumeNoSession")
+                      : current.status === "running" || current.status === "queued"
+                        ? t("inspector.resumeBlockedActive")
+                        : isResolvedFailure
+                          ? t("inspector.resumeBlockedClosed", {
+                              status:
+                                current.resolution_status === "superseded"
+                                  ? t("resolution.superseded")
+                                  : t("resolution.dismissed"),
+                            })
+                          : t("inspector.resumeBlockedRetried")}
+                  </p>
+                  <p className="text-xs opacity-90 leading-relaxed">
+                    {!current.provider_session_id
+                      ? t("inspector.resumeNoSessionHint")
+                      : t("inspector.resumeBlockedHint")}
+                  </p>
+                  {current.superseded_by_run_id && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenRunById?.(current.superseded_by_run_id!)}
+                      className="inline-flex items-center gap-1.5 rounded-lg tone-info px-3 py-1.5 font-mono text-xs font-semibold hover:opacity-90 transition"
+                    >
+                      {t("inspector.openSubstituteRun", { runId: current.superseded_by_run_id })}
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <p className="text-sm leading-relaxed text-[var(--ui-text-secondary)]">
+                    {t("inspector.resumeNativeBefore")}{" "}
+                    <code className="rounded bg-[var(--ui-surface-2)] px-1.5 py-0.5 font-mono text-xs text-[var(--ui-accent-text)]">
+                      {current.provider_session_id}
+                    </code>
+                    {t("inspector.resumeNativeAfter")}
+                  </p>
+                  <textarea
+                    rows={5}
+                    aria-label={t("inspector.resumeAria")}
+                    value={resumePrompt}
+                    onChange={(e) => setResumePrompt(e.target.value)}
+                    placeholder={t("inspector.resumePlaceholder")}
+                    className="ui-input w-full p-3.5"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || !resumePrompt.trim()}
+                    onClick={handleResume}
+                    className="ui-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm"
+                  >
+                    <Play className="h-4 w-4" />
+                    {t("inspector.resumeSubmit")}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {tab === "postmortem" && (
+            <div className="space-y-4">
+              {!effectiveTriage ? (
+                <div className="ui-inset rounded-xl p-6 text-center">
+                  <p className="text-sm text-[var(--ui-text-secondary)]">
+                    {t("inspector.pmEmptyBefore")}{" "}
+                    <code className="font-mono text-xs text-[var(--ui-text)]">AGENTS.md</code>.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handlePostMortem(false)}
+                    className="ui-btn-solid-warn mt-4 inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm"
+                  >
+                    <AlertOctagon className="h-4 w-4" />
+                    {t("inspector.pmGenerateNow")}
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="rounded-xl border border-[var(--sem-warn-border)] bg-[var(--sem-warn-bg)] p-4 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--sem-warn-text)]">
+                        {pmReport ? t("inspector.pmRootCauseTitle") : t("inspector.pmAutoTriageTitle")}
+                      </h4>
+                      {effectiveTriage.failure_category && (
+                        <span className="rounded-md bg-[var(--ui-surface)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--ui-text)]">
+                          {effectiveTriage.failure_category}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-sm leading-relaxed text-[var(--ui-text)]">
+                      {effectiveTriage.root_cause}
+                    </p>
+                    {effectiveTriage.recommendation && (
+                      <p className="rounded-lg bg-[var(--ui-surface)]/80 px-3 py-2 text-xs leading-relaxed text-[var(--ui-text-secondary)]">
+                        <strong>{t("inspector.pmRecommendation")}</strong> {effectiveTriage.recommendation}
+                      </p>
+                    )}
+                    {effectiveTriage.suggested_retry_command && (
+                      <div className="rounded-lg bg-[var(--ui-inset)] px-3 py-2 font-mono text-[11px] text-[var(--ui-text-secondary)] break-all">
+                        {effectiveTriage.suggested_retry_command}
+                      </div>
+                    )}
+                  </div>
+                  {(effectiveTriage.errors || []).length > 0 && (
+                    <div>
+                      <h4 className="mb-1.5 text-sm font-semibold text-[var(--ui-text)]">
+                        {t("inspector.pmCapturedErrors")}
+                      </h4>
+                      <ul className="ui-inset space-y-1.5 rounded-xl p-3.5 font-mono text-xs text-[var(--sem-danger-text)]">
+                        {(effectiveTriage.errors || []).map((e, i) => (
+                          <li key={i}>• {e}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  <div>
+                    <h4 className="mb-1.5 text-sm font-semibold text-[var(--ui-text)]">
+                      {t("inspector.pmProposedRule")}
+                    </h4>
+                    <textarea
+                      rows={4}
+                      aria-label={t("inspector.pmProposedRuleAria")}
+                      value={ruleDraft || effectiveTriage.suggested_rule_snippet || ""}
+                      onChange={(e) => setRuleDraft(e.target.value)}
+                      className="ui-input w-full p-3.5 font-mono text-xs"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleSaveLesson}
+                      className="ui-btn-solid-ok inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm"
+                    >
+                      {lessonSaved ? <Check className="h-4 w-4" /> : <Save className="h-4 w-4" />}
+                      {lessonSaved ? t("inspector.pmLessonSavedBtn") : t("inspector.pmSaveLessonBtn")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handlePostMortem(false)}
+                      className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm"
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                      {t("inspector.pmRegenerateBtn")}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

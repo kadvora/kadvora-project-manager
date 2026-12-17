@@ -1,0 +1,162 @@
+"""Base driver interface and shared NDJSON/usage parsing helpers."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class RunSpec:
+    provider: str
+    model: str
+    effort: str
+    mode: str  # "plan" | "accept-edits" | "auto"
+    isolation: str  # "readonly" | "worktree" | "inplace"
+    prompt: str
+    cwd: str
+    resume_session_id: str | None = None
+    sandbox: bool = True
+    autonomy_profile: str = "project_autonomous"  # "supervised" | "project_autonomous" | "full_auto"
+    extra_env: dict[str, str] = field(default_factory=dict)
+    timeout_seconds: int = 900
+    max_tokens: int = 8192
+
+
+@dataclass
+class ParsedEvent:
+    kind: str  # "status"|"thinking"|"tool_call"|"tool_result"|"subagent_spawn"|"text"|"metrics"|"error"|"done"
+    title: str = ""
+    payload: dict[str, Any] = field(default_factory=dict)
+    session_id: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cached_tokens: int | None = None
+    cost_usd: float | None = None
+    text_delta: str | None = None
+    final_summary: str | None = None
+    is_error: bool = False
+
+
+def extract_usage_fields(obj: Any) -> dict[str, Any]:
+    """Tolerantly extract token counts and reported cost from nested JSON payloads.
+
+    Normalizes `input_tokens` to ALWAYS represent total input tokens (uncached + cached)
+    so `0 <= cached_tokens <= input_tokens` holds uniformly across providers:
+    - Exclusive cache-read keys (`cache_read_tokens`, `cache_read_input_tokens`,
+      `cache_read`, `cache.read` used by `agy`, Claude Code, and OpenCode) report
+      cached reads separately from `input_tokens`, so we add them (plus any
+      `cache_creation_input_tokens` / `cache.write`) into total `input_tokens`.
+    - Inclusive keys (`cached_tokens`, `cached_input_tokens`, `cachedContentTokenCount`,
+      `prompt_tokens_details.cached_tokens` used by OpenAI/Codex/OpenRouter/Gemini API)
+      are already a subset of `input_tokens` / `prompt_tokens`.
+    """
+    out: dict[str, Any] = {}
+    if not isinstance(obj, dict):
+        return out
+
+    usage_candidates = [
+        obj.get("usage"),
+        obj.get("usageMetadata"),
+        obj.get("token_usage"),
+        obj.get("tokens"),
+        obj.get("metrics"),
+        obj,
+    ]
+    exclusive_cache_read = False
+    cache_creation_tokens = 0
+    for cand in usage_candidates:
+        if not isinstance(cand, dict):
+            continue
+        for k in ("input_tokens", "prompt_tokens", "inputTokenCount", "input"):
+            if isinstance(cand.get(k), (int, float)) and "input_tokens" not in out:
+                out["input_tokens"] = int(cand[k])
+        for k in ("output_tokens", "completion_tokens", "candidatesTokenCount", "outputTokenCount", "output"):
+            if isinstance(cand.get(k), (int, float)) and "output_tokens" not in out:
+                out["output_tokens"] = int(cand[k])
+        # Exclusive cache-read keys (input_tokens excludes cached reads)
+        for k in ("cache_read_tokens", "cache_read_input_tokens", "cache_read"):
+            if isinstance(cand.get(k), (int, float)) and "cached_tokens" not in out:
+                out["cached_tokens"] = int(cand[k])
+                exclusive_cache_read = True
+        # Inclusive cache-read keys (input_tokens / prompt_tokens already includes cached reads)
+        for k in ("cached_tokens", "cached_input_tokens", "cachedContentTokenCount"):
+            if isinstance(cand.get(k), (int, float)) and "cached_tokens" not in out:
+                out["cached_tokens"] = int(cand[k])
+        # Nested prompt_tokens_details.cached_tokens (OpenAI / OpenRouter inclusive format)
+        ptd = cand.get("prompt_tokens_details")
+        if isinstance(ptd, dict) and isinstance(ptd.get("cached_tokens"), (int, float)):
+            if "cached_tokens" not in out:
+                out["cached_tokens"] = int(ptd["cached_tokens"])
+        # Nested cache object (OpenCode exclusive format: tokens.input excludes tokens.cache.read/write)
+        cache_obj = cand.get("cache")
+        if isinstance(cache_obj, dict):
+            if isinstance(cache_obj.get("read"), (int, float)) and "cached_tokens" not in out:
+                out["cached_tokens"] = int(cache_obj["read"])
+                exclusive_cache_read = True
+            if isinstance(cache_obj.get("write"), (int, float)) and cache_creation_tokens == 0:
+                cache_creation_tokens = max(0, int(cache_obj["write"]))
+        if isinstance(cand.get("cache_creation_input_tokens"), (int, float)) and cache_creation_tokens == 0:
+            cache_creation_tokens = max(0, int(cand["cache_creation_input_tokens"]))
+
+    if "input_tokens" in out:
+        extra_in = 0
+        if exclusive_cache_read and out.get("cached_tokens", 0) > 0:
+            extra_in += int(out["cached_tokens"])
+        if cache_creation_tokens > 0:
+            extra_in += cache_creation_tokens
+        if extra_in > 0:
+            out["input_tokens"] = int(out["input_tokens"]) + extra_in
+
+    for ck in ("total_cost_usd", "cost_usd", "cost"):
+        val = obj.get(ck)
+        if isinstance(val, (int, float)):
+            out["cost_usd"] = float(val)
+            break
+    if "cost_usd" not in out and isinstance(obj.get("usage"), dict):
+        u_cost = obj["usage"].get("cost")
+        if isinstance(u_cost, (int, float)):
+            out["cost_usd"] = float(u_cost)
+
+    return out
+
+
+READONLY_HEADLESS_GUARDRAIL_MARKER = "[Entorno Kadvora Hub · SOLO LECTURA HEADLESS]"
+READONLY_HEADLESS_GUARDRAIL = (
+    f"{READONLY_HEADLESS_GUARDRAIL_MARKER}\n"
+    "Restricción estricta: esta ejecución corre en modo `readonly` no interactivo (headless). "
+    "Tienes PROHIBIDO ejecutar comandos de terminal/shell (`run_command`, Bash, subprocesos externos) "
+    "y modificar archivos; cualquier intento de invocar la terminal será auto-denegado y abortará la sesión. "
+    "Usa únicamente lectura/búsqueda de archivos y entrega tu informe directamente en la respuesta.\n"
+    "---\n"
+)
+
+
+def apply_readonly_headless_guardrail(spec: RunSpec) -> str:
+    """Prepend a concise, idempotent headless no-shell guardrail when running in readonly/plan mode."""
+    is_readonly = spec.isolation == "readonly" or spec.mode == "plan"
+    if not is_readonly:
+        return spec.prompt
+    if READONLY_HEADLESS_GUARDRAIL_MARKER in spec.prompt:
+        return spec.prompt
+    return f"{READONLY_HEADLESS_GUARDRAIL}{spec.prompt}"
+
+
+class BaseDriver(ABC):
+    provider_id: str = ""
+    is_api_driver: bool = False
+
+    @abstractmethod
+    def build_command(self, spec: RunSpec) -> list[str]:
+        """Return argv for CLI execution (empty list for pure HTTP API drivers)."""
+
+    @abstractmethod
+    def parse_line(self, line: str) -> list[ParsedEvent]:
+        """Parse a single stdout line into zero or more normalized ParsedEvents."""
+
+    async def stream_api(self, spec: RunSpec) -> AsyncIterator[ParsedEvent]:
+        """Override in pure HTTP API drivers (e.g. OpenRouter)."""
+        raise NotImplementedError(f"Driver {self.provider_id} is CLI-based")
+        yield  # pragma: no cover

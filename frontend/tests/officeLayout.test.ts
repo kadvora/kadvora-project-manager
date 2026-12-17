@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  assignDistinctAppearances,
   computeCacheHitPct,
   explainLessonPlain,
   formatRoleName,
@@ -620,6 +621,80 @@ describe("Spatial & personal space invariants across all rooms", () => {
     assert.deepEqual(
       qa1,
       getAgentAppearance({ id: "run_dadeb41c09", roleName: "qa", provider: "agy", model: "gemini-4-neon-high" }),
+    );
+  });
+
+  it("assignDistinctAppearances eliminates hair, clothing color, and accessory collisions across a 10-agent office scene", () => {
+    const scene = [
+      { id: "__resident_director__", roleName: "director", provider: "agy", model: "gemini-4-neon-high" },
+      { id: "run_dev_1", roleName: "backend", provider: "agy", model: "gemini-4-neon-high" },
+      { id: "run_dev_2", roleName: "backend", provider: "agy", model: "gemini-4-neon-high" },
+      { id: "run_dev_3", roleName: "frontend", provider: "codex", model: "gpt-6.3-astra" },
+      { id: "run_dev_4", roleName: "worker", provider: "agy", model: "gemini-4-neon-high" },
+      { id: "run_reviewer", roleName: "reviewer", provider: "claude", model: "claude-sonnet-5.5" },
+      { id: "run_arch", roleName: "architect", provider: "agy", model: "claude-opus-5.5" },
+      { id: "run_sec", roleName: "security", provider: "codex", model: "gpt-6.3-astra" },
+      { id: "run_qa_1", roleName: "qa", provider: "agy", model: "gemini-4-neon-high" },
+      { id: "run_qa_2", roleName: "qa", provider: "agy", model: "gemini-4-neon-high" },
+    ];
+
+    const first = assignDistinctAppearances(scene);
+    const second = assignDistinctAppearances(scene);
+    const shuffled = assignDistinctAppearances([...scene].reverse());
+
+    // Exact determinism regardless of call count or input order (walking/re-sorting never mutates looks)
+    assert.deepEqual(first, second);
+    assert.deepEqual(first, shuffled);
+
+    const list = scene.map((item) => first[item.id]);
+    assert.equal(list.length, 10);
+
+    // Role archetypes remain intact
+    assert.equal(first.__resident_director__.outfit, "executive");
+    assert.equal(first.__resident_director__.accessory, "crown");
+    assert.equal(first.run_arch.outfit, "architect");
+    assert.equal(first.run_sec.outfit, "security_soc");
+    assert.equal(first.run_qa_1.outfit, "qa_lab");
+    assert.equal(first.run_qa_2.outfit, "qa_lab");
+
+    // 10/10 unique combinations
+    const uniqueCombos = new Set(list.map((a) => JSON.stringify(a)));
+    assert.equal(uniqueCombos.size, 10, "All 10 characters must have unique combined appearances");
+
+    // 0 repeated hairStyle across all 10 characters
+    const uniqueHairStyles = new Set(list.map((a) => a.hairStyle));
+    assert.equal(uniqueHairStyles.size, 10, "Zero repeated hair styles across 10 characters");
+
+    // 0 repeated topColor among non-uniform characters (excluding executive & qa_lab)
+    const nonUniform = list.filter((a) => a.outfit !== "executive" && a.outfit !== "qa_lab");
+    assert.equal(nonUniform.length, 7);
+    const uniqueTopColors = new Set(nonUniform.map((a) => a.topColor));
+    assert.equal(
+      uniqueTopColors.size,
+      nonUniform.length,
+      "Zero repeated topColor among non-uniform roles",
+    );
+
+    // Fixed-uniform QA characters rotate inner shirtColor so they still look distinct
+    assert.notEqual(
+      first.run_qa_1.shirtColor,
+      first.run_qa_2.shirtColor,
+      "Two QA lab-coat characters must wear distinct inner shirt colors",
+    );
+
+    // 0 repeated non-"none" accessories across the 10 characters
+    const nonNoneAccessories = list.map((a) => a.accessory).filter((acc) => acc !== "none");
+    assert.equal(
+      new Set(nonNoneAccessories).size,
+      nonNoneAccessories.length,
+      "Zero repeated non-'none' accessories across the scene",
+    );
+
+    // Rich diversity of hair colors and facial features
+    assert.equal(new Set(list.map((a) => a.hairColor)).size, 10, "10 distinct hair colors across 10 characters");
+    assert.ok(
+      new Set(list.map((a) => a.facialFeature)).size >= 5,
+      "Expected broad variety of facial features across 10 characters",
     );
   });
 

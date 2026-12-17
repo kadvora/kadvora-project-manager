@@ -108,7 +108,22 @@ const CUSTOM_PROVIDER_PALETTES: Array<Pick<ProviderTheme, "hoodie" | "hoodieShad
   { hoodie: "#14b8a6", hoodieShade: "#0f766e", accent: "#5eead4", screen: "#2dd4bf", accessory: "visor" },
 ];
 
-export type HairStyle = "short" | "spiky" | "bob" | "ponytail" | "curly" | "sidepart";
+export type HairStyle =
+  | "short"
+  | "spiky"
+  | "bob"
+  | "ponytail"
+  | "curly"
+  | "sidepart"
+  | "bun"
+  | "long_wavy"
+  | "mohawk"
+  | "bald_shine"
+  | "twin_buns"
+  | "swept_bangs";
+
+export type FacialFeature = "none" | "beard" | "goatee" | "mustache" | "freckles" | "blush";
+
 export type OutfitStyle =
   | "executive"
   | "architect"
@@ -116,15 +131,24 @@ export type OutfitStyle =
   | "security_soc"
   | "infra_vest"
   | "creative"
-  | "developer";
+  | "developer"
+  | "jacket_open"
+  | "striped_sweater"
+  | "collar_shirt";
+
 export type AccessoryStyle =
   | "crown"
   | "glasses"
   | "round_glasses"
+  | "sunglasses"
   | "headset"
+  | "headphones"
   | "beanie"
+  | "cap"
+  | "beret"
   | "visor"
   | "scarf"
+  | "headband"
   | "none";
 
 export interface AgentAppearance {
@@ -138,6 +162,7 @@ export interface AgentAppearance {
   hairColor: string;
   hairHighlight: string;
   skin: string;
+  facialFeature: FacialFeature;
   accessory: AccessoryStyle;
   badgeAccent: string;
 }
@@ -163,42 +188,238 @@ function stableHash(seed: string): number {
   return h >>> 0;
 }
 
-const SKIN_TONES = ["#fde0b8", "#fcd3a8", "#f3be90", "#d99b6c", "#9c6340"];
+interface OutfitPalette {
+  top: string;
+  shade: string;
+  shirt: string;
+  pants: string;
+  shoe: string;
+}
+
+type RoleBucket = "director" | "security" | "qa" | "infra" | "architect" | "creative" | "developer";
+
+const SKIN_TONES = ["#fde0b8", "#fcd3a8", "#f3be90", "#e2aa7d", "#c68658", "#8d5535"];
 
 const HAIR_PALETTES: Array<{ base: string; hi: string }> = [
   { base: "#18181b", hi: "#3f3f46" }, // Jet black
   { base: "#451a03", hi: "#78350f" }, // Warm chestnut
   { base: "#9a3412", hi: "#ea580c" }, // Copper auburn
   { base: "#a16207", hi: "#eab308" }, // Sandy blonde
+  { base: "#d4b483", hi: "#fef08a" }, // Platinum wheat
   { base: "#334155", hi: "#94a3b8" }, // Steel silver
   { base: "#581c87", hi: "#a855f7" }, // Deep plum
   { base: "#134e4a", hi: "#14b8a6" }, // Dark teal
+  { base: "#7f1d1d", hi: "#ef4444" }, // Burgundy crimson
+  { base: "#1e3a8a", hi: "#60a5fa" }, // Midnight indigo
 ];
 
-const HAIR_STYLES: HairStyle[] = ["short", "spiky", "bob", "ponytail", "curly", "sidepart"];
-
-const DEV_OUTFIT_PALETTES: Array<{ top: string; shade: string; pants: string; shoe: string }> = [
-  { top: "#0284c7", shade: "#0369a1", pants: "#1e293b", shoe: "#e2e8f0" }, // Cobalt
-  { top: "#059669", shade: "#047857", pants: "#1f2937", shoe: "#f1f5f9" }, // Emerald
-  { top: "#d97706", shade: "#b45309", pants: "#27272a", shoe: "#fef3c7" }, // Forge Amber
-  { top: "#7c3aed", shade: "#5b21b6", pants: "#1e1b4b", shoe: "#e9d5ff" }, // Violet
-  { top: "#e11d48", shade: "#9f1239", pants: "#18181b", shoe: "#ffe4e6" }, // Crimson
-  { top: "#0d9488", shade: "#115e59", pants: "#1e293b", shoe: "#ccfbf1" }, // Teal
+const HAIR_STYLES: HairStyle[] = [
+  "short",
+  "spiky",
+  "bob",
+  "ponytail",
+  "curly",
+  "sidepart",
+  "bun",
+  "long_wavy",
+  "mohawk",
+  "bald_shine",
+  "twin_buns",
+  "swept_bangs",
 ];
 
-const CREATIVE_OUTFIT_PALETTES: Array<{ top: string; shade: string; pants: string; shoe: string }> = [
-  { top: "#db2777", shade: "#9d174d", pants: "#1f2937", shoe: "#fce7f3" },
-  { top: "#ea580c", shade: "#9a3412", pants: "#27272a", shoe: "#ffedd5" },
-  { top: "#8b5cf6", shade: "#6d28d9", pants: "#1e293b", shoe: "#ede9fe" },
-  { top: "#0891b2", shade: "#155e75", pants: "#18181b", shoe: "#cffafe" },
+const FACIAL_FEATURES: FacialFeature[] = [
+  "none",
+  "beard",
+  "goatee",
+  "mustache",
+  "freckles",
+  "blush",
 ];
+
+const DEV_OUTFIT_PALETTES: OutfitPalette[] = [
+  { top: "#0284c7", shade: "#0369a1", shirt: "#f8fafc", pants: "#1e293b", shoe: "#e2e8f0" }, // Cobalt
+  { top: "#059669", shade: "#047857", shirt: "#fef3c7", pants: "#1f2937", shoe: "#f1f5f9" }, // Emerald
+  { top: "#d97706", shade: "#b45309", shirt: "#1e293b", pants: "#27272a", shoe: "#fef3c7" }, // Forge Amber
+  { top: "#7c3aed", shade: "#5b21b6", shirt: "#f8fafc", pants: "#1e1b4b", shoe: "#e9d5ff" }, // Violet
+  { top: "#e11d48", shade: "#9f1239", shirt: "#fff1f2", pants: "#18181b", shoe: "#ffe4e6" }, // Crimson
+  { top: "#0d9488", shade: "#115e59", shirt: "#ecfeff", pants: "#1e293b", shoe: "#ccfbf1" }, // Teal
+  { top: "#4f46e5", shade: "#3730a3", shirt: "#e0e7ff", pants: "#0f172a", shoe: "#c7d2fe" }, // Royal Indigo
+  { top: "#c2410c", shade: "#9a3412", shirt: "#ffedd5", pants: "#292524", shoe: "#fed7aa" }, // Terracotta
+  { top: "#65a30d", shade: "#4d7c0f", shirt: "#f7fee7", pants: "#1c1917", shoe: "#d9f99d" }, // Olive Moss
+  { top: "#c026d3", shade: "#86198f", shirt: "#fae8ff", pants: "#18181b", shoe: "#f5d0fe" }, // Berry Magenta
+  { top: "#475569", shade: "#334155", shirt: "#bae6fd", pants: "#0f172a", shoe: "#e2e8f0" }, // Slate Denim
+  { top: "#ca8a04", shade: "#a16207", shirt: "#fef9c3", pants: "#1f2937", shoe: "#fde68a" }, // Golden Ochre
+];
+
+const CREATIVE_OUTFIT_PALETTES: OutfitPalette[] = [
+  { top: "#db2777", shade: "#9d174d", shirt: "#fdf2f8", pants: "#1f2937", shoe: "#fce7f3" }, // Hot Pink
+  { top: "#ea580c", shade: "#9a3412", shirt: "#fff7ed", pants: "#27272a", shoe: "#ffedd5" }, // Tangerine
+  { top: "#8b5cf6", shade: "#6d28d9", shirt: "#f5f3ff", pants: "#1e293b", shoe: "#ede9fe" }, // Lavender
+  { top: "#0891b2", shade: "#155e75", shirt: "#ecfeff", pants: "#18181b", shoe: "#cffafe" }, // Cerulean
+  { top: "#f43f5e", shade: "#be123c", shirt: "#fff1f2", pants: "#1e293b", shoe: "#fecdd3" }, // Coral
+  { top: "#10b981", shade: "#047857", shirt: "#ecfdf5", pants: "#18181b", shoe: "#a7f3d0" }, // Mint Jade
+  { top: "#eab308", shade: "#a16207", shirt: "#1e293b", pants: "#27272a", shoe: "#fef08a" }, // Marigold
+  { top: "#2563eb", shade: "#1d4ed8", shirt: "#eff6ff", pants: "#0f172a", shoe: "#bfdbfe" }, // Periwinkle
+];
+
+const ARCHITECT_OUTFIT_PALETTES: OutfitPalette[] = [
+  { top: "#312e81", shade: "#1e1b4b", shirt: "#6366f1", pants: "#18181b", shoe: "#e2e8f0" },
+  { top: "#3f3f46", shade: "#27272a", shirt: "#d97706", pants: "#18181b", shoe: "#e2e8f0" },
+  { top: "#1e3a5f", shade: "#172554", shirt: "#38bdf8", pants: "#0f172a", shoe: "#e0f2fe" },
+  { top: "#3b1d5a", shade: "#2e1065", shirt: "#c084fc", pants: "#18181b", shoe: "#f3e8ff" },
+  { top: "#1f3a33", shade: "#064e3b", shirt: "#34d399", pants: "#0f172a", shoe: "#d1fae5" },
+];
+
+const QA_SHIRT_COLORS = ["#0891b2", "#0d9488", "#0284c7", "#10b981", "#6366f1", "#d97706"];
+
+const EXECUTIVE_SHIRT_COLORS = ["#f8fafc", "#fef3c7", "#e0f2fe", "#fce7f3"];
+
+const SECURITY_OUTFIT_PALETTES: OutfitPalette[] = [
+  { top: "#334155", shade: "#1e293b", shirt: "#991b1b", pants: "#0f172a", shoe: "#f43f5e" },
+  { top: "#292524", shade: "#1c1917", shirt: "#b91c1c", pants: "#09090b", shoe: "#fb7185" },
+  { top: "#1e293b", shade: "#0f172a", shirt: "#b45309", pants: "#020617", shoe: "#fbbf24" },
+  { top: "#3b2338", shade: "#271425", shirt: "#be123c", pants: "#0f172a", shoe: "#f43f5e" },
+];
+
+const INFRA_OUTFIT_PALETTES: OutfitPalette[] = [
+  { top: "#374151", shade: "#1f2937", shirt: "#f59e0b", pants: "#111827", shoe: "#fbbf24" },
+  { top: "#2f3e46", shade: "#1b262c", shirt: "#84cc16", pants: "#0f172a", shoe: "#bef264" },
+  { top: "#44403c", shade: "#292524", shirt: "#f97316", pants: "#1c1917", shoe: "#fdba74" },
+  { top: "#263850", shade: "#172554", shirt: "#eab308", pants: "#0f172a", shoe: "#fde047" },
+];
+
+const DEV_OUTFIT_STYLES: OutfitStyle[] = [
+  "developer",
+  "jacket_open",
+  "striped_sweater",
+  "collar_shirt",
+];
+
+const CREATIVE_OUTFIT_STYLES: OutfitStyle[] = [
+  "creative",
+  "striped_sweater",
+  "jacket_open",
+  "collar_shirt",
+];
+
+const ROLE_ACCESSORY_POOLS: Record<RoleBucket, AccessoryStyle[]> = {
+  director: ["crown"],
+  security: ["visor", "sunglasses", "headset", "glasses", "cap", "headphones"],
+  qa: ["round_glasses", "glasses", "headset", "headband", "headphones", "beret", "none"],
+  infra: ["headset", "beanie", "cap", "sunglasses", "headphones", "visor"],
+  architect: ["round_glasses", "scarf", "glasses", "beret", "sunglasses", "none"],
+  creative: [
+    "beret",
+    "scarf",
+    "round_glasses",
+    "headband",
+    "headphones",
+    "beanie",
+    "sunglasses",
+    "glasses",
+    "none",
+  ],
+  developer: [
+    "headset",
+    "headphones",
+    "glasses",
+    "round_glasses",
+    "beanie",
+    "cap",
+    "sunglasses",
+    "visor",
+    "headband",
+    "scarf",
+    "beret",
+    "none",
+  ],
+};
+
+const ALL_NON_CROWN_ACCESSORIES: AccessoryStyle[] = [
+  "glasses",
+  "round_glasses",
+  "sunglasses",
+  "headset",
+  "headphones",
+  "beanie",
+  "cap",
+  "beret",
+  "visor",
+  "scarf",
+  "headband",
+  "none",
+];
+
+const HAT_ACCESSORIES = new Set<AccessoryStyle>(["beanie", "cap", "beret"]);
+const HAT_INCOMPATIBLE_HAIR = new Set<HairStyle>(["bun", "twin_buns", "mohawk", "bald_shine"]);
+
+function isAccessoryCompatibleWithHair(accessory: AccessoryStyle, hairStyle: HairStyle): boolean {
+  if (HAT_ACCESSORIES.has(accessory) && HAT_INCOMPATIBLE_HAIR.has(hairStyle)) {
+    return false;
+  }
+  return true;
+}
+
+function resolveRoleBucket(roleName?: string | null): RoleBucket {
+  const roleKey = (roleName || "worker").trim().toLowerCase();
+  if (["director", "orchestrator", "pm", "lead", "manager"].includes(roleKey)) {
+    return "director";
+  }
+  if (
+    roleKey.includes("security") ||
+    roleKey.includes("seguridad") ||
+    roleKey.includes("auditor") ||
+    roleKey === "sec"
+  ) {
+    return "security";
+  }
+  if (roleKey === "qa" || roleKey === "qa-docs" || roleKey.includes("test") || roleKey === "release") {
+    return "qa";
+  }
+  if (
+    roleKey.includes("infra") ||
+    roleKey.includes("devops") ||
+    roleKey.includes("setup") ||
+    roleKey.includes("bootstrap") ||
+    roleKey.includes("docker") ||
+    roleKey === "ops"
+  ) {
+    return "infra";
+  }
+  if (roleKey === "architect" || roleKey === "arquitecto") {
+    return "architect";
+  }
+  if (roleKey === "frontend" || roleKey === "designer" || roleKey === "ui" || roleKey === "ux") {
+    return "creative";
+  }
+  return "developer";
+}
+
+function getPalettePoolForBucket(bucket: RoleBucket): OutfitPalette[] {
+  switch (bucket) {
+    case "security":
+      return [...SECURITY_OUTFIT_PALETTES, ...DEV_OUTFIT_PALETTES];
+    case "infra":
+      return [...INFRA_OUTFIT_PALETTES, ...DEV_OUTFIT_PALETTES];
+    case "architect":
+      return [...ARCHITECT_OUTFIT_PALETTES, ...DEV_OUTFIT_PALETTES];
+    case "creative":
+      return [...CREATIVE_OUTFIT_PALETTES, ...DEV_OUTFIT_PALETTES];
+    case "developer":
+    default:
+      return [...DEV_OUTFIT_PALETTES, ...CREATIVE_OUTFIT_PALETTES];
+  }
+}
 
 /**
  * Generates a distinctive, deterministic 16-bit character appearance per agent:
  * - Role determines signature outfit silhouette (Executive suit, Architect turtleneck,
- *   QA lab coat, Security SOC tactical jacket, Infra vest, Creative cardigan, Dev hoodie).
- * - Run/model seed diversifies hair style, hair color, skin tone, secondary palette, and
- *   accessories so two runs on the same provider (or even same role) never look like clones.
+ *   QA lab coat, Security SOC tactical jacket, Infra vest, Creative cardigan/knits,
+ *   or Dev hoodie / open jacket / striped sweater / collared shirt).
+ * - Run/model seed diversifies hair style (12), hair color (10), skin tone (6),
+ *   facial features (6), palettes, and accessories (13) so two runs on the same
+ *   provider (or even same role) never look like clones.
  * - Provider theme accent is preserved in the lapel badge & screen/nameplate glow.
  */
 export function getAgentAppearance(opts: {
@@ -209,152 +430,362 @@ export function getAgentAppearance(opts: {
 }): AgentAppearance {
   const theme = getProviderTheme(opts.provider);
   const roleKey = (opts.roleName || "worker").trim().toLowerCase();
+  const bucket = resolveRoleBucket(opts.roleName);
   const seedKey = `${opts.id || ""}|${roleKey}|${(opts.model || "").trim().toLowerCase()}|${theme.id}`;
   const h1 = stableHash(seedKey);
   const h2 = stableHash(`${seedKey}:face`);
   const h3 = stableHash(`${seedKey}:acc`);
+  const h4 = stableHash(`${seedKey}:feat`);
 
   const skin = SKIN_TONES[h2 % SKIN_TONES.length];
   const hairPal = HAIR_PALETTES[(h1 >>> 3) % HAIR_PALETTES.length];
   const hairStyle = HAIR_STYLES[(h1 >>> 7) % HAIR_STYLES.length];
+  const facialFeature = FACIAL_FEATURES[h4 % FACIAL_FEATURES.length];
 
-  if (["director", "orchestrator", "pm", "lead", "manager"].includes(roleKey)) {
+  if (bucket === "director") {
     return {
       outfit: "executive",
       topColor: "#27272a",
       topShade: "#18181b",
-      shirtColor: "#f8fafc",
+      shirtColor: EXECUTIVE_SHIRT_COLORS[0],
       pantsColor: "#18181b",
       shoeColor: "#d97706",
       hairStyle: "sidepart",
       hairColor: "#27272a",
       hairHighlight: "#52525b",
       skin: "#fde0b8",
+      facialFeature: "none",
       accessory: "crown",
       badgeAccent: "#f59e0b",
     };
   }
 
-  if (roleKey.includes("security") || roleKey.includes("seguridad") || roleKey.includes("auditor") || roleKey === "sec") {
-    const secAcc: AccessoryStyle[] = ["visor", "glasses", "headset"];
+  if (bucket === "security") {
+    const secHair = HAIR_STYLES[(h1 + 1) % HAIR_STYLES.length];
+    const secPal = SECURITY_OUTFIT_PALETTES[h1 % SECURITY_OUTFIT_PALETTES.length];
+    const compatAcc = ROLE_ACCESSORY_POOLS.security.filter((acc) =>
+      isAccessoryCompatibleWithHair(acc, secHair),
+    );
     return {
       outfit: "security_soc",
-      topColor: "#334155",
-      topShade: "#1e293b",
-      shirtColor: "#991b1b",
-      pantsColor: "#0f172a",
-      shoeColor: "#f43f5e",
-      hairStyle: HAIR_STYLES[(h1 + 1) % HAIR_STYLES.length],
+      topColor: secPal.top,
+      topShade: secPal.shade,
+      shirtColor: secPal.shirt,
+      pantsColor: secPal.pants,
+      shoeColor: secPal.shoe,
+      hairStyle: secHair,
       hairColor: hairPal.base,
       hairHighlight: hairPal.hi,
       skin,
-      accessory: secAcc[h3 % secAcc.length],
+      facialFeature,
+      accessory: compatAcc[h3 % compatAcc.length] ?? "visor",
       badgeAccent: theme.accent,
     };
   }
 
-  if (roleKey === "qa" || roleKey === "qa-docs" || roleKey.includes("test") || roleKey === "release") {
-    const qaShirts = ["#0891b2", "#0d9488", "#0284c7", "#10b981"];
-    const qaAcc: AccessoryStyle[] = ["round_glasses", "glasses", "headset"];
+  if (bucket === "qa") {
+    const compatAcc = ROLE_ACCESSORY_POOLS.qa.filter((acc) =>
+      isAccessoryCompatibleWithHair(acc, hairStyle),
+    );
     return {
       outfit: "qa_lab",
       topColor: "#e2e8f0",
       topShade: "#cbd5e1",
-      shirtColor: qaShirts[h1 % qaShirts.length],
+      shirtColor: QA_SHIRT_COLORS[h1 % QA_SHIRT_COLORS.length],
       pantsColor: "#1e293b",
       shoeColor: "#22d3ee",
       hairStyle,
       hairColor: hairPal.base,
       hairHighlight: hairPal.hi,
       skin,
-      accessory: qaAcc[h3 % qaAcc.length],
+      facialFeature,
+      accessory: compatAcc[h3 % compatAcc.length] ?? "round_glasses",
       badgeAccent: theme.accent,
     };
   }
 
-  if (
-    roleKey.includes("infra") ||
-    roleKey.includes("devops") ||
-    roleKey.includes("setup") ||
-    roleKey.includes("bootstrap") ||
-    roleKey.includes("docker") ||
-    roleKey === "ops"
-  ) {
+  if (bucket === "infra") {
+    const infraPal = INFRA_OUTFIT_PALETTES[h1 % INFRA_OUTFIT_PALETTES.length];
+    const compatAcc = ROLE_ACCESSORY_POOLS.infra.filter((acc) =>
+      isAccessoryCompatibleWithHair(acc, hairStyle),
+    );
     return {
       outfit: "infra_vest",
-      topColor: "#374151",
-      topShade: "#1f2937",
-      shirtColor: "#f59e0b",
-      pantsColor: "#111827",
-      shoeColor: "#fbbf24",
+      topColor: infraPal.top,
+      topShade: infraPal.shade,
+      shirtColor: infraPal.shirt,
+      pantsColor: infraPal.pants,
+      shoeColor: infraPal.shoe,
       hairStyle,
       hairColor: hairPal.base,
       hairHighlight: hairPal.hi,
       skin,
-      accessory: h3 % 2 === 0 ? "headset" : "beanie",
+      facialFeature,
+      accessory: compatAcc[h3 % compatAcc.length] ?? "headset",
       badgeAccent: theme.accent,
     };
   }
 
-  if (roleKey === "architect" || roleKey === "arquitecto") {
-    const archTops = [
-      { top: "#312e81", shade: "#1e1b4b", shirt: "#6366f1" },
-      { top: "#3f3f46", shade: "#27272a", shirt: "#d97706" },
-      { top: "#1e3a5f", shade: "#172554", shirt: "#38bdf8" },
-    ];
-    const pick = archTops[h1 % archTops.length];
+  if (bucket === "architect") {
+    const pick = ARCHITECT_OUTFIT_PALETTES[h1 % ARCHITECT_OUTFIT_PALETTES.length];
+    const compatAcc = ROLE_ACCESSORY_POOLS.architect.filter((acc) =>
+      isAccessoryCompatibleWithHair(acc, hairStyle),
+    );
     return {
       outfit: "architect",
       topColor: pick.top,
       topShade: pick.shade,
       shirtColor: pick.shirt,
-      pantsColor: "#18181b",
-      shoeColor: "#e2e8f0",
+      pantsColor: pick.pants,
+      shoeColor: pick.shoe,
       hairStyle,
       hairColor: hairPal.base,
       hairHighlight: hairPal.hi,
       skin,
-      accessory: h3 % 2 === 0 ? "round_glasses" : "scarf",
+      facialFeature,
+      accessory: compatAcc[h3 % compatAcc.length] ?? "round_glasses",
       badgeAccent: theme.accent,
     };
   }
 
-  if (roleKey === "frontend" || roleKey === "designer" || roleKey === "ui" || roleKey === "ux") {
+  if (bucket === "creative") {
     const pal = CREATIVE_OUTFIT_PALETTES[h1 % CREATIVE_OUTFIT_PALETTES.length];
-    const crAcc: AccessoryStyle[] = ["beanie", "scarf", "round_glasses", "headset"];
+    const outfit = CREATIVE_OUTFIT_STYLES[(h2 >>> 4) % CREATIVE_OUTFIT_STYLES.length];
+    const compatAcc = ROLE_ACCESSORY_POOLS.creative.filter((acc) =>
+      isAccessoryCompatibleWithHair(acc, hairStyle),
+    );
     return {
-      outfit: "creative",
+      outfit,
       topColor: pal.top,
       topShade: pal.shade,
-      shirtColor: "#f8fafc",
+      shirtColor: pal.shirt,
       pantsColor: pal.pants,
       shoeColor: pal.shoe,
       hairStyle,
       hairColor: hairPal.base,
       hairHighlight: hairPal.hi,
       skin,
-      accessory: crAcc[h3 % crAcc.length],
+      facialFeature,
+      accessory: compatAcc[h3 % compatAcc.length] ?? "beret",
       badgeAccent: theme.accent,
     };
   }
 
   // Developer / Backend / Fullstack / Reviewer / Worker
   const devPal = DEV_OUTFIT_PALETTES[h1 % DEV_OUTFIT_PALETTES.length];
-  const devAcc: AccessoryStyle[] = ["headset", "glasses", "beanie", "none", "visor"];
+  const devOutfit = DEV_OUTFIT_STYLES[(h2 >>> 4) % DEV_OUTFIT_STYLES.length];
+  const compatAcc = ROLE_ACCESSORY_POOLS.developer.filter((acc) =>
+    isAccessoryCompatibleWithHair(acc, hairStyle),
+  );
   return {
-    outfit: "developer",
+    outfit: devOutfit,
     topColor: devPal.top,
     topShade: devPal.shade,
-    shirtColor: "#f8fafc",
+    shirtColor: devPal.shirt,
     pantsColor: devPal.pants,
     shoeColor: devPal.shoe,
     hairStyle,
     hairColor: hairPal.base,
     hairHighlight: hairPal.hi,
     skin,
-    accessory: devAcc[h3 % devAcc.length],
+    facialFeature,
+    accessory: compatAcc[h3 % compatAcc.length] ?? "headset",
     badgeAccent: theme.accent,
   };
+}
+
+/**
+ * Deterministically assigns collision-free appearances across all characters currently
+ * visible in the office scene (up to 12 simultaneous actors):
+ * - Preserves role archetypes (Director always keeps `executive` + `crown`, QA keeps
+ *   `qa_lab`, Security keeps `security_soc`, Architect keeps `architect`, Infra keeps `infra_vest`).
+ * - Canonically orders directors first then by `id`, so characters never flicker or change
+ *   clothes when reordering or walking between rooms.
+ * - Eliminates collisions in `hairStyle`, `topColor` (or `shirtColor` for fixed uniforms),
+ *   non-`"none"` `accessory`, `hairColor`, and diversifies `facialFeature` & dev silhouettes.
+ */
+export function assignDistinctAppearances(
+  items: Array<{
+    id: string;
+    roleName?: string | null;
+    provider?: string | null;
+    model?: string | null;
+  }>,
+): Record<string, AgentAppearance> {
+  const result: Record<string, AgentAppearance> = {};
+  if (items.length === 0) return result;
+
+  // Canonical order: directors first (so the Director claims executive/sidepart/crown cleanly),
+  // then deterministic lexicographic order by id so walking/re-sorting never mutates looks.
+  const ordered = [...items].sort((a, b) => {
+    const aDir = resolveRoleBucket(a.roleName) === "director" ? 0 : 1;
+    const bDir = resolveRoleBucket(b.roleName) === "director" ? 0 : 1;
+    if (aDir !== bDir) return aDir - bDir;
+    return a.id.localeCompare(b.id);
+  });
+
+  const usedHairStyles = new Set<HairStyle>();
+  const usedHairColors = new Set<string>();
+  const usedTopColors = new Set<string>();
+  const usedUniformShirts = new Set<string>();
+  const usedAccessories = new Set<AccessoryStyle>();
+  const facialFeatureCounts = new Map<FacialFeature, number>();
+  const bucketOutfitCounts = new Map<RoleBucket, Map<OutfitStyle, number>>();
+
+  for (const item of ordered) {
+    const bucket = resolveRoleBucket(item.roleName);
+    const base = getAgentAppearance(item);
+    const appearance: AgentAppearance = { ...base };
+    const seed = stableHash(
+      `${item.id}|${(item.roleName || "worker").trim().toLowerCase()}|${(item.model || "").trim().toLowerCase()}`,
+    );
+
+    // 1. Hair style anti-collision (12 distinct hairstyles -> 0 repeats for up to 12 characters)
+    if (usedHairStyles.has(appearance.hairStyle)) {
+      const start = (seed >>> 2) % HAIR_STYLES.length;
+      for (let i = 0; i < HAIR_STYLES.length; i++) {
+        const candidate = HAIR_STYLES[(start + i) % HAIR_STYLES.length];
+        if (!usedHairStyles.has(candidate)) {
+          appearance.hairStyle = candidate;
+          break;
+        }
+      }
+    }
+    usedHairStyles.add(appearance.hairStyle);
+
+    // 2. Hair color diversification (10 distinct palettes -> 0 repeats for up to 10+ characters)
+    if (usedHairColors.has(appearance.hairColor)) {
+      const start = (seed >>> 5) % HAIR_PALETTES.length;
+      for (let i = 0; i < HAIR_PALETTES.length; i++) {
+        const candidate = HAIR_PALETTES[(start + i) % HAIR_PALETTES.length];
+        if (!usedHairColors.has(candidate.base)) {
+          appearance.hairColor = candidate.base;
+          appearance.hairHighlight = candidate.hi;
+          break;
+        }
+      }
+    }
+    usedHairColors.add(appearance.hairColor);
+
+    // 3. Outfit silhouette diversification for multi-silhouette roles (developer & creative)
+    if (bucket === "developer" || bucket === "creative") {
+      const stylePool = bucket === "creative" ? CREATIVE_OUTFIT_STYLES : DEV_OUTFIT_STYLES;
+      let counts = bucketOutfitCounts.get(bucket);
+      if (!counts) {
+        counts = new Map<OutfitStyle, number>();
+        bucketOutfitCounts.set(bucket, counts);
+      }
+      const currentCount = counts.get(appearance.outfit) ?? 0;
+      const minCount = Math.min(...stylePool.map((s) => counts!.get(s) ?? 0));
+      if (currentCount > minCount) {
+        const start = (seed >>> 9) % stylePool.length;
+        for (let i = 0; i < stylePool.length; i++) {
+          const candidate = stylePool[(start + i) % stylePool.length];
+          if ((counts.get(candidate) ?? 0) === minCount) {
+            appearance.outfit = candidate;
+            break;
+          }
+        }
+      }
+      counts.set(appearance.outfit, (counts.get(appearance.outfit) ?? 0) + 1);
+    }
+
+    // 4. Clothing color anti-collision:
+    //    - Fixed-uniform roles (`executive`, `qa_lab`) keep their iconic coat/suit color and rotate `shirtColor`.
+    //    - All other roles rotate palette so `topColor` never repeats on screen.
+    if (appearance.outfit === "executive" || appearance.outfit === "qa_lab") {
+      const shirtPool =
+        appearance.outfit === "executive" ? EXECUTIVE_SHIRT_COLORS : QA_SHIRT_COLORS;
+      const shirtKey = (c: string) => `${appearance.outfit}:${c}`;
+      if (usedUniformShirts.has(shirtKey(appearance.shirtColor))) {
+        const start = (seed >>> 4) % shirtPool.length;
+        for (let i = 0; i < shirtPool.length; i++) {
+          const candidate = shirtPool[(start + i) % shirtPool.length];
+          if (!usedUniformShirts.has(shirtKey(candidate))) {
+            appearance.shirtColor = candidate;
+            break;
+          }
+        }
+      }
+      usedUniformShirts.add(shirtKey(appearance.shirtColor));
+    } else {
+      if (usedTopColors.has(appearance.topColor)) {
+        const palettePool = getPalettePoolForBucket(bucket);
+        const start = (seed >>> 6) % palettePool.length;
+        for (let i = 0; i < palettePool.length; i++) {
+          const pal = palettePool[(start + i) % palettePool.length];
+          if (!usedTopColors.has(pal.top)) {
+            appearance.topColor = pal.top;
+            appearance.topShade = pal.shade;
+            appearance.shirtColor = pal.shirt;
+            appearance.pantsColor = pal.pants;
+            appearance.shoeColor = pal.shoe;
+            break;
+          }
+        }
+      }
+      usedTopColors.add(appearance.topColor);
+    }
+
+    // 5. Accessory anti-collision (Director always keeps `crown`; non-`"none"` accessories stay unique)
+    if (bucket !== "director") {
+      const needsNewAccessory =
+        !isAccessoryCompatibleWithHair(appearance.accessory, appearance.hairStyle) ||
+        (appearance.accessory !== "none" && usedAccessories.has(appearance.accessory));
+
+      if (needsNewAccessory) {
+        const rolePool = ROLE_ACCESSORY_POOLS[bucket];
+        const mergedPool: AccessoryStyle[] = [];
+        for (const acc of [...rolePool, ...ALL_NON_CROWN_ACCESSORIES]) {
+          if (acc !== "none" && !mergedPool.includes(acc)) {
+            mergedPool.push(acc);
+          }
+        }
+        const compatNonNone = mergedPool.filter((acc) =>
+          isAccessoryCompatibleWithHair(acc, appearance.hairStyle),
+        );
+        const start = (seed >>> 11) % Math.max(1, compatNonNone.length);
+        let picked: AccessoryStyle | null = null;
+        for (let i = 0; i < compatNonNone.length; i++) {
+          const candidate = compatNonNone[(start + i) % compatNonNone.length];
+          if (!usedAccessories.has(candidate)) {
+            picked = candidate;
+            break;
+          }
+        }
+        appearance.accessory = picked ?? "none";
+      }
+      if (appearance.accessory !== "none") {
+        usedAccessories.add(appearance.accessory);
+      }
+    } else {
+      usedAccessories.add("crown");
+    }
+
+    // 6. Facial feature diversification (spread evenly across beard/goatee/mustache/freckles/blush/none)
+    if (bucket !== "director") {
+      const currentCount = facialFeatureCounts.get(appearance.facialFeature) ?? 0;
+      const minCount = Math.min(...FACIAL_FEATURES.map((f) => facialFeatureCounts.get(f) ?? 0));
+      if (currentCount > minCount) {
+        const start = (seed >>> 13) % FACIAL_FEATURES.length;
+        for (let i = 0; i < FACIAL_FEATURES.length; i++) {
+          const candidate = FACIAL_FEATURES[(start + i) % FACIAL_FEATURES.length];
+          if ((facialFeatureCounts.get(candidate) ?? 0) === minCount) {
+            appearance.facialFeature = candidate;
+            break;
+          }
+        }
+      }
+    }
+    facialFeatureCounts.set(
+      appearance.facialFeature,
+      (facialFeatureCounts.get(appearance.facialFeature) ?? 0) + 1,
+    );
+
+    result[item.id] = appearance;
+  }
+
+  return result;
 }
 
 export function getProviderTheme(providerId: string | null | undefined): ProviderTheme {

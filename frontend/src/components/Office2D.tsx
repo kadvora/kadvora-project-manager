@@ -20,6 +20,7 @@ import {
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import {
+  assignDistinctAppearances,
   formatModelName,
   formatProviderShortLabel,
   formatRoleName,
@@ -223,6 +224,35 @@ export function Office2D({
       activeWorkers,
     };
   }, [hasDelegatedDirector, providers, runs, targetActors]);
+
+  // Collision-free deterministic appearances across all visible characters in the office
+  // so no two on-screen agents share hair style, top color, or non-none accessory,
+  // and looks stay rock-solid while walking between rooms.
+  const appearanceMap = useMemo(() => {
+    const items: Array<{
+      id: string;
+      roleName?: string | null;
+      provider?: string | null;
+      model?: string | null;
+    }> = [];
+    if (residentDirector) {
+      items.push({
+        id: residentDirector.id,
+        roleName: "director",
+        provider: residentDirector.provider,
+        model: residentDirector.modelLabel,
+      });
+    }
+    for (const actor of targetActors) {
+      items.push({
+        id: actor.id,
+        roleName: actor.run.role_name,
+        provider: actor.provider,
+        model: actor.run.model,
+      });
+    }
+    return assignDistinctAppearances(items);
+  }, [residentDirector, targetActors]);
 
   const motionRef = useRef<Record<string, MotionState>>({});
   const [renderedPos, setRenderedPos] = useState<Record<string, MotionState>>({});
@@ -571,12 +601,15 @@ export function Office2D({
                 >
                   <PixelChibi
                     theme={getProviderTheme(residentDirector.provider)}
-                    appearance={getAgentAppearance({
-                      id: residentDirector.id,
-                      roleName: "director",
-                      provider: residentDirector.provider,
-                      model: residentDirector.modelLabel,
-                    })}
+                    appearance={
+                      appearanceMap[residentDirector.id] ??
+                      getAgentAppearance({
+                        id: residentDirector.id,
+                        roleName: "director",
+                        provider: residentDirector.provider,
+                        model: residentDirector.modelLabel,
+                      })
+                    }
                     walking={false}
                     stepPhase={0}
                     facing="right"
@@ -600,12 +633,14 @@ export function Office2D({
                     stepPhase: 0,
                   };
                   const theme = getProviderTheme(actor.provider);
-                  const appearance = getAgentAppearance({
-                    id: actor.id,
-                    roleName: actor.run.role_name,
-                    provider: actor.provider,
-                    model: actor.run.model,
-                  });
+                  const appearance =
+                    appearanceMap[actor.id] ??
+                    getAgentAppearance({
+                      id: actor.id,
+                      roleName: actor.run.role_name,
+                      provider: actor.provider,
+                      model: actor.run.model,
+                    });
                   return (
                     <g
                       key={actor.id}

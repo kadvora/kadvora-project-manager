@@ -1109,86 +1109,6 @@ const SKY_THEMES: Record<
   },
 };
 
-/** Compact reusable sky strip for Development & Café exterior windows */
-function PixelSkyWindow({
-  x,
-  y,
-  width,
-  height,
-  dayPhase,
-  clipId,
-}: {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  dayPhase: DayPhase;
-  clipId: string;
-}) {
-  const sky = SKY_THEMES[dayPhase];
-  const innerX = x + 3;
-  const innerY = y + 3;
-  const innerW = width - 6;
-  const innerH = height - 6;
-  const midX = x + Math.round(width / 2);
-  return (
-    <g>
-      <defs>
-        <clipPath id={clipId}>
-          <rect x={innerX} y={innerY} width={innerW} height={innerH} />
-        </clipPath>
-      </defs>
-      <rect x={x} y={y} width={width} height={height} fill="#0f172a" stroke="#64748b" strokeWidth="2" />
-      <g clipPath={`url(#${clipId})`}>
-        <rect x={innerX} y={innerY} width={innerW} height={innerH} fill={sky.skyTop} />
-        <rect x={innerX} y={innerY + Math.round(innerH * 0.42)} width={innerW} height={Math.ceil(innerH * 0.38)} fill={sky.skyMid} />
-        <rect x={innerX} y={innerY + Math.round(innerH * 0.72)} width={innerW} height={Math.ceil(innerH * 0.3)} fill={sky.skyLow} />
-        {dayPhase === "day" && (
-          <>
-            <rect x={innerX + 8} y={innerY + 2} width="6" height="6" fill="#fef08a" />
-            <g className="anim-cloud">
-              <rect x={innerX + 24} y={innerY + 4} width="14" height="4" fill="#ffffff" opacity="0.9" />
-              <rect x={innerX + 27} y={innerY + 2} width="8" height="3" fill="#ffffff" opacity="0.9" />
-            </g>
-            {innerW > 80 && (
-              <g className="anim-cloud-slow">
-                <rect x={innerX + innerW - 36} y={innerY + 6} width="16" height="4" fill="#f8fafc" opacity="0.85" />
-                <rect x={innerX + innerW - 32} y={innerY + 4} width="8" height="3" fill="#f8fafc" opacity="0.85" />
-              </g>
-            )}
-          </>
-        )}
-        {(dayPhase === "dawn" || dayPhase === "dusk") && (
-          <>
-            <rect x={innerX + Math.round(innerW * 0.42)} y={innerY + innerH - 7} width="10" height="7" fill={dayPhase === "dawn" ? "#fef08a" : "#fb923c"} />
-            <g className="anim-cloud">
-              <rect x={innerX + 12} y={innerY + 4} width="16" height="3" fill="#fed7aa" opacity="0.78" />
-            </g>
-          </>
-        )}
-        {dayPhase === "night" && (
-          <>
-            <rect x={innerX + 10} y={innerY + 3} width="2" height="2" fill="#fef08a" className="anim-star-a" />
-            <rect x={innerX + Math.round(innerW * 0.45)} y={innerY + 5} width="2" height="2" fill="#e2e8f0" className="anim-star-b" />
-            <rect x={innerX + innerW - 14} y={innerY + 3} width="2" height="2" fill="#fef08a" className="anim-star-a" />
-            <rect x={innerX + innerW - 24} y={innerY + 8} width="1.5" height="1.5" fill="#bae6fd" className="anim-star-b" />
-          </>
-        )}
-        {/* Tiny distant skyline silhouettes */}
-        <rect x={innerX + 4} y={innerY + innerH - 5} width="12" height="5" fill={sky.buildingDark} opacity="0.85" />
-        <rect x={innerX + 20} y={innerY + innerH - 7} width="14" height="7" fill={sky.buildingMid} opacity="0.85" />
-        {innerW > 70 && (
-          <>
-            <rect x={innerX + innerW - 36} y={innerY + innerH - 6} width="14" height="6" fill={sky.buildingDark} opacity="0.85" />
-            <rect x={innerX + innerW - 18} y={innerY + innerH - 8} width="12" height="8" fill={sky.buildingMid} opacity="0.85" />
-          </>
-        )}
-      </g>
-      <rect x={midX - 1} y={y} width="2" height={height} fill="#64748b" />
-    </g>
-  );
-}
-
 const ROOM_PLAQUE_STYLES: Array<{
   id: RoomPlaqueId;
   stroke: string;
@@ -1961,8 +1881,26 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       <rect x="208" y="384" width="52" height="270" fill="#1e293b" opacity="0.28" />
       <rect x="214" y="388" width="40" height="262" fill="none" stroke="#38bdf8" strokeWidth="1" opacity="0.18" />
 
-      {/* Panoramic Studio Exterior Window on Desarrollo top wall (synced with Day/Night cycle) */}
-      <PixelSkyWindow x={298} y={348} width={136} height={22} dayPhase={dayPhase} clipId="devWinClip" />
+      {/* Interior Sprint / System Architecture Board on Desarrollo hallway-facing wall */}
+      <g transform="translate(298, 350)">
+        <rect x="0" y="0" width="136" height="18" fill="#0f172a" stroke="#334155" strokeWidth="1.5" />
+        {/* Mini architecture diagram (left) */}
+        <rect x="6" y="4" width="14" height="10" fill="#1e293b" stroke="#38bdf8" strokeWidth="1" />
+        <rect x="20" y="8" width="8" height="2" fill="#64748b" />
+        <rect x="28" y="4" width="14" height="10" fill="#1e293b" stroke="#a78bfa" strokeWidth="1" />
+        <rect x="42" y="8" width="8" height="2" fill="#64748b" />
+        <rect x="50" y="4" width="14" height="10" fill="#1e293b" stroke="#34d399" strokeWidth="1" />
+        {/* Build / Sprint metrics strip (right) */}
+        <rect x="74" y="4" width="4" height="4" fill="#34d399" className="anim-led-a" />
+        <rect x="81" y="5" width="22" height="2" fill="#94a3b8" />
+        <rect x="74" y="10" width="4" height="4" fill="#38bdf8" className="anim-led-b" />
+        <rect x="81" y="11" width="16" height="2" fill="#64748b" />
+        <rect x="108" y="4" width="22" height="10" fill="#1e293b" stroke="#475569" strokeWidth="1" />
+        <rect x="111" y="9" width="3" height="3" fill="#38bdf8" />
+        <rect x="116" y="7" width="3" height="5" fill="#34d399" />
+        <rect x="121" y="6" width="3" height="6" fill="#fbbf24" />
+        <rect x="126" y="8" width="2" height="4" fill="#a78bfa" />
+      </g>
 
       {/* Neon Git-Branch Wall Art on top-right wall */}
       <g transform="translate(454, 350)">
@@ -2244,8 +2182,23 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       <rect x="1260" y="338" width="5" height="10" fill="#9a3412" />
       <rect x="1331" y="338" width="5" height="10" fill="#9a3412" />
 
-      {/* Exterior Café Window on top wall (between doorway & menu chalkboard, synced to Day/Night) */}
-      <PixelSkyWindow x={1344} y={348} width={62} height={22} dayPhase={dayPhase} clipId="cafeWinClip" />
+      {/* Interior Café Wood Shelf (coffee jars, ceramic mugs & mini herb pot on hallway-facing wall) */}
+      <g transform="translate(1344, 350)">
+        <rect x="0" y="0" width="62" height="18" fill="#1f1612" stroke="#785038" strokeWidth="1.5" />
+        <rect x="3" y="12" width="56" height="2.5" fill="#9a6539" />
+        {/* Coffee bean canisters */}
+        <rect x="6" y="5" width="8" height="7" fill="#92400e" stroke="#451a03" strokeWidth="1" />
+        <rect x="7" y="4" width="6" height="2" fill="#d97706" />
+        <rect x="17" y="6" width="7" height="6" fill="#b45309" stroke="#451a03" strokeWidth="1" />
+        <rect x="18" y="5" width="5" height="1.5" fill="#fde68a" />
+        {/* Ceramic mugs */}
+        <rect x="29" y="7" width="6" height="5" fill="#f8fafc" stroke="#334155" strokeWidth="1" />
+        <rect x="38" y="7" width="6" height="5" fill="#fbbf24" stroke="#92400e" strokeWidth="1" />
+        {/* Mini shelf plant */}
+        <rect x="49" y="8" width="7" height="4" fill="#c2410c" />
+        <rect x="48" y="4" width="9" height="4" fill="#22c55e" />
+        <rect x="50" y="3" width="5" height="2" fill="#86efac" opacity="0.7" />
+      </g>
 
       {/* Café Menu Chalkboard on top-right wall */}
       <rect x="1414" y="349" width="74" height="22" fill="#0f172a" stroke="#92400e" strokeWidth="2" />
@@ -2344,7 +2297,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         shapeRendering="geometricPrecision"
         style={{ pointerEvents: "none", mixBlendMode: "screen" }}
       >
-        {/* Exterior window light shafts (Director, Development, Café) fading softly to 0 */}
+        {/* Exterior window light shaft (Director north-facade window only — hallway walls have no sky windows) */}
         <g>
           {/* Director Office window beam */}
           <polygon
@@ -2364,23 +2317,6 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
             ry={10}
             fill={isNight ? "url(#lightMonitorCyan)" : "url(#lightWarmCore)"}
             opacity={isNight ? 0.11 : 0.14}
-          />
-          {/* Development panoramic window beam */}
-          <polygon
-            points="298,373 434,373 458,444 274,444"
-            fill={sky.windowShaftGrad}
-            opacity={sky.windowShaftOuterOpacity * 0.85}
-          />
-          <polygon
-            points="310,373 422,373 438,424 294,424"
-            fill={sky.windowShaftGrad}
-            opacity={sky.windowShaftInnerOpacity * 0.85}
-          />
-          {/* Café exterior window soft wash */}
-          <polygon
-            points="1344,373 1406,373 1418,426 1332,426"
-            fill={sky.windowShaftGrad}
-            opacity={sky.windowShaftOuterOpacity * 0.72}
           />
         </g>
 

@@ -1043,8 +1043,9 @@ const SKY_THEMES: Record<
     buildingDark: string;
     buildingMid: string;
     windowLit: boolean;
-    lightShaft: string;
-    lightOpacity: number;
+    windowShaftGrad: string;
+    windowShaftOuterOpacity: number;
+    windowShaftInnerOpacity: number;
     ambientTint: string;
     ambientOpacity: number;
     lampsOn: boolean;
@@ -1057,8 +1058,9 @@ const SKY_THEMES: Record<
     buildingDark: "#312e81",
     buildingMid: "#4338ca",
     windowLit: true,
-    lightShaft: "#fde68a",
-    lightOpacity: 0.14,
+    windowShaftGrad: "url(#windowShaftDawn)",
+    windowShaftOuterOpacity: 0.22,
+    windowShaftInnerOpacity: 0.12,
     ambientTint: "#fbbf24",
     ambientOpacity: 0.04,
     lampsOn: false,
@@ -1070,10 +1072,11 @@ const SKY_THEMES: Record<
     buildingDark: "#334155",
     buildingMid: "#475569",
     windowLit: false,
-    lightShaft: "#fef9c3",
-    lightOpacity: 0.16,
+    windowShaftGrad: "url(#windowShaftDay)",
+    windowShaftOuterOpacity: 0.24,
+    windowShaftInnerOpacity: 0.14,
     ambientTint: "#fef3c7",
-    ambientOpacity: 0.045,
+    ambientOpacity: 0.04,
     lampsOn: false,
   },
   dusk: {
@@ -1083,10 +1086,11 @@ const SKY_THEMES: Record<
     buildingDark: "#1e1b4b",
     buildingMid: "#3b1d4a",
     windowLit: true,
-    lightShaft: "#fb923c",
-    lightOpacity: 0.14,
-    ambientTint: "#f97316",
-    ambientOpacity: 0.055,
+    windowShaftGrad: "url(#windowShaftDusk)",
+    windowShaftOuterOpacity: 0.21,
+    windowShaftInnerOpacity: 0.12,
+    ambientTint: "#7c2d12",
+    ambientOpacity: 0.08,
     lampsOn: true,
   },
   night: {
@@ -1096,10 +1100,11 @@ const SKY_THEMES: Record<
     buildingDark: "#1e293b",
     buildingMid: "#172554",
     windowLit: true,
-    lightShaft: "#38bdf8",
-    lightOpacity: 0.06,
-    ambientTint: "#0c1b4d",
-    ambientOpacity: 0.08,
+    windowShaftGrad: "url(#windowShaftNight)",
+    windowShaftOuterOpacity: 0.15,
+    windowShaftInnerOpacity: 0.08,
+    ambientTint: "#08122e",
+    ambientOpacity: 0.14,
     lampsOn: true,
   },
 };
@@ -1229,6 +1234,8 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
   const { lang } = useI18n();
   const roomPlaques = OFFICE_ROOM_PLAQUES[lang];
   const sky = SKY_THEMES[dayPhase];
+  const isNight = dayPhase === "night";
+  const isDusk = dayPhase === "dusk";
   const minAngleRad = ((clockMinutes * 6 - 90) * Math.PI) / 180;
   const hourAngleRad = ((((clockHours % 12) * 30 + clockMinutes * 0.5) - 90) * Math.PI) / 180;
   const minX = Math.round(Math.cos(minAngleRad) * 8);
@@ -1280,6 +1287,109 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
           <rect width="20" height="20" fill="#161e2e" />
           <rect x="1" y="1" width="18" height="18" fill="#1f293e" />
         </pattern>
+
+        {/* HD-2D organic lighting gradients (inverse-square falloff to stopOpacity=0, zero hard edges) */}
+        <radialGradient id="lightWarmCore" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#fffbeb" stopOpacity="0.95" />
+          <stop offset="25%" stopColor="#fde68a" stopOpacity="0.68" />
+          <stop offset="55%" stopColor="#f59e0b" stopOpacity="0.26" />
+          <stop offset="80%" stopColor="#d97706" stopOpacity="0.07" />
+          <stop offset="100%" stopColor="#d97706" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="lightWarmPool" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#fde68a" stopOpacity="0.72" />
+          <stop offset="30%" stopColor="#fbbf24" stopOpacity="0.44" />
+          <stop offset="60%" stopColor="#d97706" stopOpacity="0.16" />
+          <stop offset="84%" stopColor="#b45309" stopOpacity="0.04" />
+          <stop offset="100%" stopColor="#b45309" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id="lightLampCone" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#fffbeb" stopOpacity="0.78" />
+          <stop offset="24%" stopColor="#fde68a" stopOpacity="0.48" />
+          <stop offset="56%" stopColor="#fbbf24" stopOpacity="0.20" />
+          <stop offset="82%" stopColor="#d97706" stopOpacity="0.05" />
+          <stop offset="100%" stopColor="#d97706" stopOpacity="0" />
+        </linearGradient>
+        <radialGradient id="lightBankerGreen" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#d1fae5" stopOpacity="0.88" />
+          <stop offset="26%" stopColor="#34d399" stopOpacity="0.54" />
+          <stop offset="56%" stopColor="#10b981" stopOpacity="0.20" />
+          <stop offset="82%" stopColor="#059669" stopOpacity="0.05" />
+          <stop offset="100%" stopColor="#059669" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="lightCafeBistro" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#fef3c7" stopOpacity="0.78" />
+          <stop offset="28%" stopColor="#fb923c" stopOpacity="0.48" />
+          <stop offset="58%" stopColor="#f59e0b" stopOpacity="0.18" />
+          <stop offset="82%" stopColor="#c2410c" stopOpacity="0.04" />
+          <stop offset="100%" stopColor="#c2410c" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="lightMonitorCyan" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#bae6fd" stopOpacity="0.65" />
+          <stop offset="32%" stopColor="#38bdf8" stopOpacity="0.34" />
+          <stop offset="65%" stopColor="#0284c7" stopOpacity="0.10" />
+          <stop offset="100%" stopColor="#0284c7" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="lightInfraCyan" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#cffafe" stopOpacity="0.72" />
+          <stop offset="30%" stopColor="#22d3ee" stopOpacity="0.38" />
+          <stop offset="64%" stopColor="#0891b2" stopOpacity="0.12" />
+          <stop offset="100%" stopColor="#0891b2" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="lightSocCrimson" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#fecdd3" stopOpacity="0.62" />
+          <stop offset="30%" stopColor="#f43f5e" stopOpacity="0.34" />
+          <stop offset="64%" stopColor="#be123c" stopOpacity="0.10" />
+          <stop offset="100%" stopColor="#be123c" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="lightQaCyan" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#cffafe" stopOpacity="0.64" />
+          <stop offset="32%" stopColor="#22d3ee" stopOpacity="0.34" />
+          <stop offset="65%" stopColor="#0891b2" stopOpacity="0.10" />
+          <stop offset="100%" stopColor="#0891b2" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="lightMeetingIndigo" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#c7d2fe" stopOpacity="0.60" />
+          <stop offset="35%" stopColor="#818cf8" stopOpacity="0.28" />
+          <stop offset="70%" stopColor="#4f46e5" stopOpacity="0.08" />
+          <stop offset="100%" stopColor="#4f46e5" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="lightHrViolet" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#ede9fe" stopOpacity="0.56" />
+          <stop offset="36%" stopColor="#a855f7" stopOpacity="0.26" />
+          <stop offset="70%" stopColor="#7c3aed" stopOpacity="0.07" />
+          <stop offset="100%" stopColor="#7c3aed" stopOpacity="0" />
+        </radialGradient>
+
+        {/* Window light shaft gradients per day phase (smooth vertical falloff to 0) */}
+        <linearGradient id="windowShaftDawn" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#fef3c7" stopOpacity="0.90" />
+          <stop offset="28%" stopColor="#fde68a" stopOpacity="0.56" />
+          <stop offset="60%" stopColor="#fda4af" stopOpacity="0.22" />
+          <stop offset="85%" stopColor="#fb7185" stopOpacity="0.06" />
+          <stop offset="100%" stopColor="#fb7185" stopOpacity="0" />
+        </linearGradient>
+        <linearGradient id="windowShaftDay" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#fffbeb" stopOpacity="0.92" />
+          <stop offset="26%" stopColor="#fef9c3" stopOpacity="0.62" />
+          <stop offset="58%" stopColor="#fef08a" stopOpacity="0.24" />
+          <stop offset="84%" stopColor="#fef9c3" stopOpacity="0.06" />
+          <stop offset="100%" stopColor="#fef9c3" stopOpacity="0" />
+        </linearGradient>
+        <linearGradient id="windowShaftDusk" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#fde68a" stopOpacity="0.92" />
+          <stop offset="28%" stopColor="#fb923c" stopOpacity="0.56" />
+          <stop offset="62%" stopColor="#ea580c" stopOpacity="0.22" />
+          <stop offset="86%" stopColor="#c2410c" stopOpacity="0.05" />
+          <stop offset="100%" stopColor="#c2410c" stopOpacity="0" />
+        </linearGradient>
+        <linearGradient id="windowShaftNight" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#e0f2fe" stopOpacity="0.85" />
+          <stop offset="30%" stopColor="#7dd3fc" stopOpacity="0.48" />
+          <stop offset="62%" stopColor="#38bdf8" stopOpacity="0.18" />
+          <stop offset="86%" stopColor="#1d4ed8" stopOpacity="0.04" />
+          <stop offset="100%" stopColor="#1d4ed8" stopOpacity="0" />
+        </linearGradient>
       </defs>
 
       {/* Outer studio border */}
@@ -1291,11 +1401,30 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       <rect x="46" y="309" width="1428" height="2" fill="#6366f1" opacity="0.32" />
       <rect x="46" y="327" width="1428" height="2" fill="#6366f1" opacity="0.32" />
 
-      {/* Hallway warm wall sconces (glow gently at dusk/night) */}
+      {/* Hallway brass & frosted-glass wall sconces (halos rendered in office-light-layer) */}
       {[420, 810, 1164].map((sx) => (
         <g key={sx} transform={`translate(${sx}, 308)`}>
-          {sky.lampsOn && <rect x="-14" y="-6" width="28" height="24" fill="#fbbf24" opacity="0.14" className="anim-lamp" />}
-          <rect x="-3" y="-2" width="6" height="4" fill={sky.lampsOn ? "#fde047" : "#475569"} />
+          <rect x="-5" y="-6" width="10" height="3" fill="#334155" stroke="#0f172a" strokeWidth="1" />
+          <rect x="-4" y="-5" width="8" height="1.8" fill="#b45309" />
+          <rect x="-1.5" y="-3" width="3" height="2" fill="#d97706" />
+          <rect
+            x="-4"
+            y="-1"
+            width="8"
+            height="6"
+            fill={sky.lampsOn ? "#fef3c7" : "#64748b"}
+            stroke="#0f172a"
+            strokeWidth="1.2"
+          />
+          {sky.lampsOn ? (
+            <>
+              <rect x="-3" y="0" width="6" height="4" fill="#fde047" />
+              <rect x="-1.5" y="0.5" width="3" height="2.5" fill="#fffbeb" />
+            </>
+          ) : (
+            <rect x="-2.5" y="0" width="5" height="3" fill="#94a3b8" />
+          )}
+          <rect x="-3" y="4.5" width="6" height="1.5" fill="#92400e" />
         </g>
       ))}
 
@@ -1312,12 +1441,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       <rect x="251" y="288" width="5" height="10" fill="#7c4f2b" />
       <rect x="186" y="292" width="64" height="3" fill="#64748b" opacity="0.45" />
 
-      {/* Dynamic daylight / moonlight wash entering Director window */}
-      <polygon
-        points="168,72 272,72 308,170 138,170"
-        fill={sky.lightShaft}
-        opacity={sky.lightOpacity}
-      />
+      {/* Floating sunlight dust motes near Director window (light shaft itself is in office-light-layer) */}
       {(dayPhase === "day" || dayPhase === "dawn") && (
         <g>
           <rect x="188" y="96" width="2.5" height="2.5" fill="#fef9c3" className="anim-sun-mote" />
@@ -1332,17 +1456,29 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         <polygon points="13,18 24,7 28,7 18,18 28,29 24,29" fill="#d97706" />
       </g>
       <g transform="translate(378, 224)">
-        {sky.lampsOn && <rect x="-24" y="-34" width="48" height="44" fill="#fbbf24" className="anim-lamp" />}
-        <rect x="-8" y="24" width="16" height="4" fill="rgba(2,6,23,0.45)" />
-        <rect x="-6" y="21" width="12" height="4" fill="#475569" stroke="#0f172a" strokeWidth="1" />
-        <rect x="-1.5" y="-10" width="3" height="32" fill="#64748b" />
+        <rect x="-9" y="24" width="18" height="4" fill="rgba(2,6,23,0.48)" />
+        <rect x="-7" y="21" width="14" height="4" fill="#334155" stroke="#0f172a" strokeWidth="1.2" />
+        <rect x="-5" y="19.5" width="10" height="2" fill="#b45309" />
+        <rect x="-1.5" y="-10" width="3" height="30" fill="#94a3b8" />
+        <rect x="-0.5" y="-10" width="1" height="30" fill="#cbd5e1" opacity="0.6" />
+        <rect x="-3" y="-11" width="6" height="2.5" fill="#d97706" />
         <polygon
-          points="-11,-10 11,-10 7,-24 -7,-24"
-          fill={sky.lampsOn ? "#fde68a" : "#cbd5e1"}
-          stroke="#92400e"
+          points="-12,-10 12,-10 8,-25 -8,-25"
+          fill={sky.lampsOn ? "#fcd34d" : "#cbd5e1"}
+          stroke={sky.lampsOn ? "#92400e" : "#475569"}
           strokeWidth="1.5"
         />
-        {sky.lampsOn && <rect x="-5" y="-14" width="10" height="4" fill="#fef08a" />}
+        <rect x="-7" y="-24" width="14" height="2" fill={sky.lampsOn ? "#fffbeb" : "#e2e8f0"} opacity="0.8" />
+        {sky.lampsOn ? (
+          <>
+            <polygon points="-9,-11 9,-11 6,-21 -6,-21" fill="#fde68a" opacity="0.9" />
+            <rect x="-10" y="-11.5" width="20" height="2" fill="#fffbeb" />
+            <rect x="-3" y="-10" width="6" height="3" fill="#fffbeb" />
+            <rect x="-2" y="-7.5" width="4" height="1.5" fill="#fde047" />
+          </>
+        ) : (
+          <rect x="-9" y="-12" width="18" height="2" fill="#94a3b8" />
+        )}
       </g>
 
       {/* Director executive rug */}
@@ -1491,12 +1627,25 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         <rect x="318" y="62" width="8" height="2" fill="#2563eb" />
       </g>
 
-      {/* Director executive desk + adaptive lamp (glows at dusk/night) + triple monitors + steaming coffee */}
+      {/* Director executive desk + articulated brass desk lamp + triple monitors + steaming coffee */}
       <rect x="138" y="154" width="172" height="6" fill="rgba(2,6,23,0.5)" />
       <rect x="138" y="112" width="172" height="42" fill="#7c4f2b" stroke="#2d1b0e" strokeWidth="3" />
       <rect x="142" y="116" width="164" height="8" fill="#9a6539" />
-      {sky.lampsOn && <rect x="138" y="114" width="30" height="30" fill="#fbbf24" className="anim-lamp" />}
-      <rect x="145" y="124" width="10" height="10" fill={sky.lampsOn ? "#fbbf24" : "#ca8a04"} stroke="#92400e" strokeWidth="1.5" />
+      {/* Articulated executive desk lamp at (150, 129) */}
+      <rect x="143" y="132" width="10" height="4" fill="#334155" stroke="#0f172a" strokeWidth="1.2" />
+      <rect x="145" y="125" width="2.5" height="7.5" fill="#94a3b8" />
+      <rect x="146" y="122" width="5" height="2.5" fill="#cbd5e1" />
+      <polygon
+        points="146,123 157,123 159,129 148,129"
+        fill={sky.lampsOn ? "#fbbf24" : "#ca8a04"}
+        stroke="#78350f"
+        strokeWidth="1.2"
+      />
+      {sky.lampsOn ? (
+        <rect x="149" y="127.5" width="8.5" height="2" fill="#fffbeb" />
+      ) : (
+        <rect x="149" y="124.5" width="6" height="1.5" fill="#fde68a" opacity="0.55" />
+      )}
       <rect x="162" y="120" width="36" height="20" fill="#0f172a" stroke="#334155" strokeWidth="2" />
       <rect x="166" y="124" width="28" height="12" fill="#38bdf8" opacity="0.78" className="anim-screen" />
       <rect x="204" y="118" width="42" height="22" fill="#0f172a" stroke="#334155" strokeWidth="2" />
@@ -1547,7 +1696,6 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         onMouseLeave={() => onHoverHotspot(null)}
         onClick={() => onClickHotspot("contracts")}
       >
-        <rect x="536" y="68" width="160" height="18" fill="#818cf8" opacity="0.08" />
         <rect
           x="540"
           y="26"
@@ -1740,13 +1888,34 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         <rect x="1424" y="44" width="38" height="4" fill="#94a3b8" />
         <rect x="1424" y="52" width="44" height="4" fill="#fbbf24" />
 
-        {/* Accounting Desk + Banker Lamp + Calculator + Gold Coins */}
+        {/* Accounting Desk + Classic Emerald Banker Lamp + Calculator + Gold Coins */}
         <rect x="1258" y="152" width="168" height="6" fill="rgba(2,6,23,0.48)" />
         <rect x="1258" y="112" width="168" height="40" fill="#5c3a21" stroke="#2d1b0e" strokeWidth="3" />
         <rect x="1262" y="116" width="160" height="8" fill="#7c4f2b" />
-        <rect x="1262" y="110" width="28" height="28" fill="#34d399" className="anim-lamp" />
-        <rect x="1266" y="115" width="14" height="7" fill="#10b981" stroke="#064e3b" strokeWidth="1.5" />
-        <rect x="1271" y="122" width="4" height="5" fill="#fbbf24" />
+        {/* Banker's lamp at (1273, 120): brass pedestal + curved emerald glass shade */}
+        <rect x="1268" y="126" width="10" height="3.5" fill="#d97706" stroke="#451a03" strokeWidth="1.1" />
+        <rect x="1271.5" y="121.5" width="3" height="5" fill="#fbbf24" />
+        <rect
+          x="1265"
+          y="114"
+          width="16"
+          height="8"
+          rx="1.5"
+          fill={sky.lampsOn ? "#10b981" : "#059669"}
+          stroke="#064e3b"
+          strokeWidth="1.4"
+        />
+        <rect
+          x="1267"
+          y="115.2"
+          width="12"
+          height="2"
+          fill={sky.lampsOn ? "#6ee7b7" : "#34d399"}
+          opacity={sky.lampsOn ? 0.9 : 0.45}
+        />
+        {sky.lampsOn && <rect x="1267" y="120" width="12" height="2" fill="#d1fae5" />}
+        <rect x="1264.5" y="116" width="1.8" height="4" fill="#fbbf24" />
+        <rect x="1279.7" y="116" width="1.8" height="4" fill="#fbbf24" />
         <rect x="1316" y="117" width="52" height="23" fill="#0f172a" stroke="#334155" strokeWidth="2" />
         <rect x="1320" y="121" width="44" height="15" fill="#10b981" opacity="0.82" className="anim-screen" />
         <rect x="1324" y="124" width="16" height="2" fill="#d1fae5" />
@@ -1794,7 +1963,6 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
 
       {/* Panoramic Studio Exterior Window on Desarrollo top wall (synced with Day/Night cycle) */}
       <PixelSkyWindow x={298} y={348} width={136} height={22} dayPhase={dayPhase} clipId="devWinClip" />
-      <polygon points="300,376 432,376 446,412 288,412" fill={sky.lightShaft} opacity={sky.lightOpacity * 0.7} />
 
       {/* Neon Git-Branch Wall Art on top-right wall */}
       <g transform="translate(454, 350)">
@@ -1814,7 +1982,6 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
 
       {/* Blinking Infra / DevOps Server Rack flush against right wall of Desarrollo */}
       <g transform="translate(610, 396)">
-        {infraActive && <rect x="-6" y="-6" width="46" height="76" fill="#22d3ee" opacity="0.16" />}
         <rect x="0" y="62" width="34" height="5" fill="rgba(2,6,23,0.5)" />
         <rect
           x="0"
@@ -1842,10 +2009,10 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       {/* 6 Developer Workstations (124px wide each, leaving crisp clear entry aisle!) */}
       {DESK_BAYS.map((bay, idx) => {
         const active = occupiedDeskIndices.has(idx);
+        const lampLit = active || sky.lampsOn;
         return (
           <g key={idx} transform={`translate(${bay.desk.x}, ${bay.desk.y})`}>
             <rect x="-62" y="14" width="124" height="6" fill="rgba(2,6,23,0.48)" />
-            {active && <rect x="-68" y="-28" width="136" height="48" fill="#38bdf8" opacity="0.07" />}
             <rect x="-58" y="10" width="6" height="8" fill="#334155" />
             <rect x="52" y="10" width="6" height="8" fill="#334155" />
             <rect x="-62" y="-24" width="124" height="38" fill="#6b4423" stroke="#2d1b0e" strokeWidth="3" />
@@ -1887,7 +2054,27 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
             <rect x="-15" y="7" width="26" height="2.5" fill="#475569" />
             <rect x="18" y="4" width="13" height="8" fill="#1e293b" />
             <rect x="21" y="6" width="5" height="5" fill="#e2e8f0" />
-            <rect x="44" y="-11" width="10" height="10" fill="#fbbf24" opacity={active ? 0.95 : 0.35} stroke="#92400e" strokeWidth="1.2" />
+            {/* Mini desk task lamp at (44, -11) */}
+            <rect x="45" y="-3" width="8" height="3" fill="#334155" stroke="#0f172a" strokeWidth="1" />
+            <rect x="48" y="-8" width="2" height="5" fill="#94a3b8" />
+            <polygon
+              points="44,-8 54,-8 52,-14 46,-14"
+              fill={active ? "#fcd34d" : sky.lampsOn ? "#d97706" : "#64748b"}
+              stroke={lampLit ? "#78350f" : "#334155"}
+              strokeWidth="1.1"
+            />
+            {lampLit ? (
+              <rect
+                x="45.5"
+                y="-9.2"
+                width="7"
+                height="1.8"
+                fill={active ? "#fffbeb" : "#fde68a"}
+                opacity={active ? 0.95 : 0.65}
+              />
+            ) : (
+              <rect x="46.5" y="-13" width="5" height="1.5" fill="#94a3b8" />
+            )}
             {idx % 2 === 0 ? (
               <g transform="translate(-54, -10)">
                 <rect x="0" y="4" width="8" height="7" fill="#c2410c" />
@@ -2077,10 +2264,9 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         <rect x="10" y="18" width="4" height="3" fill="#3b82f6" />
       </g>
 
-      {/* Warm cozy bistro rug in open center of Zona Café */}
+      {/* Warm cozy bistro rug in open center of Zona Café (pendant glow rendered in office-light-layer) */}
       <rect x="1262" y="446" width="142" height="146" fill="#7c2d12" opacity="0.34" stroke="#fb923c" strokeWidth="1.5" />
       <rect x="1270" y="454" width="126" height="130" fill="none" stroke="#fdba74" strokeWidth="1" opacity="0.3" />
-      <rect x="1282" y="468" width="102" height="96" fill="#fbbf24" className="anim-lamp" />
 
       {/* Vertical Chrome Espresso & Pastry Counter flush against RIGHT wall (completely clear of doorway!) */}
       <rect x="1424" y="524" width="62" height="6" fill="rgba(2,6,23,0.48)" />
@@ -2141,7 +2327,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       <rect x="1246" y="606" width="18" height="14" fill="#22c55e" />
       <rect x="1250" y="610" width="5" height="5" fill="#86efac" opacity="0.55" />
 
-      {/* Subtle global ambient daylight/dusk/night wash (keeps sprites and text crisp) */}
+      {/* Subtle global ambient daylight/dusk/night wash (beneath cinematic lighting layer) */}
       <rect
         x="12"
         y="12"
@@ -2151,6 +2337,404 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         opacity={sky.ambientOpacity}
         style={{ pointerEvents: "none" }}
       />
+
+      {/* Cinematic HD-2D Lighting Layer: smooth radial & linear light pools blended with screen */}
+      <g
+        className="office-light-layer"
+        shapeRendering="geometricPrecision"
+        style={{ pointerEvents: "none", mixBlendMode: "screen" }}
+      >
+        {/* Exterior window light shafts (Director, Development, Café) fading softly to 0 */}
+        <g>
+          {/* Director Office window beam */}
+          <polygon
+            points="168,69 272,69 322,202 122,202"
+            fill={sky.windowShaftGrad}
+            opacity={sky.windowShaftOuterOpacity}
+          />
+          <polygon
+            points="180,69 260,69 296,174 148,174"
+            fill={sky.windowShaftGrad}
+            opacity={sky.windowShaftInnerOpacity}
+          />
+          <ellipse
+            cx={220}
+            cy={74}
+            rx={52}
+            ry={10}
+            fill={isNight ? "url(#lightMonitorCyan)" : "url(#lightWarmCore)"}
+            opacity={isNight ? 0.11 : 0.14}
+          />
+          {/* Development panoramic window beam */}
+          <polygon
+            points="298,373 434,373 458,444 274,444"
+            fill={sky.windowShaftGrad}
+            opacity={sky.windowShaftOuterOpacity * 0.85}
+          />
+          <polygon
+            points="310,373 422,373 438,424 294,424"
+            fill={sky.windowShaftGrad}
+            opacity={sky.windowShaftInnerOpacity * 0.85}
+          />
+          {/* Café exterior window soft wash */}
+          <polygon
+            points="1344,373 1406,373 1418,426 1332,426"
+            fill={sky.windowShaftGrad}
+            opacity={sky.windowShaftOuterOpacity * 0.72}
+          />
+        </g>
+
+        {/* Hallway brass sconce warm radial halos (dusk / night) */}
+        {sky.lampsOn &&
+          [420, 810, 1164].map((sx, idx) => (
+            <g key={`sconce-light-${sx}`} className={idx % 2 === 0 ? "anim-lamp" : "anim-lamp-slow"}>
+              <ellipse
+                cx={sx}
+                cy={316}
+                rx={60}
+                ry={25}
+                fill="url(#lightWarmPool)"
+                opacity={isNight ? 0.50 : 0.30}
+              />
+              <ellipse
+                cx={sx}
+                cy={309}
+                rx={19}
+                ry={14}
+                fill="url(#lightWarmCore)"
+                opacity={isNight ? 0.64 : 0.40}
+              />
+            </g>
+          ))}
+
+        {/* Director Office: standing floor lamp cone + floor pool + warm shade core (dusk / night) */}
+        {sky.lampsOn && (
+          <g className="anim-lamp">
+            <polygon
+              points="366,213 390,213 410,264 344,264"
+              fill="url(#lightLampCone)"
+              opacity={isNight ? 0.18 : 0.12}
+            />
+            <polygon
+              points="371,213 385,213 398,256 358,256"
+              fill="url(#lightLampCone)"
+              opacity={isNight ? 0.24 : 0.16}
+            />
+            <ellipse
+              cx={378}
+              cy={227}
+              rx={28}
+              ry={26}
+              fill="url(#lightWarmPool)"
+              opacity={isNight ? 0.34 : 0.22}
+            />
+            <ellipse
+              cx={376}
+              cy={246}
+              rx={37}
+              ry={23}
+              fill="url(#lightWarmPool)"
+              opacity={isNight ? 0.54 : 0.34}
+            />
+            <ellipse
+              cx={378}
+              cy={207}
+              rx={29}
+              ry={22}
+              fill="url(#lightWarmCore)"
+              opacity={isNight ? 0.58 : 0.38}
+            />
+          </g>
+        )}
+
+        {/* Director Office: articulated desk lamp warm pool + triple-monitor ambient bounce */}
+        {sky.lampsOn && (
+          <g className="anim-lamp-slow">
+            <ellipse
+              cx={154}
+              cy={133}
+              rx={38}
+              ry={28}
+              fill="url(#lightWarmPool)"
+              opacity={isNight ? 0.44 : 0.26}
+            />
+            <ellipse
+              cx={152}
+              cy={127}
+              rx={16}
+              ry={13}
+              fill="url(#lightWarmCore)"
+              opacity={isNight ? 0.60 : 0.38}
+            />
+          </g>
+        )}
+        {sky.lampsOn && (
+          <ellipse
+            cx={225}
+            cy={132}
+            rx={62}
+            ry={20}
+            fill="url(#lightMonitorCyan)"
+            opacity={isNight ? 0.16 : 0.08}
+          />
+        )}
+
+        {/* Meeting Room: presentation screen indigo spill + cozy table overhead pool */}
+        <ellipse
+          cx={616}
+          cy={72}
+          rx={84}
+          ry={24}
+          fill="url(#lightMeetingIndigo)"
+          opacity={meetingActive ? (isNight ? 0.36 : 0.24) : isNight ? 0.20 : 0.10}
+        />
+        {sky.lampsOn && (
+          <g className="anim-lamp-slow">
+            <ellipse
+              cx={616}
+              cy={173}
+              rx={116}
+              ry={52}
+              fill="url(#lightWarmPool)"
+              opacity={meetingActive ? (isNight ? 0.26 : 0.18) : isNight ? 0.11 : 0.06}
+            />
+          </g>
+        )}
+
+        {/* Security · SOC: subtle crimson radar & dual-station desk halos */}
+        {(securityActive || sky.lampsOn) && (
+          <g>
+            <ellipse
+              cx={994}
+              cy={130}
+              rx={96}
+              ry={34}
+              fill="url(#lightSocCrimson)"
+              opacity={securityActive ? (isNight ? 0.34 : isDusk ? 0.24 : 0.14) : isNight ? 0.20 : 0.12}
+            />
+            <ellipse
+              cx={1044}
+              cy={66}
+              rx={78}
+              ry={22}
+              fill="url(#lightSocCrimson)"
+              opacity={securityActive ? (isNight ? 0.24 : isDusk ? 0.16 : 0.10) : isNight ? 0.14 : 0.08}
+            />
+          </g>
+        )}
+
+        {/* Accounting: iconic emerald banker's lamp pool + ledger monitor glow */}
+        {sky.lampsOn ? (
+          <g className="anim-lamp-slow">
+            <ellipse
+              cx={1276}
+              cy={128}
+              rx={44}
+              ry={30}
+              fill="url(#lightBankerGreen)"
+              opacity={isNight ? 0.56 : 0.36}
+            />
+            <ellipse
+              cx={1273}
+              cy={120}
+              rx={18}
+              ry={14}
+              fill="url(#lightBankerGreen)"
+              opacity={isNight ? 0.62 : 0.40}
+            />
+            <ellipse
+              cx={1342}
+              cy={130}
+              rx={36}
+              ry={18}
+              fill="url(#lightBankerGreen)"
+              opacity={isNight ? 0.18 : 0.10}
+            />
+          </g>
+        ) : (
+          <ellipse
+            cx={1274}
+            cy={123}
+            rx={22}
+            ry={15}
+            fill="url(#lightBankerGreen)"
+            opacity={0.10}
+          />
+        )}
+
+        {/* Development: 6 workstations (cool cyan monitor glow + warm mini-lamp contrast) */}
+        {DESK_BAYS.map((bay, idx) => {
+          const active = occupiedDeskIndices.has(idx);
+          return (
+            <g key={`desk-light-${idx}`}>
+              {active && (
+                <ellipse
+                  cx={bay.desk.x - 4}
+                  cy={bay.desk.y - 4}
+                  rx={56}
+                  ry={25}
+                  fill="url(#lightMonitorCyan)"
+                  opacity={isNight ? 0.32 : isDusk ? 0.22 : 0.13}
+                />
+              )}
+              {active && sky.lampsOn && (
+                <g className={idx % 2 === 0 ? "anim-lamp" : "anim-lamp-slow"}>
+                  <ellipse
+                    cx={bay.desk.x + 46}
+                    cy={bay.desk.y - 4}
+                    rx={30}
+                    ry={22}
+                    fill="url(#lightWarmPool)"
+                    opacity={isNight ? 0.46 : 0.30}
+                  />
+                  <ellipse
+                    cx={bay.desk.x + 49}
+                    cy={bay.desk.y - 9}
+                    rx={12}
+                    ry={10}
+                    fill="url(#lightWarmCore)"
+                    opacity={isNight ? 0.56 : 0.36}
+                  />
+                </g>
+              )}
+              {!active && sky.lampsOn && (
+                <g className={idx % 2 === 0 ? "anim-lamp-slow" : "anim-lamp"}>
+                  <ellipse
+                    cx={bay.desk.x + 48}
+                    cy={bay.desk.y - 7}
+                    rx={22}
+                    ry={16}
+                    fill="url(#lightWarmPool)"
+                    opacity={isNight ? 0.20 : 0.12}
+                  />
+                  <ellipse
+                    cx={bay.desk.x + 49}
+                    cy={bay.desk.y - 9}
+                    rx={9}
+                    ry={8}
+                    fill="url(#lightWarmCore)"
+                    opacity={isNight ? 0.24 : 0.14}
+                  />
+                </g>
+              )}
+              {active && !sky.lampsOn && (
+                <ellipse
+                  cx={bay.desk.x + 49}
+                  cy={bay.desk.y - 8}
+                  rx={18}
+                  ry={13}
+                  fill="url(#lightWarmPool)"
+                  opacity={0.14}
+                />
+              )}
+            </g>
+          );
+        })}
+
+        {/* Infra / DevOps Server Rack smooth vertical cyan aura */}
+        {infraActive ? (
+          <ellipse
+            cx={626}
+            cy={428}
+            rx={30}
+            ry={48}
+            fill="url(#lightInfraCyan)"
+            opacity={isNight ? 0.48 : isDusk ? 0.36 : 0.24}
+          />
+        ) : (
+          sky.lampsOn && (
+            <ellipse
+              cx={626}
+              cy={428}
+              rx={22}
+              ry={34}
+              fill="url(#lightInfraCyan)"
+              opacity={isNight ? 0.18 : 0.10}
+            />
+          )
+        )}
+
+        {/* QA & Releases: subtle cyan lab workbench & CI board halos */}
+        {(qaActive || sky.lampsOn) && (
+          <g>
+            <ellipse
+              cx={856}
+              cy={440}
+              rx={84}
+              ry={36}
+              fill="url(#lightQaCyan)"
+              opacity={qaActive ? (isNight ? 0.34 : isDusk ? 0.24 : 0.14) : isNight ? 0.20 : 0.12}
+            />
+            <ellipse
+              cx={870}
+              cy={372}
+              rx={64}
+              ry={18}
+              fill="url(#lightQaCyan)"
+              opacity={qaActive ? (isNight ? 0.24 : isDusk ? 0.16 : 0.10) : isNight ? 0.14 : 0.08}
+            />
+          </g>
+        )}
+
+        {/* HR Room: gentle violet monitor glow at dusk / night */}
+        {sky.lampsOn && (
+          <ellipse
+            cx={1093}
+            cy={490}
+            rx={50}
+            ry={26}
+            fill="url(#lightHrViolet)"
+            opacity={isNight ? 0.22 : 0.12}
+          />
+        )}
+
+        {/* Zona Café: warm overhead bistro pendant pool + espresso/pastry bar amber glow */}
+        {sky.lampsOn ? (
+          <g className="anim-lamp-slow">
+            <ellipse
+              cx={1333}
+              cy={519}
+              rx={86}
+              ry={82}
+              fill="url(#lightCafeBistro)"
+              opacity={isNight ? 0.54 : 0.36}
+            />
+            <ellipse
+              cx={1333}
+              cy={512}
+              rx={40}
+              ry={35}
+              fill="url(#lightWarmCore)"
+              opacity={isNight ? 0.30 : 0.19}
+            />
+            <ellipse
+              cx={1456}
+              cy={466}
+              rx={37}
+              ry={64}
+              fill="url(#lightCafeBistro)"
+              opacity={isNight ? 0.42 : 0.26}
+            />
+            <ellipse
+              cx={1460}
+              cy={476}
+              rx={19}
+              ry={23}
+              fill="url(#lightWarmCore)"
+              opacity={isNight ? 0.26 : 0.15}
+            />
+          </g>
+        ) : (
+          <ellipse
+            cx={1333}
+            cy={519}
+            rx={66}
+            ry={60}
+            fill="url(#lightCafeBistro)"
+            opacity={0.09}
+          />
+        )}
+      </g>
 
       {/* Scale-locked 1:1 SVG Room Title Plaques (never overlap windows or furniture on any viewport!) */}
       <g style={{ pointerEvents: "none" }} fontFamily="monospace" fontSize="9.5" fontWeight="700" letterSpacing="0.4">

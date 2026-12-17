@@ -636,13 +636,17 @@
 }
 
 @keyframes lampBreath {
-  0%, 100% { opacity: 0.14; }
-  50% { opacity: 0.22; }
+  0%, 100% { opacity: 0.86; }
+  50% { opacity: 1; }
 }
 
 .pixel-art {
   shape-rendering: crispEdges;
   image-rendering: pixelated;
+}
+
+.office-light-layer {
+  shape-rendering: geometricPrecision;
 }
 
 .anim-typing {
@@ -684,7 +688,11 @@
 }
 
 .anim-lamp {
-  animation: lampBreath 3.2s ease-in-out infinite;
+  animation: lampBreath 3.6s ease-in-out infinite;
+}
+
+.anim-lamp-slow {
+  animation: lampBreath 5.2s ease-in-out -1.8s infinite;
 }
 
 .anim-steam {
@@ -792,6 +800,7 @@
   .anim-zzz-3,
   .anim-heart,
   .anim-lamp,
+  .anim-lamp-slow,
   .anim-steam,
   .anim-screen,
   .anim-alert,

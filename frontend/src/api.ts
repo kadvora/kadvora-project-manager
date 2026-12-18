@@ -249,8 +249,10 @@ const httpApi = {
       method: "POST",
       body: JSON.stringify({ save_as_lesson: saveAsLesson }),
     }),
-  getDiffPreview: (runId: string) =>
-    req<DiffPreviewResponse>(`/api/runs/${encodeURIComponent(runId)}/diff-preview`),
+  getDiffPreview: (runId: string, squash = false) =>
+    req<DiffPreviewResponse>(
+      `/api/runs/${encodeURIComponent(runId)}/diff-preview${squash ? "?squash=true" : ""}`,
+    ),
   mergeRun: (runId: string, squash = false, cleanup = true) =>
     req<{
       status: string;
@@ -259,6 +261,8 @@ const httpApi = {
       pre_merge_backup_ref?: string;
       worktree_cleaned?: boolean;
       branch_deleted?: boolean;
+      cleanup_error?: string;
+      restore_error?: string;
     }>(
       `/api/runs/${encodeURIComponent(runId)}/merge`,
       { method: "POST", body: JSON.stringify({ squash, cleanup }) },

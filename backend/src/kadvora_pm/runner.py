@@ -47,6 +47,7 @@ from .worktree import (
     find_repo_root,
     get_current_branch,
     get_head_commit,
+    merge_agent_branch,
     repo_git_lock,
 )
 
@@ -2850,6 +2851,57 @@ def auto_triage_failed_run(
     return report
 
 
+def merge_run_with_lock(
+    run_id: str,
+    *,
+    squash: bool = False,
+    cleanup: bool = True,
+    db: HubDB | None = None,
+) -> dict[str, Any]:
+    """Serialize logical merge validation, Git integration, and DB completion under one repository lock."""
+    hub_db = db or HubDB()
+    initial = hub_db.validate_run_mergeable(run_id)
+    repo_root = Path(initial["project_root_path"])
+    with repo_git_lock(repo_root):
+        run = hub_db.validate_run_mergeable(run_id)
+        res = merge_agent_branch(
+            repo_root,
+            branch_name=run["branch_name"],
+            target_branch=run["base_branch"],
+            worktree_path=Path(run["worktree_path"]) if run.get("worktree_path") else None,
+            base_commit=run.get("base_commit"),
+            run_id=run_id,
+            squash=squash,
+            cleanup=cleanup,
+        )
+        hub_db.update_run(run_id, {"merged_at": utc_now()})
+        if res.get("worktree_cleaned"):
+            hub_db.clear_worktree_path(run.get("worktree_path"), fallback_run_id=run_id)
+        hub_db.append_event(run_id, "status", f"Merge completado en {run['base_branch']}", res)
+        return res
+
+
+def discard_run_with_lock(
+    run_id: str,
+    *,
+    db: HubDB | None = None,
+) -> dict[str, Any]:
+    """Serialize logical discard validation, backup snapshot/removal, and DB clearing under one repository lock."""
+    hub_db = db or HubDB()
+    initial = hub_db.validate_run_discardable(run_id)
+    repo_root = Path(initial["project_root_path"])
+    with repo_git_lock(repo_root):
+        run = hub_db.validate_run_discardable(run_id)
+        res = discard_worktree(
+            repo_root,
+            worktree_path=Path(run["worktree_path"]) if run.get("worktree_path") else None,
+            branch_name=run.get("branch_name"),
+        )
+        hub_db.clear_worktree_path(run.get("worktree_path"), fallback_run_id=run_id)
+        hub_db.append_event(run_id, "status", "Worktree descartado (con backup ref)", res)
+        return res
+
+
 __all__ = [
     "DelegateRequest",
     "GuardrailError",
@@ -2859,10 +2911,12 @@ __all__ = [
     "abandon_prepared_run",
     "auto_triage_failed_run",
     "check_guardrails",
+    "discard_run_with_lock",
     "dispatch_async_via_daemon",
     "execute_delegation",
     "generate_postmortem",
     "kill_run",
+    "merge_run_with_lock",
     "prepare_delegation",
     "reconcile_orphan_runs",
     "resume_async_via_daemon",

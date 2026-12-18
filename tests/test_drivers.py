@@ -42,10 +42,27 @@ def test_agy_command_and_stream_parsing() -> None:
         assert "--model" in cmd_no_eff and no_effort_model in cmd_no_eff
         assert "--effort" not in cmd_no_eff, f"agy rejects --effort for {no_effort_model}"
 
-    # Subagent spawn detection
+    # Subagent spawn detection + nested tool_call args preservation (R1-015)
     ev_sub = drv.parse_line(json.dumps({"event": "tool_call", "name": "invoke_subagent", "args": {"Role": "QA"}}))
     assert len(ev_sub) == 1
     assert ev_sub[0].kind == "subagent_spawn"
+
+    ev_nested = drv.parse_line(
+        json.dumps(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "tool_call": {
+                        "name": "read_file",
+                        "args": {"path": "README.md"},
+                    }
+                },
+            }
+        )
+    )
+    assert len(ev_nested) == 1
+    assert ev_nested[0].kind == "tool_call"
+    assert ev_nested[0].payload == {"tool": "read_file", "args": {"path": "README.md"}}
 
     # Real nested `agy --output-format stream-json` schema (step_update + result with cache_read_tokens)
     ev_step = drv.parse_line(

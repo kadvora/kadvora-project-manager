@@ -160,6 +160,9 @@ export interface DiffPreviewResponse {
   sensitive_files: string[];
   warnings: string[];
   diff_stat: string;
+  diff_truncated?: boolean;
+  totals_partial?: boolean;
+  already_merged?: boolean;
   total_files: number;
   total_additions: number;
   total_deletions: number;

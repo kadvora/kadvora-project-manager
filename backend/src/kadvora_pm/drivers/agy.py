@@ -207,9 +207,13 @@ class AgyDriver(BaseDriver):
                 return events
 
             tool_name = _first_str(src, "tool", "tool_name", "name") or ""
+            tool_args = src.get("args") or src.get("input") or {}
             nested_call = src.get("tool_call") or src.get("toolCall")
             if isinstance(nested_call, dict):
                 tool_name = _first_str(nested_call, "name", "tool") or tool_name
+                nested_args = nested_call.get("args") or nested_call.get("input")
+                if nested_args is not None:
+                    tool_args = nested_args
             if tool_name:
                 kind = "subagent_spawn" if tool_name in SUBAGENT_TOOLS else "tool_call"
                 title = (
@@ -222,7 +226,7 @@ class AgyDriver(BaseDriver):
                         kind=kind,
                         title=title,
                         session_id=session_id,
-                        payload={"tool": tool_name, "args": src.get("args") or src.get("input") or {}},
+                        payload={"tool": tool_name, "args": tool_args},
                     )
                 )
                 return events

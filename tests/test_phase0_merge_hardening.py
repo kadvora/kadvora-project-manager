@@ -18,12 +18,20 @@ from fastapi.testclient import TestClient
 from kadvora_pm.api import create_app
 from kadvora_pm.db import HubDB
 from kadvora_pm.drivers.base import BaseDriver, ParsedEvent, RunSpec
-from kadvora_pm.runner import DelegateRequest, prepare_delegation, run_prepared_delegation
+from kadvora_pm.runner import (
+    DelegateRequest,
+    merge_run_with_lock,
+    prepare_delegation,
+    run_prepared_delegation,
+)
 from kadvora_pm.worktree import (
     WorktreeError,
     _is_sensitive_path,
+    _parse_unified_diff_files,
     create_worktree,
     discard_worktree,
+    get_current_branch,
+    get_head_commit,
     merge_agent_branch,
     preview_worktree_diff,
     repo_git_lock,
@@ -387,3 +395,222 @@ def test_runner_notifies_director_inbox_only_when_worktree_run_has_unmerged_diff
     assert done_noop["status"] == "done"
     msgs_noop = db.list_messages(root_run_id=done_noop["root_run_id"], to_target="director")
     assert not any("pendiente de merge" in m["body"].lower() for m in msgs_noop)
+
+
+def test_r1_locked_worktree_not_rmtree_deleted_on_discard_or_merge_cleanup(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "locked_wt_repo")
+
+    # 1. Locked worktree MUST refuse discard without invoking shutil.rmtree
+    wt_disc = create_worktree(repo, run_id="run_lockd01", role_name="backend")
+    (wt_disc.worktree_path / "keep.py").write_text("KEEP = 1\n", encoding="utf-8")
+    subprocess.run(["git", "worktree", "lock", str(wt_disc.worktree_path)], cwd=repo, check=True)
+    with pytest.raises(WorktreeError, match="No se pudo retirar el worktree"):
+        discard_worktree(repo, wt_disc.worktree_path, wt_disc.branch_name)
+    assert wt_disc.worktree_path.exists()
+    assert (wt_disc.worktree_path / "keep.py").exists()
+    subprocess.run(["git", "worktree", "unlock", str(wt_disc.worktree_path)], cwd=repo, check=True)
+    discard_worktree(repo, wt_disc.worktree_path, wt_disc.branch_name)
+    assert not wt_disc.worktree_path.exists()
+
+    # 2. Locked worktree on merge(cleanup=True) preserves merge success & reports cleanup_error without rmtree
+    wt_m = create_worktree(repo, run_id="run_lockm02", role_name="backend")
+    (wt_m.worktree_path / "merged_ok.py").write_text("OK = 1\n", encoding="utf-8")
+    subprocess.run(["git", "worktree", "lock", str(wt_m.worktree_path)], cwd=repo, check=True)
+    res = merge_agent_branch(
+        repo,
+        branch_name=wt_m.branch_name,
+        target_branch="main",
+        worktree_path=wt_m.worktree_path,
+        base_commit=wt_m.base_commit,
+        run_id="run_lockm02",
+        cleanup=True,
+    )
+    assert res["status"] == "merged"
+    assert (repo / "merged_ok.py").exists()
+    assert res["worktree_cleaned"] is False
+    assert res["branch_deleted"] is False
+    assert res.get("cleanup_error")
+    assert wt_m.worktree_path.exists()
+    subprocess.run(["git", "worktree", "unlock", str(wt_m.worktree_path)], cwd=repo, check=True)
+    discard_worktree(repo, wt_m.worktree_path, wt_m.branch_name)
+
+
+def test_r1_wrong_worktree_branch_blocked_in_preview_merge_and_discard(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "branch_drift_repo")
+    wt = create_worktree(repo, run_id="run_drift01", role_name="backend")
+    subprocess.run(["git", "checkout", "-b", "stray-branch"], cwd=wt.worktree_path, check=True, capture_output=True)
+    (wt.worktree_path / "edit.py").write_text("X = 1\n", encoding="utf-8")
+
+    prev = preview_worktree_diff(
+        repo,
+        worktree_path=wt.worktree_path,
+        branch_name=wt.branch_name,
+        target_branch="main",
+        base_commit=wt.base_commit,
+    )
+    assert prev["can_merge"] is False
+    assert any("rama esperada" in str(w) for w in prev["warnings"])
+
+    with pytest.raises(WorktreeError, match="rama esperada"):
+        merge_agent_branch(
+            repo,
+            branch_name=wt.branch_name,
+            target_branch="main",
+            worktree_path=wt.worktree_path,
+            base_commit=wt.base_commit,
+            cleanup=True,
+        )
+    with pytest.raises(WorktreeError, match="rama esperada"):
+        discard_worktree(repo, wt.worktree_path, wt.branch_name)
+    assert wt.worktree_path.exists()
+
+
+def test_r1_staged_git_rm_and_git_mv_plus_no_commit_merge_options_and_detached_head(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "git_edge_repo")
+    (repo / "old_name.py").write_text("V = 1\n", encoding="utf-8")
+    (repo / "obsolete.py").write_text("DEAD = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "seed files"], cwd=repo, check=True, capture_output=True)
+    # Configure branch.main.mergeOptions = --no-commit (R1-005!)
+    subprocess.run(["git", "config", "branch.main.mergeOptions", "--no-commit"], cwd=repo, check=True)
+
+    wt = create_worktree(repo, run_id="run_gitrm01", role_name="backend")
+    subprocess.run(["git", "rm", "obsolete.py"], cwd=wt.worktree_path, check=True, capture_output=True)
+    subprocess.run(["git", "mv", "old_name.py", "new_name.py"], cwd=wt.worktree_path, check=True, capture_output=True)
+    (wt.worktree_path / "new_name.py").write_text("V = 2\n", encoding="utf-8")
+
+    # Put main checkout in detached HEAD before merging (R1-007!)
+    detached_sha = get_head_commit(repo)
+    assert detached_sha
+    subprocess.run(["git", "checkout", "--detach", detached_sha], cwd=repo, check=True, capture_output=True)
+    assert get_current_branch(repo) == "HEAD"
+
+    res = merge_agent_branch(
+        repo,
+        branch_name=wt.branch_name,
+        target_branch="main",
+        worktree_path=wt.worktree_path,
+        base_commit=wt.base_commit,
+        run_id="run_gitrm01",
+        squash=False,
+        cleanup=True,
+    )
+    assert res["status"] == "merged"
+    assert res["worktree_cleaned"] is True
+    assert res["branch_deleted"] is True
+    # Original detached HEAD must be restored!
+    assert get_current_branch(repo) == "HEAD"
+    assert get_head_commit(repo) == detached_sha
+    # And `main` must contain the committed merge with `new_name.py` and without `obsolete.py`!
+    subprocess.run(["git", "checkout", "main"], cwd=repo, check=True, capture_output=True)
+    assert not (repo / "obsolete.py").exists()
+    assert (repo / "new_name.py").read_text(encoding="utf-8") == "V = 2\n"
+
+
+def test_r1_nested_lock_across_main_and_worktree_no_deadlock_and_concurrent_merge_serialized(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "reentrant_repo")
+    wt = create_worktree(repo, run_id="run_conc01", role_name="backend")
+    (wt.worktree_path / "c.py").write_text("C = 1\n", encoding="utf-8")
+
+    # R1-009: Nesting repo_git_lock across main root and linked worktree path must NEVER self-deadlock!
+    with repo_git_lock(repo):
+        with repo_git_lock(wt.worktree_path):
+            assert wt.worktree_path.exists()
+
+    # R1-010: Concurrent merge_run_with_lock calls serialize cleanly; exactly 1 succeeds and 1 fails!
+    db = HubDB(tmp_path / "hub.db")
+    proj = db.upsert_project(repo, name="reentrant-repo")
+    db.create_run(
+        {
+            "id": "run_conc01",
+            "project_id": proj["id"],
+            "provider": "agy",
+            "role_name": "backend",
+            "task_title": "Concurrent merge test",
+            "prompt": "add c.py",
+            "status": "done",
+            "isolation": "worktree",
+            "base_branch": wt.base_branch,
+            "base_commit": wt.base_commit,
+            "worktree_path": str(wt.worktree_path),
+            "branch_name": wt.branch_name,
+            "git_diff_stat": "c.py | 1 +",
+        }
+    )
+
+    outcomes: list[str] = []
+    barrier = threading.Barrier(2)
+
+    def _attempt() -> None:
+        barrier.wait(timeout=5)
+        try:
+            merge_run_with_lock("run_conc01", squash=False, cleanup=False, db=db)
+            outcomes.append("ok")
+        except (ValueError, WorktreeError):
+            outcomes.append("blocked")
+
+    t1 = threading.Thread(target=_attempt)
+    t2 = threading.Thread(target=_attempt)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+    assert sorted(outcomes) == ["blocked", "ok"]
+    discard_worktree(repo, wt.worktree_path, wt.branch_name)
+
+
+def test_r1_preview_squash_parity_large_diff_numstat_and_hunk_marker_counting(tmp_path: Path) -> None:
+    # R1-016: Hunk lines starting with `---` and `+++` must be counted accurately
+    sample_diff = (
+        "diff --git a/doc.md b/doc.md\n"
+        "--- a/doc.md\n"
+        "+++ b/doc.md\n"
+        "@@ -1,2 +1,2 @@\n"
+        "---old-rule\n"
+        "+++new-rule\n"
+    )
+    parsed = _parse_unified_diff_files(sample_diff)
+    assert len(parsed) == 1
+    assert parsed[0]["additions"] == 1
+    assert parsed[0]["deletions"] == 1
+
+    # R1-011 & R1-012: Preview squash parity + complete --numstat totals past 80KB truncation
+    repo = _init_repo(tmp_path / "preview_repo")
+    wt = create_worktree(repo, run_id="run_prev01", role_name="backend")
+    (wt.worktree_path / "credentials.json").write_text('{"k":"v"}\n', encoding="utf-8")
+    subprocess.run(["git", "add", "credentials.json"], cwd=wt.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "add secret"], cwd=wt.worktree_path, check=True, capture_output=True)
+    subprocess.run(["git", "rm", "credentials.json"], cwd=wt.worktree_path, check=True, capture_output=True)
+    # Create a >90KB file + a second file after it so diff_full truncates past 80KB
+    (wt.worktree_path / "a_big.txt").write_text(("x" * 100 + "\n") * 950, encoding="utf-8")
+    (wt.worktree_path / "z_second.py").write_text("Z = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=wt.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "drop secret add big + second"], cwd=wt.worktree_path, check=True, capture_output=True)
+
+    prev_noff = preview_worktree_diff(
+        repo,
+        worktree_path=wt.worktree_path,
+        branch_name=wt.branch_name,
+        target_branch="main",
+        base_commit=wt.base_commit,
+        squash=False,
+    )
+    assert prev_noff["can_merge"] is False
+    assert "credentials.json" in prev_noff["sensitive_files"]
+
+    prev_sq = preview_worktree_diff(
+        repo,
+        worktree_path=wt.worktree_path,
+        branch_name=wt.branch_name,
+        target_branch="main",
+        base_commit=wt.base_commit,
+        squash=True,
+    )
+    assert prev_sq["can_merge"] is True
+    assert prev_sq["diff_truncated"] is True
+    assert prev_sq["totals_partial"] is False
+    assert prev_sq["total_files"] == 2
+    assert prev_sq["total_additions"] == 951
+    assert any(f["path"] == "z_second.py" for f in prev_sq["files"])
+    discard_worktree(repo, wt.worktree_path, wt.branch_name)
+

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from pathlib import Path
 
 import typer
 import uvicorn
@@ -13,16 +12,18 @@ from rich.console import Console
 from rich.table import Table
 
 from .config import detect_providers, get_roster_path, load_local_env, load_roster
-from .db import HubDB, utc_now
+from .db import HubDB
 from .mcp_server import run_mcp_server
 from .runner import (
     DelegateRequest,
     GuardrailError,
     WorktreeError,
+    discard_run_with_lock,
     dispatch_async_via_daemon,
     execute_delegation,
     generate_postmortem,
     kill_run,
+    merge_run_with_lock,
     resume_async_via_daemon,
 )
 from .server_ctl import (
@@ -34,7 +35,6 @@ from .server_ctl import (
     stop_server,
 )
 from .sync import sync_all_clis
-from .worktree import discard_worktree, merge_agent_branch
 
 app = typer.Typer(help="Kadvora Agent Hub — Orquestador multi-CLI, MCP y panel local.")
 server_app = typer.Typer(help="Control del servidor local del dashboard (start, stop, restart, status, logs).")
@@ -435,30 +435,26 @@ def merge(
     """Integra limpiamente la rama `agents/...` del worker en su rama base."""
     db = HubDB()
     try:
-        run = db.validate_run_mergeable(run_id)
-    except (KeyError, ValueError) as exc:
-        console.print(f"[red]{exc}[/red]")
-        raise typer.Exit(code=1) from exc
-    try:
-        res = merge_agent_branch(
-            Path(run["project_root_path"]),
-            branch_name=run["branch_name"],
-            target_branch=run["base_branch"],
-            worktree_path=Path(run["worktree_path"]) if run.get("worktree_path") else None,
-            base_commit=run.get("base_commit"),
-            run_id=run_id,
+        res = merge_run_with_lock(
+            run_id,
             squash=squash,
             cleanup=not keep_worktree,
+            db=db,
         )
-        db.update_run(run_id, {"merged_at": utc_now()})
-        if res.get("worktree_cleaned"):
-            db.clear_worktree_path(run.get("worktree_path"), fallback_run_id=run_id)
-        db.append_event(run_id, "status", f"Merge completado en {run['base_branch']}", res)
-        cleaned_hint = " (worktree y rama temporal limpiados)" if res.get("worktree_cleaned") else ""
-        console.print(f"[green]Merge OK:[/green] {res['source_branch']} -> {res['target_branch']}{cleaned_hint}")
-    except WorktreeError as exc:
+    except (KeyError, ValueError, WorktreeError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
+    if res.get("worktree_cleaned") and res.get("branch_deleted"):
+        cleaned_hint = " (worktree y rama temporal limpiados)"
+    elif res.get("worktree_cleaned"):
+        cleaned_hint = " (worktree limpiado; rama temporal conservada)"
+    else:
+        cleaned_hint = ""
+    console.print(f"[green]Merge OK:[/green] {res['source_branch']} -> {res['target_branch']}{cleaned_hint}")
+    if res.get("cleanup_error"):
+        console.print(f"[yellow]Aviso de limpieza:[/yellow] {res['cleanup_error']}")
+    if res.get("restore_error"):
+        console.print(f"[yellow]Aviso de rama original:[/yellow] {res['restore_error']}")
 
 
 @app.command()
@@ -468,16 +464,10 @@ def discard(
     """Elimina un worktree temporal y su rama `agents/...`."""
     db = HubDB()
     try:
-        run = db.validate_run_discardable(run_id)
-    except (KeyError, ValueError) as exc:
+        res = discard_run_with_lock(run_id, db=db)
+    except (KeyError, ValueError, WorktreeError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
-    res = discard_worktree(
-        Path(run["project_root_path"]),
-        worktree_path=Path(run["worktree_path"]) if run.get("worktree_path") else None,
-        branch_name=run.get("branch_name"),
-    )
-    db.clear_worktree_path(run.get("worktree_path"), fallback_run_id=run_id)
     console.print(f"[yellow]Descartado:[/yellow] {res['branch_name'] or run_id}")
 
 

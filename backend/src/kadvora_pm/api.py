@@ -27,8 +27,10 @@ from .runner import (
     GuardrailError,
     WorktreeError,
     abandon_prepared_run,
+    discard_run_with_lock,
     generate_postmortem,
     kill_run,
+    merge_run_with_lock,
     prepare_delegation,
     reconcile_orphan_runs,
     run_prepared_delegation,
@@ -40,7 +42,7 @@ from .security import (
 )
 from .server_ctl import strip_pm_env
 from .sync import append_global_lesson, sync_all_clis
-from .worktree import discard_worktree, merge_agent_branch, preview_worktree_diff
+from .worktree import preview_worktree_diff
 
 logger = logging.getLogger("kadvora_pm.api")
 
@@ -809,7 +811,7 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/runs/{run_id}/diff-preview")
-    def diff_preview_endpoint(run_id: str) -> dict[str, Any]:
+    def diff_preview_endpoint(run_id: str, squash: bool = False) -> dict[str, Any]:
         hub_db = get_db()
         run = hub_db.get_run(run_id)
         if not run:
@@ -824,6 +826,7 @@ def create_app(
             base_commit=run.get("base_commit"),
             stored_diff=run.get("git_diff") or "",
             stored_diff_stat=run.get("git_diff_stat") or "",
+            squash=squash,
         )
         preview["run_id"] = run_id
         preview["run_status"] = run.get("status", "")
@@ -846,49 +849,26 @@ def create_app(
 
     @app.post("/api/runs/{run_id}/merge")
     def merge_run_endpoint(run_id: str, payload: MergePayload) -> dict[str, Any]:
-        hub_db = get_db()
         try:
-            run = hub_db.validate_run_mergeable(run_id)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        try:
-            res = merge_agent_branch(
-                Path(run["project_root_path"]),
-                branch_name=run["branch_name"],
-                target_branch=run["base_branch"],
-                worktree_path=Path(run["worktree_path"]) if run.get("worktree_path") else None,
-                base_commit=run.get("base_commit"),
-                run_id=run_id,
+            return merge_run_with_lock(
+                run_id,
                 squash=payload.squash,
                 cleanup=payload.cleanup,
+                db=get_db(),
             )
-            hub_db.update_run(run_id, {"merged_at": utc_now()})
-            if res.get("worktree_cleaned"):
-                hub_db.clear_worktree_path(run.get("worktree_path"), fallback_run_id=run_id)
-            hub_db.append_event(run_id, "status", f"Merge completado en {run['base_branch']}", res)
-            return res
-        except WorktreeError as exc:
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, WorktreeError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/runs/{run_id}/discard")
     def discard_run_endpoint(run_id: str) -> dict[str, Any]:
-        hub_db = get_db()
         try:
-            run = hub_db.validate_run_discardable(run_id)
+            return discard_run_with_lock(run_id, db=get_db())
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except ValueError as exc:
+        except (ValueError, WorktreeError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        res = discard_worktree(
-            Path(run["project_root_path"]),
-            worktree_path=Path(run["worktree_path"]) if run.get("worktree_path") else None,
-            branch_name=run.get("branch_name"),
-        )
-        hub_db.clear_worktree_path(run.get("worktree_path"), fallback_run_id=run_id)
-        hub_db.append_event(run_id, "status", "Worktree descartado (con backup ref)", res)
-        return res
 
     @app.get("/api/missions/{root_run_id}")
     def get_mission_endpoint(root_run_id: str, light: bool = False) -> dict[str, Any]:

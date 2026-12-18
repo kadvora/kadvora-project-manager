@@ -130,6 +130,7 @@ export function RunInspectorDrawer({
   const cooldownTimerRef = useRef<number | null>(null);
   const detailReqSeqRef = useRef<number>(0);
   const diffReqSeqRef = useRef<number>(0);
+  const lastAppliedTabKeyRef = useRef<number>(0);
 
   useModalFocusTrap(dialogRef, Boolean(run));
 
@@ -240,10 +241,12 @@ export function RunInspectorDrawer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run?.id]);
 
+  const openRunId = run?.id;
   useEffect(() => {
-    if (!run || !initialTabKey) return;
+    if (!openRunId || !initialTabKey || lastAppliedTabKeyRef.current === initialTabKey) return;
+    lastAppliedTabKeyRef.current = initialTabKey;
     setTab(initialTab);
-  }, [initialTabKey, initialTab, run]);
+  }, [initialTabKey, initialTab, openRunId]);
 
   // Compact lineage signature for the open run's mission so `getMission` ONLY refetches when
   // mission runs or budget spend actually change (never on unrelated 0.5s SSE refreshKey ticks!).
@@ -287,12 +290,12 @@ export function RunInspectorDrawer({
       .catch(() => {});
   }, [run?.root_run_id, run?.max_budget_usd, missionLineageSig]);
 
-  // Load structured diff review gate preview whenever the Git Diff tab is opened (race-safe)
-  const loadDiffPreview = (runId: string) => {
+  // Load structured diff review gate preview whenever the Git Diff tab or squash mode changes (race-safe)
+  const loadDiffPreview = (runId: string, squash = squashMerge) => {
     const seq = ++diffReqSeqRef.current;
     setLoadingDiff(true);
     api
-      .getDiffPreview(runId)
+      .getDiffPreview(runId, squash)
       .then((preview) => {
         if (diffReqSeqRef.current !== seq) return;
         setDiffPreview(preview);
@@ -305,10 +308,10 @@ export function RunInspectorDrawer({
   };
 
   useEffect(() => {
-    if (!run || tab !== "diff") return;
-    loadDiffPreview(run.id);
+    if (!openRunId || tab !== "diff") return;
+    loadDiffPreview(openRunId, squashMerge);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [run?.id, tab]);
+  }, [openRunId, tab, squashMerge]);
 
   // Single-flight coalesced refresh on SSE ticks: never cancels an in-flight getRunDetail
   // for the same run, avoids starvation, and refreshes immediately on terminal/resolution transitions.
@@ -625,7 +628,14 @@ export function RunInspectorDrawer({
       const backupNote = res.pre_merge_backup_ref
         ? t("inspector.backupRefNote", { ref: res.pre_merge_backup_ref })
         : "";
-      const cleanedNote = res.worktree_cleaned ? t("inspector.worktreeCleanedNote") : "";
+      const cleanedNote =
+        res.worktree_cleaned && res.branch_deleted
+          ? t("inspector.worktreeCleanedNote")
+          : res.worktree_cleaned
+            ? t("inspector.worktreeOnlyCleanedNote")
+            : res.cleanup_error
+              ? ` · ${res.cleanup_error}`
+              : "";
       setNotice(
         t("inspector.noticeMerged", {
           squash: squashMerge ? "(squash) " : "",
@@ -635,7 +645,7 @@ export function RunInspectorDrawer({
           cleaned: cleanedNote,
         }),
       );
-      if (tab === "diff") loadDiffPreview(current.id);
+      if (tab === "diff") loadDiffPreview(current.id, squashMerge);
       onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("inspector.errorMerge"));
@@ -1329,6 +1339,7 @@ export function RunInspectorDrawer({
                           {diffPreview.total_files === 1
                             ? t("inspector.fileSingular")
                             : t("inspector.filePlural")}
+                          {diffPreview.totals_partial ? " (~)" : ""}
                         </span>
                         <span className="rounded-md tone-ok px-2 py-1 font-mono font-semibold">
                           +{diffPreview.total_additions}

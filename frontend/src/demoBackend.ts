@@ -1707,7 +1707,7 @@ export const demoApi = {
     }
     return report;
   },
-  getDiffPreview: async (runId: string): Promise<DiffPreviewResponse> => {
+  getDiffPreview: async (runId: string, _squash = false): Promise<DiffPreviewResponse> => {
     const run = state.runs.find((r) => r.id === runId);
     if (!run) throw new Error("Run not found");
     return buildDiffPreview(run);

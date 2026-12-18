@@ -100,6 +100,52 @@
   --sem-violet-bg: rgba(167, 139, 250, 0.15);
   --sem-violet-border: rgba(167, 139, 250, 0.4);
 
+  /* Semantic project icon palette (Dark mode — high contrast on graphite ink) */
+  --proj-slate-fg: #cbd5e1;
+  --proj-slate-bg: rgba(148, 163, 184, 0.14);
+  --proj-slate-border: rgba(148, 163, 184, 0.34);
+  --proj-slate-dot: #94a3b8;
+
+  --proj-sky-fg: #7dd3fc;
+  --proj-sky-bg: rgba(56, 189, 248, 0.14);
+  --proj-sky-border: rgba(56, 189, 248, 0.36);
+  --proj-sky-dot: #38bdf8;
+
+  --proj-indigo-fg: #a5b4fc;
+  --proj-indigo-bg: rgba(129, 140, 248, 0.15);
+  --proj-indigo-border: rgba(129, 140, 248, 0.38);
+  --proj-indigo-dot: #818cf8;
+
+  --proj-violet-fg: #c4b5fd;
+  --proj-violet-bg: rgba(167, 139, 250, 0.15);
+  --proj-violet-border: rgba(167, 139, 250, 0.38);
+  --proj-violet-dot: #a78bfa;
+
+  --proj-amber-fg: #fcd34d;
+  --proj-amber-bg: rgba(245, 158, 11, 0.15);
+  --proj-amber-border: rgba(245, 158, 11, 0.4);
+  --proj-amber-dot: #f59e0b;
+
+  --proj-orange-fg: #fdba74;
+  --proj-orange-bg: rgba(249, 115, 22, 0.15);
+  --proj-orange-border: rgba(249, 115, 22, 0.4);
+  --proj-orange-dot: #fb923c;
+
+  --proj-rose-fg: #fda4af;
+  --proj-rose-bg: rgba(244, 63, 94, 0.16);
+  --proj-rose-border: rgba(244, 63, 94, 0.4);
+  --proj-rose-dot: #fb7185;
+
+  --proj-emerald-fg: #6ee7b7;
+  --proj-emerald-bg: rgba(16, 185, 129, 0.14);
+  --proj-emerald-border: rgba(16, 185, 129, 0.36);
+  --proj-emerald-dot: #34d399;
+
+  --proj-cyan-fg: #67e8f9;
+  --proj-cyan-bg: rgba(6, 182, 212, 0.14);
+  --proj-cyan-border: rgba(6, 182, 212, 0.36);
+  --proj-cyan-dot: #22d3ee;
+
   /* Diff colors */
   --diff-add: #4ade80;
   --diff-del: #fda4af;
@@ -188,6 +234,52 @@
   --sem-violet-text: #4c1d95;
   --sem-violet-bg: #f5f3ff;
   --sem-violet-border: #c4b5fd;
+
+  /* Semantic project icon palette (Light mode — crisp AA/AAA contrast on ivory/paper) */
+  --proj-slate-fg: #334155;
+  --proj-slate-bg: #f1f5f9;
+  --proj-slate-border: #cbd5e1;
+  --proj-slate-dot: #64748b;
+
+  --proj-sky-fg: #0369a1;
+  --proj-sky-bg: #f0f9ff;
+  --proj-sky-border: #7dd3fc;
+  --proj-sky-dot: #0284c7;
+
+  --proj-indigo-fg: #3730a3;
+  --proj-indigo-bg: #eef2ff;
+  --proj-indigo-border: #a5b4fc;
+  --proj-indigo-dot: #4f46e5;
+
+  --proj-violet-fg: #5b21b6;
+  --proj-violet-bg: #f5f3ff;
+  --proj-violet-border: #c4b5fd;
+  --proj-violet-dot: #7c3aed;
+
+  --proj-amber-fg: #92400e;
+  --proj-amber-bg: #fffbeb;
+  --proj-amber-border: #fcd34d;
+  --proj-amber-dot: #d97706;
+
+  --proj-orange-fg: #9a3412;
+  --proj-orange-bg: #fff7ed;
+  --proj-orange-border: #fdba74;
+  --proj-orange-dot: #ea580c;
+
+  --proj-rose-fg: #9f1239;
+  --proj-rose-bg: #fff1f2;
+  --proj-rose-border: #fda4af;
+  --proj-rose-dot: #e11d48;
+
+  --proj-emerald-fg: #065f46;
+  --proj-emerald-bg: #ecfdf5;
+  --proj-emerald-border: #6ee7b7;
+  --proj-emerald-dot: #059669;
+
+  --proj-cyan-fg: #155e75;
+  --proj-cyan-bg: #ecfeff;
+  --proj-cyan-border: #67e8f9;
+  --proj-cyan-dot: #0891b2;
 
   /* Diff colors */
   --diff-add: #15803d;

@@ -44,6 +44,8 @@ export interface ProjectRecord {
   id: string;
   name: string;
   root_path: string;
+  icon?: string;
+  color?: string;
   autonomy_profile?: AutonomyProfile;
   auto_retry_on_recoverable_failure?: boolean;
   created_at: string;
@@ -52,6 +54,20 @@ export interface ProjectRecord {
   active_runs?: number;
   total_api_cost_usd?: number;
   total_equiv_usd?: number;
+}
+
+export interface ProjectPatchPayload {
+  name?: string;
+  icon?: string;
+  color?: string;
+  autonomy_profile?: AutonomyProfile;
+  auto_retry_on_recoverable_failure?: boolean;
+}
+
+export interface HealthResponse {
+  status: string;
+  version: string;
+  db_id: string;
 }
 
 export interface RunRecord {

@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   Cpu,
   Eye,
-  FolderGit2,
   GitBranch,
   Loader2,
   Send,
@@ -29,6 +28,7 @@ import {
 import { isExecutingRunStatus } from "../officeLayout";
 import type { ProjectRecord, ProviderStatus, RunRecord } from "../types";
 import type { HirePreset } from "./DelegateModal";
+import { ProjectIcon } from "./ProjectIcon";
 import { StyledSelect } from "./StyledSelect";
 
 interface QuickDispatchReceipt {
@@ -287,12 +287,12 @@ export function DirectorQuickBar({
           {projects.length > 0 ? (
             selectedProjectId && targetProject ? (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--ui-border)] bg-[var(--ui-surface-2)] px-2.5 py-0.5 text-xs font-medium text-[var(--ui-text-secondary)] max-w-[220px] truncate">
-                <FolderGit2 className="h-3 w-3 shrink-0 text-[var(--ui-accent-text)]" />
+                <ProjectIcon project={targetProject} size="xs" />
                 <span className="truncate">{targetProject.name}</span>
               </span>
             ) : (
               <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ui-text-muted)]">
-                <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--ui-accent-text)]" />
+                <ProjectIcon project={targetProject} size="xs" />
                 <StyledSelect
                   aria-label={t("quickBar.projectAria")}
                   value={targetProject?.id || ""}

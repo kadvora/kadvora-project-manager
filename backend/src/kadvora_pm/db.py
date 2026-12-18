@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     root_path TEXT NOT NULL UNIQUE,
+    icon TEXT NOT NULL DEFAULT '',
+    color TEXT NOT NULL DEFAULT '',
     autonomy_profile TEXT NOT NULL DEFAULT 'project_autonomous',
     auto_retry_on_recoverable_failure INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
@@ -350,6 +352,27 @@ DEFAULT_KANBAN_COLUMNS: list[dict[str, Any]] = [
 ]
 
 ALLOWED_KANBAN_COLORS = {"slate", "sky", "indigo", "violet", "amber", "orange", "rose", "emerald", "cyan"}
+ALLOWED_PROJECT_COLORS = ALLOWED_KANBAN_COLORS
+ALLOWED_PROJECT_ICONS = {
+    "folder-kanban",
+    "globe",
+    "shopping-cart",
+    "bar-chart-3",
+    "cpu",
+    "terminal",
+    "database",
+    "shield",
+    "rocket",
+    "smartphone",
+    "bot",
+    "boxes",
+    "sparkles",
+    "wrench",
+    "cloud",
+    "credit-card",
+    "gamepad-2",
+    "building-2",
+}
 ALLOWED_AUTONOMY_PROFILES = {"supervised", "project_autonomous", "full_auto"}
 ALLOWED_RUN_ORIGINS = {"delegated", "director", "subagent"}
 ALLOWED_RESOLUTION_STATUSES = {"superseded", "retried", "dismissed"}
@@ -521,6 +544,10 @@ class HubDB:
             )
             # Idempotent lightweight migrations for existing hub.db databases
             proj_cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)").fetchall()}
+            if "icon" not in proj_cols:
+                conn.execute("ALTER TABLE projects ADD COLUMN icon TEXT NOT NULL DEFAULT ''")
+            if "color" not in proj_cols:
+                conn.execute("ALTER TABLE projects ADD COLUMN color TEXT NOT NULL DEFAULT ''")
             if "autonomy_profile" not in proj_cols:
                 conn.execute(
                     "ALTER TABLE projects ADD COLUMN autonomy_profile TEXT NOT NULL DEFAULT 'project_autonomous'"
@@ -635,6 +662,8 @@ class HubDB:
     @staticmethod
     def _hydrate_project(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         d = dict(row)
+        d["icon"] = str(d.get("icon") or "")
+        d["color"] = str(d.get("color") or "")
         d["auto_retry_on_recoverable_failure"] = bool(d.get("auto_retry_on_recoverable_failure", 0))
         return d
 
@@ -704,6 +733,8 @@ class HubDB:
                 "id": pid,
                 "name": proj_name,
                 "root_path": resolved,
+                "icon": "",
+                "color": "",
                 "autonomy_profile": "project_autonomous",
                 "auto_retry_on_recoverable_failure": False,
                 "created_at": now,
@@ -730,7 +761,42 @@ class HubDB:
         autonomy_profile: str | None = None,
         auto_retry_on_recoverable_failure: bool | None = None,
     ) -> dict[str, Any]:
+        return self.update_project(
+            project_id,
+            autonomy_profile=autonomy_profile,
+            auto_retry_on_recoverable_failure=auto_retry_on_recoverable_failure,
+        )
+
+    def update_project(
+        self,
+        project_id: str,
+        *,
+        name: str | None = None,
+        icon: str | None = None,
+        color: str | None = None,
+        autonomy_profile: str | None = None,
+        auto_retry_on_recoverable_failure: bool | None = None,
+    ) -> dict[str, Any]:
         updates: dict[str, Any] = {}
+        if name is not None:
+            clean_name = name.strip()
+            if not clean_name or len(clean_name) > 80:
+                raise ValueError("El nombre del proyecto debe tener entre 1 y 80 caracteres.")
+            updates["name"] = clean_name
+        if icon is not None:
+            clean_icon = icon.strip().lower()
+            if clean_icon and clean_icon not in ALLOWED_PROJECT_ICONS:
+                raise ValueError(
+                    f"Icono de proyecto inválido '{icon}'. Usa uno del catálogo permitido o cadena vacía para automático."
+                )
+            updates["icon"] = clean_icon
+        if color is not None:
+            clean_color = color.strip().lower()
+            if clean_color and clean_color not in ALLOWED_PROJECT_COLORS:
+                raise ValueError(
+                    f"Color de proyecto inválido '{color}'. Usa: {', '.join(sorted(ALLOWED_PROJECT_COLORS))} o vacío."
+                )
+            updates["color"] = clean_color
         if autonomy_profile is not None:
             clean = (autonomy_profile or "").strip().lower()
             if clean not in ALLOWED_AUTONOMY_PROFILES:

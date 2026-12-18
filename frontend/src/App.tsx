@@ -5,14 +5,14 @@ import {
   Coins,
   Cpu,
   Layers,
-  Moon,
   Plus,
+  Settings,
   Sparkles,
-  Sun,
 } from "lucide-react";
 import { api, isDemoMode } from "./api";
 import { subscribeDemoUpdates } from "./demoBackend";
 import { useI18n } from "./i18n";
+import type { DayMode } from "./officeData";
 import { CostsView } from "./components/CostsView";
 import { DelegateModal, type HirePreset } from "./components/DelegateModal";
 import { clearQuickBarDraft } from "./components/DirectorQuickBar";
@@ -23,6 +23,7 @@ import { Office2D } from "./components/Office2D";
 import { ProjectSelectorDropdown } from "./components/ProjectSelectorDropdown";
 import { RosterView } from "./components/RosterView";
 import { RunInspectorDrawer } from "./components/RunInspectorDrawer";
+import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { TeamTemplatesModal } from "./components/TeamTemplatesModal";
 import type {
   AgentMessage,
@@ -46,10 +47,23 @@ function getInitialTheme(): UiTheme {
   return "dark";
 }
 
+function getInitialDayMode(): DayMode {
+  try {
+    const saved = localStorage.getItem("kadvora-office-daymode");
+    if (saved === "auto" || saved === "dawn" || saved === "day" || saved === "dusk" || saved === "night") {
+      return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "auto";
+}
+
 export default function App() {
-  const { lang, setLang, t } = useI18n();
+  const { t } = useI18n();
   const demoMode = isDemoMode();
   const [theme, setTheme] = useState<UiTheme>(getInitialTheme);
+  const [dayMode, setDayMode] = useState<DayMode>(getInitialDayMode);
   const [activeTab, setActiveTab] = useState<MainTab>("office");
   const [selectedProjectId, setSelectedProjectId] = useState<string>(() => (demoMode ? "prj_acme" : ""));
 
@@ -69,8 +83,15 @@ export default function App() {
   const [selectedRun, setSelectedRun] = useState<RunRecord | null>(null);
   const [delegateOpen, setDelegateOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("projects");
   const [relaunchSeed, setRelaunchSeed] = useState<RunRecord | null>(null);
   const [hirePreset, setHirePreset] = useState<HirePreset | null>(null);
+
+  const openSettings = useCallback((initialTab: SettingsTab = "projects") => {
+    setSettingsTab(initialTab);
+    setSettingsOpen(true);
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -80,6 +101,25 @@ export default function App() {
       // ignore storage errors
     }
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("kadvora-office-daymode", dayMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [dayMode]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        setSettingsOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const loadRoster = useCallback(() => {
     api
@@ -364,65 +404,20 @@ export default function App() {
               </div>
             </div>
 
-            {/* Global Controls */}
+            {/* Global Controls (clean 4-control bar: Project, Templates, Delegate, Settings) */}
             <div className="flex flex-wrap items-center gap-2.5">
               <ProjectSelectorDropdown
                 projects={projects}
                 runs={runs}
                 value={selectedProjectId}
                 onChange={setSelectedProjectId}
+                onCustomizeProjects={() => openSettings("projects")}
               />
-
-              <div
-                role="group"
-                aria-label={t("header.languageSwitchLabel")}
-                className="inline-flex items-center rounded-lg border border-[var(--ui-border-strong)] bg-[var(--ui-surface-2)] p-0.5 text-xs font-semibold"
-              >
-                {(["es", "en"] as const).map((code) => {
-                  const active = lang === code;
-                  return (
-                    <button
-                      key={code}
-                      type="button"
-                      onClick={() => setLang(code)}
-                      aria-pressed={active}
-                      title={code === "es" ? t("header.switchToEs") : t("header.switchToEn")}
-                      className={`rounded-md px-2 py-1.5 leading-4 transition ${
-                        active
-                          ? "ui-pill-active"
-                          : "border border-transparent text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)]"
-                      }`}
-                    >
-                      {code.toUpperCase()}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
-                aria-label={theme === "dark" ? t("header.switchToLight") : t("header.switchToDark")}
-                title={theme === "dark" ? t("header.switchToLight") : t("header.switchToDark")}
-                className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm"
-              >
-                {theme === "dark" ? (
-                  <>
-                    <Sun className="h-4 w-4 text-[var(--sem-warn-text)]" />
-                    <span className="hidden sm:inline">{t("header.themeLight")}</span>
-                  </>
-                ) : (
-                  <>
-                    <Moon className="h-4 w-4 text-[var(--ui-text-secondary)]" />
-                    <span className="hidden sm:inline">{t("header.themeDark")}</span>
-                  </>
-                )}
-              </button>
 
               <button
                 type="button"
                 onClick={() => setTemplatesOpen(true)}
-                className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm"
+                className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm cursor-pointer"
                 title={t("header.templatesTitle")}
               >
                 <Sparkles className="h-4 w-4 text-[var(--ui-accent-text)]" />
@@ -436,10 +431,20 @@ export default function App() {
                   setHirePreset(null);
                   setDelegateOpen(true);
                 }}
-                className="ui-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm shadow-xs"
+                className="ui-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm shadow-xs cursor-pointer"
               >
                 <Plus className="h-4 w-4" />
                 {t("header.delegateTask")}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openSettings("projects")}
+                aria-label={t("header.settingsAria")}
+                title={t("header.settingsTitle")}
+                className="ui-btn-secondary group inline-flex h-9.5 w-9.5 items-center justify-center rounded-lg cursor-pointer"
+              >
+                <Settings className="h-4 w-4 text-[var(--ui-text-secondary)] transition-transform duration-300 group-hover:rotate-45 group-hover:text-[var(--ui-accent-text)]" />
               </button>
             </div>
           </div>
@@ -507,6 +512,8 @@ export default function App() {
               selectedProjectId={selectedProjectId}
               selectedRunId={activeSelectedRun?.id ?? null}
               archivedCount={archivedOfficeRuns.length}
+              dayMode={dayMode}
+              onChangeDayMode={setDayMode}
               onRestoreArchived={() => {
                 Promise.all(archivedOfficeRuns.map((r) => api.archiveRun(r.id, false)))
                   .then(manualRefresh)
@@ -643,6 +650,22 @@ export default function App() {
           setLaunchNotice(notice);
           manualRefresh();
         }}
+      />
+
+      {/* Global Settings modal (Projects identity/policy, Guardrails, Appearance & System) */}
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        projects={projects}
+        selectedProjectId={selectedProjectId}
+        rosterData={rosterData}
+        theme={theme}
+        onChangeTheme={setTheme}
+        dayMode={dayMode}
+        onChangeDayMode={setDayMode}
+        onProjectsUpdated={manualRefresh}
+        onRosterUpdated={loadRoster}
+        onClose={() => setSettingsOpen(false)}
       />
     </div>
   );

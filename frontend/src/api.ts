@@ -4,12 +4,14 @@ import type {
   AgentMessage,
   BoardEntry,
   DiffPreviewResponse,
+  HealthResponse,
   KanbanColumnRecord,
   LessonRecord,
   MissionTemplateRecord,
   MissionTemplateStep,
   MissionTree,
   PostMortemReport,
+  ProjectPatchPayload,
   ProjectRecord,
   QuotasResponse,
   RosterResponse,
@@ -112,6 +114,7 @@ async function req<T>(
 }
 
 const httpApi = {
+  getHealth: () => req<HealthResponse>("/api/health"),
   getSseTicket: () =>
     req<{ ticket: string; expires_in: number }>("/api/auth/sse-ticket", { method: "POST" }),
   getRoster: () => req<RosterResponse>("/api/roster"),
@@ -134,6 +137,14 @@ const httpApi = {
       { method: "POST" },
     ),
   getProjects: () => req<ProjectRecord[]>("/api/projects"),
+  updateProject: (projectId: string, patch: ProjectPatchPayload) =>
+    req<{ status: string; project: ProjectRecord }>(
+      `/api/projects/${encodeURIComponent(projectId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      },
+    ),
   updateProjectAutonomy: (
     projectId: string,
     autonomyProfile: string,

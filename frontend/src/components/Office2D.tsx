@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
-  Building2,
   Coffee,
   Coins,
   FlaskConical,
@@ -55,6 +54,7 @@ import type { HirePreset } from "./DelegateModal";
 import { DirectorQuickBar } from "./DirectorQuickBar";
 import { OfficeCat, OfficeRoomHotspots, PixelChibi, PixelOfficeBackdrop } from "./OfficePixelArt";
 import { OfficePopupModal, type OfficeHotspotKind } from "./OfficePopupModal";
+import { ProjectIcon } from "./ProjectIcon";
 import { StyledSelect } from "./StyledSelect";
 
 interface Office2DProps {
@@ -68,6 +68,8 @@ interface Office2DProps {
   selectedProjectId: string;
   selectedRunId?: string | null;
   archivedCount: number;
+  dayMode?: DayMode;
+  onChangeDayMode?: (mode: DayMode) => void;
   onRestoreArchived: () => void;
   onSelectProject: (projectId: string) => void;
   onSelectRun: (run: RunRecord) => void;
@@ -99,6 +101,8 @@ export function Office2D({
   selectedProjectId,
   selectedRunId = null,
   archivedCount,
+  dayMode: controlledDayMode,
+  onChangeDayMode,
   onRestoreArchived,
   onSelectProject,
   onSelectRun,
@@ -126,7 +130,7 @@ export function Office2D({
   }, []);
   const [savingAutonomy, setSavingAutonomy] = useState(false);
   const [clockNow, setClockNow] = useState(() => Date.now());
-  const [dayMode, setDayMode] = useState<DayMode>(() => {
+  const [internalDayMode, setInternalDayMode] = useState<DayMode>(() => {
     try {
       const saved = window.localStorage.getItem("kadvora-office-daymode");
       if (saved === "auto" || saved === "dawn" || saved === "day" || saved === "dusk" || saved === "night") {
@@ -137,6 +141,7 @@ export function Office2D({
     }
     return "auto";
   });
+  const dayMode = controlledDayMode ?? internalDayMode;
 
   const clockDate = useMemo(() => new Date(clockNow), [clockNow]);
   const dayPhase = useMemo(() => resolveDayPhase(dayMode, clockDate), [dayMode, clockDate]);
@@ -144,11 +149,15 @@ export function Office2D({
   function cycleDayMode() {
     const order: DayMode[] = ["auto", "day", "dusk", "night", "dawn"];
     const next = order[(order.indexOf(dayMode) + 1) % order.length];
-    setDayMode(next);
-    try {
-      window.localStorage.setItem("kadvora-office-daymode", next);
-    } catch {
-      // ignore storage restrictions
+    if (onChangeDayMode) {
+      onChangeDayMode(next);
+    } else {
+      setInternalDayMode(next);
+      try {
+        window.localStorage.setItem("kadvora-office-daymode", next);
+      } catch {
+        // ignore storage restrictions
+      }
     }
   }
 
@@ -476,7 +485,7 @@ export function Office2D({
                         : "border border-[var(--ui-border)] bg-[var(--ui-surface-2)] text-[var(--ui-text-secondary)] hover:border-[var(--ui-accent)] hover:text-[var(--ui-text)]"
                     }`}
                   >
-                    <Building2 className="h-3.5 w-3.5" />
+                    <ProjectIcon project={p} size="xs" inheritColor={isSelected} />
                     {p.name}
                     {typeof p.total_runs === "number" && (
                       <span

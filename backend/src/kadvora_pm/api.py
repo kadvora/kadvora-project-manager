@@ -81,6 +81,14 @@ class UpdateProjectPolicyPayload(BaseModel):
     auto_retry_on_recoverable_failure: bool | None = None
 
 
+class UpdateProjectPayload(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    icon: str | None = Field(default=None, max_length=40)
+    color: str | None = Field(default=None, max_length=24)
+    autonomy_profile: str | None = Field(default=None, min_length=1, max_length=40)
+    auto_retry_on_recoverable_failure: bool | None = None
+
+
 class ResolveRunPayload(BaseModel):
     resolution: str = Field(default="superseded", min_length=1, max_length=32)
     superseded_by_run_id: str | None = None
@@ -424,6 +432,26 @@ def create_app(
         try:
             proj = get_db().update_project_policy(
                 project_id,
+                autonomy_profile=payload.autonomy_profile,
+                auto_retry_on_recoverable_failure=payload.auto_retry_on_recoverable_failure,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"status": "updated", "project": proj}
+
+    @app.patch("/api/projects/{project_id}")
+    def update_project_endpoint(
+        project_id: str,
+        payload: UpdateProjectPayload,
+    ) -> dict[str, Any]:
+        try:
+            proj = get_db().update_project(
+                project_id,
+                name=payload.name,
+                icon=payload.icon,
+                color=payload.color,
                 autonomy_profile=payload.autonomy_profile,
                 auto_retry_on_recoverable_failure=payload.auto_retry_on_recoverable_failure,
             )

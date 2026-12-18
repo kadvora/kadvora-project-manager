@@ -8,15 +8,17 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { Check, ChevronDown, FolderKanban, LayoutGrid, Search } from "lucide-react";
+import { Check, ChevronDown, LayoutGrid, Search, SlidersHorizontal } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { ProjectRecord, RunRecord } from "../types";
+import { ProjectIcon } from "./ProjectIcon";
 
 export interface ProjectSelectorDropdownProps {
   projects: ProjectRecord[];
   runs: RunRecord[];
   value: string;
   onChange: (projectId: string) => void;
+  onCustomizeProjects?: () => void;
 }
 
 interface ProjectOptionItem {
@@ -26,6 +28,7 @@ interface ProjectOptionItem {
   activeRuns: number;
   totalRuns: number;
   isAll: boolean;
+  project?: ProjectRecord;
 }
 
 const SEARCH_THRESHOLD = 7;
@@ -44,6 +47,7 @@ export function ProjectSelectorDropdown({
   runs,
   value,
   onChange,
+  onCustomizeProjects,
 }: ProjectSelectorDropdownProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -83,6 +87,7 @@ export function ProjectSelectorDropdown({
         activeRuns,
         totalRuns,
         isAll: false,
+        project,
       };
     });
   }, [projects, countsByProject, runs.length]);
@@ -329,7 +334,7 @@ export function ProjectSelectorDropdown({
       >
         <span className="flex min-w-0 items-center gap-2">
           {selectedProject ? (
-            <FolderKanban className="h-4 w-4 shrink-0 text-[var(--ui-accent-text)]" />
+            <ProjectIcon project={selectedProject.project} size="sm" />
           ) : (
             <LayoutGrid className="h-4 w-4 shrink-0 text-[var(--ui-text-muted)] transition-colors group-hover:text-[var(--ui-accent-text)]" />
           )}
@@ -433,21 +438,19 @@ export function ProjectSelectorDropdown({
                             : "border-transparent bg-transparent text-[var(--ui-text-secondary)]"
                       }`}
                     >
-                      <span
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                          isSelected
-                            ? "border-[var(--ui-accent-border)] bg-[var(--ui-inset)] text-[var(--ui-accent-text)]"
-                            : item.activeRuns > 0 && !item.isAll
-                              ? "border-[var(--sem-ok-border)] bg-[var(--sem-ok-bg)] text-[var(--sem-ok-text)]"
+                      {item.isAll ? (
+                        <span
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                            isSelected
+                              ? "border-[var(--ui-accent-border)] bg-[var(--ui-inset)] text-[var(--ui-accent-text)]"
                               : "border-[var(--ui-border)] bg-[var(--ui-surface-2)] text-[var(--ui-text-muted)]"
-                        }`}
-                      >
-                        {item.isAll ? (
+                          }`}
+                        >
                           <LayoutGrid className="h-3.5 w-3.5" />
-                        ) : (
-                          <FolderKanban className="h-3.5 w-3.5" />
-                        )}
-                      </span>
+                        </span>
+                      ) : (
+                        <ProjectIcon project={item.project} variant="badge" size="sm" />
+                      )}
 
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5">
@@ -535,6 +538,22 @@ export function ProjectSelectorDropdown({
               </>
             )}
           </div>
+
+          {onCustomizeProjects && projects.length > 0 && (
+            <div className="mt-1.5 border-t border-[var(--ui-border)] pt-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  closeMenu(false);
+                  onCustomizeProjects();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-hover)] hover:text-[var(--ui-text)] transition cursor-pointer"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--ui-accent-text)]" />
+                <span>{t("header.customizeProjects")}</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

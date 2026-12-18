@@ -188,6 +188,8 @@ const state: {
       id: "prj_acme",
       name: "acme-checkout",
       root_path: "/workspace/acme-checkout",
+      icon: "shopping-cart",
+      color: "emerald",
       autonomy_profile: "project_autonomous",
       auto_retry_on_recoverable_failure: true,
       created_at: isoAgo(1440),
@@ -201,6 +203,8 @@ const state: {
       id: "prj_pulse",
       name: "pulse-analytics",
       root_path: "/workspace/pulse-analytics",
+      icon: "bar-chart-3",
+      color: "violet",
       autonomy_profile: "supervised",
       auto_retry_on_recoverable_failure: false,
       created_at: isoAgo(2880),
@@ -1291,26 +1295,50 @@ function scheduleDemoQueue(emitEvenIfUnchanged = false): void {
   if (changed || emitEvenIfUnchanged) emitUpdate();
 }
 
+let demoGuardrails: Record<string, unknown> = {
+  max_depth: 2,
+  max_runs_per_tree: 8,
+  max_concurrent_runs: DEMO_MAX_CONCURRENT_RUNS,
+  max_concurrent_per_provider: DEMO_MAX_CONCURRENT_PER_PROVIDER,
+  default_write_isolation: "worktree",
+  default_read_isolation: "readonly",
+  default_timeout_seconds: 900,
+  default_stall_timeout_seconds: 300,
+  default_autonomy_profile: "project_autonomous",
+  auto_resolve_matching_failures: true,
+};
+
 export const demoApi = {
+  getHealth: async () => ({
+    status: "ok",
+    version: "demo",
+    db_id: "demo-sandbox-memory",
+  }),
   getSseTicket: async () => ({ ticket: "demo-static-ticket", expires_in: 3600 }),
   getRoster: async (): Promise<RosterResponse> => ({
     providers: DEMO_PROVIDERS,
-    guardrails: {
-      max_depth: 2,
-      max_runs_per_tree: 8,
-      max_concurrent_runs: DEMO_MAX_CONCURRENT_RUNS,
-      max_concurrent_per_provider: DEMO_MAX_CONCURRENT_PER_PROVIDER,
-      default_write_isolation: "worktree",
-      default_read_isolation: "readonly",
-      default_timeout_seconds: 900,
+    guardrails: { ...demoGuardrails },
+    roster: {
+      guardrails: { ...demoGuardrails },
+      providers: Object.fromEntries(DEMO_PROVIDERS.map((p) => [p.id, p])),
     },
-    roster: { providers: Object.fromEntries(DEMO_PROVIDERS.map((p) => [p.id, p])) },
   }),
-  saveRoster: async (roster: Record<string, unknown>) => ({
-    status: "ok",
-    providers: DEMO_PROVIDERS,
-    roster,
-  }),
+  saveRoster: async (roster: Record<string, unknown>) => {
+    if (roster.guardrails && typeof roster.guardrails === "object") {
+      demoGuardrails = {
+        ...demoGuardrails,
+        ...(roster.guardrails as Record<string, unknown>),
+      };
+    }
+    return {
+      status: "ok",
+      providers: DEMO_PROVIDERS,
+      roster: {
+        ...roster,
+        guardrails: { ...demoGuardrails },
+      },
+    };
+  },
   discoverModels: async () => ({
     status: "ok",
     updated_providers: DEMO_PROVIDERS.map((p) => p.id),
@@ -1327,6 +1355,37 @@ export const demoApi = {
     ],
   }),
   getProjects: async () => snapshot().projects,
+  updateProject: async (
+    projectId: string,
+    patch: {
+      name?: string;
+      icon?: string;
+      color?: string;
+      autonomy_profile?: ProjectRecord["autonomy_profile"];
+      auto_retry_on_recoverable_failure?: boolean;
+    },
+  ) => {
+    const p = state.projects.find((x) => x.id === projectId);
+    if (!p) throw new Error("Project not found");
+    if (patch.name !== undefined) {
+      const cleanName = patch.name.trim();
+      if (!cleanName || cleanName.length > 80) {
+        throw new Error("Project name must be between 1 and 80 characters.");
+      }
+      p.name = cleanName;
+      for (const r of state.runs) {
+        if (r.project_id === projectId) r.project_name = cleanName;
+      }
+    }
+    if (patch.icon !== undefined) p.icon = patch.icon.trim().toLowerCase();
+    if (patch.color !== undefined) p.color = patch.color.trim().toLowerCase();
+    if (patch.autonomy_profile !== undefined) p.autonomy_profile = patch.autonomy_profile;
+    if (patch.auto_retry_on_recoverable_failure !== undefined) {
+      p.auto_retry_on_recoverable_failure = patch.auto_retry_on_recoverable_failure;
+    }
+    emitUpdate();
+    return { status: "updated", project: { ...p } };
+  },
   updateProjectAutonomy: async (
     projectId: string,
     autonomyProfile: string,

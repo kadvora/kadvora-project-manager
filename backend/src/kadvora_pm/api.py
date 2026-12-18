@@ -377,9 +377,16 @@ def create_app(
                 ids = [m["id"] for m in models_list]
                 if ids:
                     providers_cfg[pid]["models"] = ids
-                    if not providers_cfg[pid].get("default_model"):
+                    cur_default = str(providers_cfg[pid].get("default_model") or "").strip()
+                    if not cur_default or (pid == "agy" and cur_default not in ids):
                         preferred = next(
-                            (m for m in ids if "deepseek-v4.1-flash-abliterated" in m or "1214" in m),
+                            (
+                                m
+                                for m in ids
+                                if (cur_default and f"-{cur_default.lower()}-high" in m.lower())
+                                or "deepseek-v4.1-flash-abliterated" in m
+                                or "1214" in m
+                            ),
                             ids[0],
                         )
                         providers_cfg[pid]["default_model"] = preferred
@@ -820,15 +827,21 @@ def create_app(
         )
         preview["run_id"] = run_id
         preview["run_status"] = run.get("status", "")
-        try:
-            hub_db.validate_run_mergeable(run_id)
-        except ValueError as exc:
+        already_merged = bool(run.get("merged_at") or hub_db.find_merged_run_in_lineage(run_id))
+        preview["already_merged"] = already_merged
+        if already_merged:
             preview["can_merge"] = False
-            warnings_list = list(preview.get("warnings") or [])
-            msg = str(exc)
-            if msg not in warnings_list:
-                warnings_list.insert(0, msg)
-            preview["warnings"] = warnings_list
+            preview["warnings"] = []
+        else:
+            try:
+                hub_db.validate_run_mergeable(run_id)
+            except ValueError as exc:
+                preview["can_merge"] = False
+                warnings_list = list(preview.get("warnings") or [])
+                msg = str(exc)
+                if msg not in warnings_list:
+                    warnings_list.insert(0, msg)
+                preview["warnings"] = warnings_list
         return preview
 
     @app.post("/api/runs/{run_id}/merge")

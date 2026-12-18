@@ -596,10 +596,7 @@ export function OfficePopupModal({
                             <button
                               key={r.id}
                               type="button"
-                              onClick={() => {
-                                onClose();
-                                onSelectRun(r);
-                              }}
+                              onClick={() => onSelectRun(r)}
                               className="ui-inset flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left hover:border-[var(--ui-accent)] transition"
                             >
                               <div className="min-w-0">
@@ -658,7 +655,6 @@ export function OfficePopupModal({
                           key={r.id}
                           type="button"
                           onClick={() => {
-                            onClose();
                             if (onInspectDiff) onInspectDiff(r);
                             else onSelectRun(r);
                           }}
@@ -764,10 +760,7 @@ export function OfficePopupModal({
                             <button
                               key={r.id}
                               type="button"
-                              onClick={() => {
-                                onClose();
-                                onSelectRun(r);
-                              }}
+                              onClick={() => onSelectRun(r)}
                               className="ui-inset flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left hover:border-[var(--ui-accent)] transition"
                             >
                               <div className="min-w-0">
@@ -822,7 +815,6 @@ export function OfficePopupModal({
                                 key={r.id}
                                 type="button"
                                 onClick={() => {
-                                  onClose();
                                   if (onInspectDiff) onInspectDiff(r);
                                   else onSelectRun(r);
                                 }}
@@ -906,10 +898,7 @@ export function OfficePopupModal({
                           <button
                             key={r.id}
                             type="button"
-                            onClick={() => {
-                              onClose();
-                              onSelectRun(r);
-                            }}
+                            onClick={() => onSelectRun(r)}
                             className="ui-card w-full rounded-xl p-3 text-left hover:border-[var(--ui-accent)] transition"
                           >
                             <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">

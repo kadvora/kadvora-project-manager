@@ -559,6 +559,9 @@ export const ES_VIEWS = {
   "inspector.approveMergeTitleBlocked":
     "Merge bloqueado: solo runs completados (done) no sustituidos ni ya mergeados",
   "inspector.alreadyMerged": "Ya mergeado",
+  "inspector.mergedIntoChip": "Integrada en {target}",
+  "inspector.mergedStatusCleaned": "Rama integrada en {target} · Worktree y rama temporal limpiados.",
+  "inspector.mergedStatusKept": "Rama integrada en {target}.",
   "inspector.approveAndMerge": "Aprobar y Mergear",
   "inspector.discardWithBackup": "Descartar (con backup)",
   "inspector.fileStatusAdded": "nuevo",
@@ -1217,6 +1220,9 @@ export const EN_VIEWS: Record<keyof typeof ES_VIEWS, string> = {
   "inspector.approveMergeTitleBlocked":
     "Merge blocked: only completed (done) runs not yet merged or superseded",
   "inspector.alreadyMerged": "Already merged",
+  "inspector.mergedIntoChip": "Merged into {target}",
+  "inspector.mergedStatusCleaned": "Branch merged into {target} · Worktree and temporary branch cleaned up.",
+  "inspector.mergedStatusKept": "Branch merged into {target}.",
   "inspector.approveAndMerge": "Approve & Merge",
   "inspector.discardWithBackup": "Discard (with backup)",
   "inspector.fileStatusAdded": "new",

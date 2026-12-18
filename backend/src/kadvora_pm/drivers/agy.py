@@ -59,17 +59,23 @@ class AgyDriver(BaseDriver):
 
         # Note: in `agy`, `-p` / `--print` consumes the immediately following argument as the prompt!
         # Also, `agy` rejects `--effort` whenever `--model` already encodes a reasoning level suffix
-        # (e.g. `gemini-4-neon-high`, `gemini-4-hydrogen-low`, `claude-opus-5-5-medium`).
+        # (e.g. `gemini-4-neon-high`, `claude-opus-5-5-medium`), is a fixed-effort orchestrator
+        # (`gemini-pro-orchestrator*`), or is a legacy short alias (`neon`, `carbon`, `hydrogen`).
         cmd = ["agy", "--output-format", "stream-json"]
         model_lower = (spec.model or "").strip().lower()
         has_effort_suffix = any(
             model_lower.endswith(sfx)
             for sfx in ("-none", "-low", "-medium", "-high", "-xhigh", "-max")
         )
+        effort_unsupported_model = (
+            has_effort_suffix
+            or "orchestrator" in model_lower
+            or model_lower in {"neon", "carbon", "hydrogen", "argon", "opus", "sonnet"}
+        )
         if spec.model:
             cmd.extend(["--model", spec.model])
         if (
-            not has_effort_suffix
+            not effort_unsupported_model
             and spec.effort
             and spec.effort in {"none", "low", "medium", "high", "xhigh", "max"}
         ):

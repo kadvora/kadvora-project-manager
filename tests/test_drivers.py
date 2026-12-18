@@ -28,17 +28,19 @@ def _spec(provider: str, **overrides) -> RunSpec:
 
 def test_agy_command_and_stream_parsing() -> None:
     drv = get_driver("agy")
-    cmd = drv.build_command(_spec("agy", resume_session_id="conv-123"))
+    # Generic model without effort suffix passes --effort cleanly
+    cmd = drv.build_command(_spec("agy", model="gemini-5-pro", resume_session_id="conv-123"))
     assert cmd[:3] == ["agy", "--output-format", "stream-json"]
-    assert "--model" in cmd and "neon" in cmd
+    assert "--model" in cmd and "gemini-5-pro" in cmd
     assert "--effort" in cmd and "high" in cmd
     assert "--conversation" in cmd and "conv-123" in cmd
     assert cmd[-2:] == ["--print", "/boost Implement feature X"]
 
-    # When model already encodes effort suffix (real agy catalog IDs), omit --effort to avoid CLI conflict
-    cmd_suffixed = drv.build_command(_spec("agy", model="gemini-4-hydrogen-low", effort="medium"))
-    assert "--model" in cmd_suffixed and "gemini-4-hydrogen-low" in cmd_suffixed
-    assert "--effort" not in cmd_suffixed
+    # Legacy short aliases, suffixed catalog IDs, and fixed-effort orchestrators MUST omit --effort
+    for no_effort_model in ("neon", "carbon", "gemini-4-hydrogen-low", "gemini-pro-orchestrator"):
+        cmd_no_eff = drv.build_command(_spec("agy", model=no_effort_model, effort="medium"))
+        assert "--model" in cmd_no_eff and no_effort_model in cmd_no_eff
+        assert "--effort" not in cmd_no_eff, f"agy rejects --effort for {no_effort_model}"
 
     # Subagent spawn detection
     ev_sub = drv.parse_line(json.dumps({"event": "tool_call", "name": "invoke_subagent", "args": {"Role": "QA"}}))

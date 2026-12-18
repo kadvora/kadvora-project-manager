@@ -681,7 +681,7 @@ export function RunInspectorDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[var(--ui-backdrop)] backdrop-blur-[2px]"
+      className="fixed inset-0 z-[60] flex justify-end bg-[var(--ui-backdrop)] backdrop-blur-[2px]"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -1296,11 +1296,14 @@ export function RunInspectorDrawer({
           {tab === "diff" && (
             <div className="space-y-4">
               {/* Safe Merge Review Gate Header */}
-              {current.branch_name && (
+              {current.branch_name && (() => {
+                const isAlreadyMerged = Boolean(current.merged_at || mergedThreadTurn);
+                const mergedTarget = diffPreview?.target_branch || current.base_branch || "main";
+                return (
                 <div className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-2)] p-3.5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-semibold text-[var(--ui-text)]">
-                      {diffPreview?.can_merge ? (
+                      {isAlreadyMerged || diffPreview?.can_merge ? (
                         <ShieldCheck className="h-4 w-4 text-[var(--sem-ok-text)]" />
                       ) : (
                         <ShieldAlert className="h-4 w-4 text-[var(--sem-warn-text)]" />
@@ -1333,27 +1336,36 @@ export function RunInspectorDrawer({
                         <span className="rounded-md tone-danger px-2 py-1 font-mono font-semibold">
                           -{diffPreview.total_deletions}
                         </span>
-                        <span
-                          className={`rounded-md px-2 py-1 font-medium ${
-                            diffPreview.repo_clean ? "tone-ok" : "tone-warn"
-                          }`}
-                        >
-                          {diffPreview.repo_clean ? t("inspector.repoClean") : t("inspector.repoDirty")}
-                        </span>
-                        <span
-                          className={`rounded-md px-2 py-1 font-medium ${
-                            diffPreview.sensitive_files.length === 0 ? "tone-ok" : "tone-danger"
-                          }`}
-                        >
-                          {diffPreview.sensitive_files.length === 0
-                            ? t("inspector.noSensitiveFiles")
-                            : t("inspector.sensitiveFilesBlocked", {
-                                count: diffPreview.sensitive_files.length,
-                              })}
-                        </span>
+                        {isAlreadyMerged ? (
+                          <span className="inline-flex items-center gap-1 rounded-md tone-ok px-2 py-1 font-semibold">
+                            <Check className="h-3.5 w-3.5" />
+                            {t("inspector.mergedIntoChip", { target: mergedTarget })}
+                          </span>
+                        ) : (
+                          <>
+                            <span
+                              className={`rounded-md px-2 py-1 font-medium ${
+                                diffPreview.repo_clean ? "tone-ok" : "tone-warn"
+                              }`}
+                            >
+                              {diffPreview.repo_clean ? t("inspector.repoClean") : t("inspector.repoDirty")}
+                            </span>
+                            <span
+                              className={`rounded-md px-2 py-1 font-medium ${
+                                diffPreview.sensitive_files.length === 0 ? "tone-ok" : "tone-danger"
+                              }`}
+                            >
+                              {diffPreview.sensitive_files.length === 0
+                                ? t("inspector.noSensitiveFiles")
+                                : t("inspector.sensitiveFilesBlocked", {
+                                    count: diffPreview.sensitive_files.length,
+                                  })}
+                            </span>
+                          </>
+                        )}
                       </div>
 
-                      {diffPreview.warnings.length > 0 && (
+                      {!isAlreadyMerged && diffPreview.warnings.length > 0 && (
                         <div className="space-y-1.5">
                           {diffPreview.warnings.map((w, i) => (
                             <div key={i} className="rounded-lg tone-danger px-3 py-2 text-xs">
@@ -1363,67 +1375,88 @@ export function RunInspectorDrawer({
                         </div>
                       )}
 
-                      {!isActiveRunStatus(current.status) && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ui-border)] pt-2.5">
-                          <label className="inline-flex items-center gap-2 text-xs text-[var(--ui-text-secondary)] cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={squashMerge}
-                              onChange={(e) => setSquashMerge(e.target.checked)}
-                              className="rounded border-[var(--ui-border)]"
-                            />
-                            {t("inspector.squashDiffLabel")}
-                          </label>
-                          <div className="flex items-center gap-2">
+                      {isAlreadyMerged ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg tone-ok px-3 py-2 text-xs">
+                          <span className="inline-flex items-center gap-1.5 font-medium">
+                            <Check className="h-3.5 w-3.5 shrink-0" />
+                            {current.worktree_path
+                              ? t("inspector.mergedStatusKept", { target: mergedTarget })
+                              : t("inspector.mergedStatusCleaned", { target: mergedTarget })}
+                          </span>
+                          {current.worktree_path && (
                             <button
                               type="button"
-                              disabled={busy || !diffPreview.can_merge || !canMergeRun}
-                              onClick={() => setConfirmAction("merge")}
-                              title={
-                                canMergeRun
-                                  ? t("inspector.approveMergeTitleCan")
-                                  : activeSiblingTurn
-                                    ? t("inspector.mergeDisabledSiblingActive", { runId: activeSiblingTurn.id })
-                                    : !isAbsoluteMergeTip
-                                      ? absoluteTipTurn.status === "done"
-                                        ? t("inspector.mergeDisabledNonTip", { runId: absoluteTipTurn.id })
-                                        : t("inspector.mergeDisabledTouchedWorktree", { runId: absoluteTipTurn.id })
-                                      : t("inspector.approveMergeTitleBlocked")
-                              }
-                              className="ui-btn-solid-ok inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs disabled:opacity-45"
+                              disabled={busy || !canDiscardRun}
+                              onClick={() => setConfirmAction("discard")}
+                              className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs text-[var(--sem-danger-text)] disabled:opacity-45"
                             >
-                              <GitMerge className="h-3.5 w-3.5" />
-                              {current.merged_at || mergedThreadTurn
-                                ? t("inspector.alreadyMerged")
-                                : t("inspector.approveAndMerge")}
+                              <Trash2 className="h-3.5 w-3.5" />
+                              {t("inspector.discardWithBackup")}
                             </button>
-                            {current.worktree_path && (
+                          )}
+                        </div>
+                      ) : (
+                        !isActiveRunStatus(current.status) && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ui-border)] pt-2.5">
+                            <label className="inline-flex items-center gap-2 text-xs text-[var(--ui-text-secondary)] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={squashMerge}
+                                onChange={(e) => setSquashMerge(e.target.checked)}
+                                className="rounded border-[var(--ui-border)]"
+                              />
+                              {t("inspector.squashDiffLabel")}
+                            </label>
+                            <div className="flex items-center gap-2">
                               <button
                                 type="button"
-                                disabled={busy || !canDiscardRun}
-                                onClick={() => setConfirmAction("discard")}
+                                disabled={busy || !diffPreview.can_merge || !canMergeRun}
+                                onClick={() => setConfirmAction("merge")}
                                 title={
-                                  canDiscardRun
-                                    ? t("inspector.discardWithBackup")
-                                    : isActiveRunStatus(current.status)
-                                      ? t("inspector.resumeBlockedActive")
-                                      : activeSiblingTurn
-                                        ? t("inspector.discardDisabledSiblingActive", { runId: activeSiblingTurn.id })
-                                        : t("inspector.discardDisabledNonTip", { runId: discardTipTurn.id })
+                                  canMergeRun
+                                    ? t("inspector.approveMergeTitleCan")
+                                    : activeSiblingTurn
+                                      ? t("inspector.mergeDisabledSiblingActive", { runId: activeSiblingTurn.id })
+                                      : !isAbsoluteMergeTip
+                                        ? absoluteTipTurn.status === "done"
+                                          ? t("inspector.mergeDisabledNonTip", { runId: absoluteTipTurn.id })
+                                          : t("inspector.mergeDisabledTouchedWorktree", { runId: absoluteTipTurn.id })
+                                        : t("inspector.approveMergeTitleBlocked")
                                 }
-                                className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-[var(--sem-danger-text)] disabled:opacity-45"
+                                className="ui-btn-solid-ok inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs disabled:opacity-45"
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                {t("inspector.discardWithBackup")}
+                                <GitMerge className="h-3.5 w-3.5" />
+                                {t("inspector.approveAndMerge")}
                               </button>
-                            )}
+                              {current.worktree_path && (
+                                <button
+                                  type="button"
+                                  disabled={busy || !canDiscardRun}
+                                  onClick={() => setConfirmAction("discard")}
+                                  title={
+                                    canDiscardRun
+                                      ? t("inspector.discardWithBackup")
+                                      : isActiveRunStatus(current.status)
+                                        ? t("inspector.resumeBlockedActive")
+                                        : activeSiblingTurn
+                                          ? t("inspector.discardDisabledSiblingActive", { runId: activeSiblingTurn.id })
+                                          : t("inspector.discardDisabledNonTip", { runId: discardTipTurn.id })
+                                  }
+                                  className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-[var(--sem-danger-text)] disabled:opacity-45"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  {t("inspector.discardWithBackup")}
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        </div>
+                        )
                       )}
                     </>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               {/* Per-file Collapsible Diff Cards */}
               {diffPreview && diffPreview.files.length > 0 ? (

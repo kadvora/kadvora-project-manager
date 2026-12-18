@@ -1139,26 +1139,26 @@ function buildDiffPreview(run: RunRecord): DiffPreviewResponse {
     run.resolution_status === "superseded" ||
     run.resolution_status === "dismissed" ||
     run.resolution_status === "retried";
+  const alreadyMerged = Boolean(run.merged_at || mergedInThread);
   const warnings: string[] = [];
-  if (run.status !== "done") {
-    warnings.push("Wait for this worker to finish (`done`) before merging its worktree branch.");
-  }
-  if (!run.branch_name || !run.worktree_path) {
-    warnings.push("This run no longer has an active worktree branch to merge.");
-  }
-  if (activeSibling) {
-    warnings.push(`Another turn in this thread (${activeSibling.id}) is still active.`);
-  }
-  if (!isAbsoluteTip) {
-    const tip = thread[thread.length - 1];
-    warnings.push(
-      tip.status === "done"
-        ? `Open the latest turn (${tip.id}) in this thread to review and merge.`
-        : `Later turn ${tip.id} (${tip.status}) already touched this shared worktree. Resume it or discard.`,
-    );
-  }
-  if (mergedInThread) {
-    warnings.push(`This thread was already merged in ${mergedInThread.id}.`);
+  if (!alreadyMerged) {
+    if (run.status !== "done") {
+      warnings.push("Wait for this worker to finish (`done`) before merging its worktree branch.");
+    }
+    if (!run.branch_name || !run.worktree_path) {
+      warnings.push("This run no longer has an active worktree branch to merge.");
+    }
+    if (activeSibling) {
+      warnings.push(`Another turn in this thread (${activeSibling.id}) is still active.`);
+    }
+    if (!isAbsoluteTip) {
+      const tip = thread[thread.length - 1];
+      warnings.push(
+        tip.status === "done"
+          ? `Open the latest turn (${tip.id}) in this thread to review and merge.`
+          : `Later turn ${tip.id} (${tip.status}) already touched this shared worktree. Resume it or discard.`,
+      );
+    }
   }
   return {
     run_id: run.id,

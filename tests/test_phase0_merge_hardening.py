@@ -286,6 +286,13 @@ def test_api_merge_cleans_worktree_by_default_and_supports_opt_out(tmp_path: Pat
         subprocess.run(["git", "rev-parse", "--verify", body1["pre_merge_backup_ref"]], cwd=repo, capture_output=True).returncode
         == 0
     )
+    # Diff preview after successful merge MUST report already_merged=True with zero error warnings!
+    post_prev = client.get("/api/runs/run_clean01/diff-preview")
+    assert post_prev.status_code == 200
+    pbody = post_prev.json()
+    assert pbody["can_merge"] is False
+    assert pbody["already_merged"] is True
+    assert pbody["warnings"] == []
 
     res2 = client.post("/api/runs/run_keep02/merge", json={"squash": False, "cleanup": False})
     assert res2.status_code == 200

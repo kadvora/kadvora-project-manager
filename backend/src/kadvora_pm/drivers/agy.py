@@ -18,8 +18,17 @@ SUBAGENT_TOOLS = {"invoke_subagent", "swarm", "run_workflow", "define_subagent"}
 # Hard guardrails denied even in autonomous / full_auto headless runs
 IRREVERSIBLE_COMMAND_DENY_RULES = [
     "command(git push --force*)",
+    "command(git push *--force*)",
     "command(git push -f*)",
+    "command(git push * -f*)",
+    "command(git push *+*)",
+    "command(git * push *--force*)",
+    "command(git * push * -f*)",
+    "command(git * push *+*)",
     "command(rm -rf /*)",
+    "command(rm -fr *)",
+    "command(rm -r -f *)",
+    "command(rm -f -r *)",
     "command(sudo *)",
     "command(mkfs*)",
     "command(dd if=*)",

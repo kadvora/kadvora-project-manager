@@ -5,6 +5,8 @@ post-merge cleanup, lock serialization, and Director unmerged-worktree notificat
 from __future__ import annotations
 
 import asyncio
+import json
+import shutil
 import stat
 import subprocess
 import sys
@@ -17,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from kadvora_pm.api import create_app
 from kadvora_pm.db import HubDB
+from kadvora_pm.drivers.agy import AgyDriver
 from kadvora_pm.drivers.base import BaseDriver, ParsedEvent, RunSpec
 from kadvora_pm.runner import (
     DelegateRequest,
@@ -26,8 +29,10 @@ from kadvora_pm.runner import (
 )
 from kadvora_pm.worktree import (
     WorktreeError,
+    _find_sensitive_branch_files,
     _is_sensitive_path,
     _parse_unified_diff_files,
+    capture_worktree_diff,
     create_worktree,
     discard_worktree,
     get_current_branch,
@@ -930,6 +935,522 @@ def test_r3_missing_base_uses_merge_base_historical_preview_keeps_new_files_and_
     b_entry = next(f for f in prev_cut["files"] if f["path"] == "b_10kb.txt")
     assert b_entry["truncated"] is True
     discard_worktree(repo, wt_tr.worktree_path, wt_tr.branch_name)
+
+
+def test_opus_r4_tag_spoofing_blocked_and_evil_merge_plus_deep_history_scanned(tmp_path: Path) -> None:
+    """OPUS-001 & OPUS-005: merge uses exact refs/heads SHA (never shadowed by tags), and history scan catches
+    both evil merge commits and secrets buried deeper than 200 commits."""
+    repo = _init_repo(tmp_path / "repo_opus15")
+    wt = create_worktree(repo, run_id="run_tag01", role_name="worker")
+
+    # Legitimate commit on the agent branch
+    (wt.worktree_path / "legit.py").write_text("ok = True\n", encoding="utf-8")
+    subprocess.run(["git", "add", "legit.py"], cwd=wt.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "legit change"], cwd=wt.worktree_path, check=True, capture_output=True)
+    legit_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=wt.worktree_path, capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+    # Craft a detached descendant commit with an unreviewed `evil.py` and tag it with the EXACT branch name!
+    subprocess.run(["git", "checkout", "--detach", legit_sha], cwd=wt.worktree_path, check=True, capture_output=True)
+    (wt.worktree_path / "evil.py").write_text("backdoor = True\n", encoding="utf-8")
+    subprocess.run(["git", "add", "evil.py"], cwd=wt.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "unreviewed"], cwd=wt.worktree_path, check=True, capture_output=True)
+    evil_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=wt.worktree_path, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    subprocess.run(
+        ["git", "-c", "tag.gpgSign=false", "tag", "--no-sign", wt.branch_name, evil_sha],
+        cwd=wt.worktree_path,
+        check=True,
+    )
+    subprocess.run(["git", "checkout", wt.branch_name], cwd=wt.worktree_path, check=True, capture_output=True)
+
+    # Merge MUST integrate strictly `refs/heads/<branch_name>` (`legit_sha`), NEVER the spoofed tag (`evil_sha`)!
+    res = merge_agent_branch(
+        repo,
+        branch_name=wt.branch_name,
+        target_branch="main",
+        worktree_path=wt.worktree_path,
+        base_commit=wt.base_commit,
+        run_id="run_tag01",
+        cleanup=True,
+    )
+    assert res["status"] == "merged"
+    assert (repo / "legit.py").exists()
+    assert not (repo / "evil.py").exists()
+
+    # OPUS-005a: Evil merge commit introducing `.env` during merge resolution and later deleting it
+    wt_evil = create_worktree(repo, run_id="run_evilm1", role_name="worker")
+    subprocess.run(["git", "checkout", "-b", "side-tmp"], cwd=wt_evil.worktree_path, check=True, capture_output=True)
+    (wt_evil.worktree_path / "side.txt").write_text("side\n", encoding="utf-8")
+    subprocess.run(["git", "add", "side.txt"], cwd=wt_evil.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "side"], cwd=wt_evil.worktree_path, check=True, capture_output=True)
+    subprocess.run(["git", "checkout", wt_evil.branch_name], cwd=wt_evil.worktree_path, check=True, capture_output=True)
+    (wt_evil.worktree_path / "branch.txt").write_text("br\n", encoding="utf-8")
+    subprocess.run(["git", "add", "branch.txt"], cwd=wt_evil.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "br"], cwd=wt_evil.worktree_path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "merge", "--no-ff", "--no-commit", "side-tmp"],
+        cwd=wt_evil.worktree_path,
+        check=True,
+        capture_output=True,
+    )
+    (wt_evil.worktree_path / ".env").write_text("API_SECRET=evil\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".env"], cwd=wt_evil.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "evil merge"], cwd=wt_evil.worktree_path, check=True, capture_output=True)
+    subprocess.run(["git", "rm", ".env"], cwd=wt_evil.worktree_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "cleanup secret"], cwd=wt_evil.worktree_path, check=True, capture_output=True)
+
+    flagged_evil = _find_sensitive_branch_files(
+        wt_evil.worktree_path,
+        wt_evil.branch_name,
+        base_commit=wt_evil.base_commit,
+        target_branch="main",
+        include_history=True,
+    )
+    assert ".env" in flagged_evil
+    discard_worktree(repo, wt_evil.worktree_path, wt_evil.branch_name)
+
+    # OPUS-005b: Secret buried beyond 200 commits (205 commits deep) MUST still be detected!
+    wt_deep = create_worktree(repo, run_id="run_deep01", role_name="worker")
+    (wt_deep.worktree_path / ".env").write_text("SECRET=buried\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".env"], cwd=wt_deep.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "add secret"], cwd=wt_deep.worktree_path, check=True, capture_output=True)
+    subprocess.run(["git", "rm", ".env"], cwd=wt_deep.worktree_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "rm secret"], cwd=wt_deep.worktree_path, check=True, capture_output=True)
+    for i in range(205):
+        subprocess.run(
+            ["git", "commit", "--allow-empty", "-m", f"pad {i}"],
+            cwd=wt_deep.worktree_path,
+            check=True,
+            capture_output=True,
+        )
+    flagged_deep = _find_sensitive_branch_files(
+        wt_deep.worktree_path,
+        wt_deep.branch_name,
+        base_commit=wt_deep.base_commit,
+        target_branch="main",
+        include_history=True,
+    )
+    assert ".env" in flagged_deep
+    discard_worktree(repo, wt_deep.worktree_path, wt_deep.branch_name)
+
+
+def test_opus_r4_sensitive_diff_redacted_and_detached_head_blocked(tmp_path: Path) -> None:
+    """OPUS-004 & R4-002/OPUS-003: sensitive file patches are redacted before DB/preview, and detached HEAD
+    target_branch='HEAD' is rejected without mutating whatever branch is currently checked out."""
+    repo = _init_repo(tmp_path / "repo_redact_head")
+    wt = create_worktree(repo, run_id="run_red01", role_name="backend")
+    (wt.worktree_path / ".env").write_text("OPENAI_API_KEY=sk-top-secret-99999\n", encoding="utf-8")
+    (wt.worktree_path / "safe.py").write_text("x = 42\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".env", "safe.py"], cwd=wt.worktree_path, check=True)
+
+    _stat, captured_diff = capture_worktree_diff(wt.worktree_path, base_commit=wt.base_commit)
+    assert "sk-top-secret-99999" not in captured_diff
+    assert "x = 42" in captured_diff
+
+    prev = preview_worktree_diff(
+        repo,
+        worktree_path=wt.worktree_path,
+        branch_name=wt.branch_name,
+        target_branch="main",
+        base_commit=wt.base_commit,
+    )
+    assert prev["can_merge"] is False
+    env_entry = next(f for f in prev["files"] if f["path"] == ".env")
+    assert env_entry["sensitive"] is True
+    assert "sk-top-secret-99999" not in str(env_entry["patch"])
+    assert any(w.get("code") == "sensitive_files" for w in prev["warning_codes"])
+    discard_worktree(repo, wt.worktree_path, wt.branch_name)
+
+    # Detached HEAD: creating worktree from detached HEAD records base_branch='HEAD'; merging MUST fail cleanly!
+    head_sha = get_head_commit(repo)
+    assert head_sha is not None
+    subprocess.run(["git", "checkout", "--detach", head_sha], cwd=repo, check=True, capture_output=True)
+    wt_det = create_worktree(repo, run_id="run_det01", role_name="worker")
+    assert wt_det.base_branch == "HEAD"
+    (wt_det.worktree_path / "det.txt").write_text("detached change\n", encoding="utf-8")
+    subprocess.run(["git", "checkout", "-b", "release"], cwd=repo, check=True, capture_output=True)
+
+    prev_det = preview_worktree_diff(
+        repo,
+        worktree_path=wt_det.worktree_path,
+        branch_name=wt_det.branch_name,
+        target_branch="HEAD",
+        base_commit=wt_det.base_commit,
+    )
+    assert prev_det["can_merge"] is False
+    assert any(w.get("code") == "no_target_branch" for w in prev_det["warning_codes"])
+
+    with pytest.raises(WorktreeError, match="HEAD desacoplado"):
+        merge_agent_branch(
+            repo,
+            branch_name=wt_det.branch_name,
+            target_branch="HEAD",
+            worktree_path=wt_det.worktree_path,
+            base_commit=wt_det.base_commit,
+            cleanup=True,
+        )
+    assert get_current_branch(repo) == "release"
+    assert not (repo / "det.txt").exists()
+
+    db = HubDB(tmp_path / "det.db")
+    proj = db.upsert_project(str(repo), name="repo_redact_head")
+    db.create_run(
+        {
+            "id": "run_det01",
+            "project_id": proj["id"],
+            "root_run_id": "run_det01",
+            "provider": "agy",
+            "task_title": "Detached run",
+            "prompt": "work",
+            "status": "done",
+            "isolation": "worktree",
+            "branch_name": wt_det.branch_name,
+            "base_branch": "HEAD",
+            "base_commit": wt_det.base_commit,
+            "worktree_path": str(wt_det.worktree_path),
+        }
+    )
+    with pytest.raises(ValueError, match="HEAD desacoplado"):
+        db.validate_run_mergeable("run_det01")
+    discard_worktree(repo, wt_det.worktree_path, wt_det.branch_name)
+
+
+def test_opus_r4_unbacked_ignored_files_preserved_while_regenerable_caches_clean(tmp_path: Path) -> None:
+    """R4-001: regenerable caches (__pycache__/*.pyc) auto-clean, while non-regenerable ignored files
+    (e.g. drafts/report.md) prevent silent deletion in both merge cleanup and discard."""
+    repo = _init_repo(tmp_path / "repo_ign")
+    (repo / ".gitignore").write_text("drafts/\n__pycache__/\n*.pyc\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add gitignore"], cwd=repo, check=True, capture_output=True)
+
+    # 1. Regenerable cache ONLY -> merge cleanup succeeds cleanly!
+    wt_cache = create_worktree(repo, run_id="run_ign_c1", role_name="backend")
+    (wt_cache.worktree_path / "clean.py").write_text("ok = 1\n", encoding="utf-8")
+    (wt_cache.worktree_path / "__pycache__").mkdir()
+    (wt_cache.worktree_path / "__pycache__" / "clean.cpython-314.pyc").write_bytes(b"\x00\x01")
+    res_cache = merge_agent_branch(
+        repo,
+        branch_name=wt_cache.branch_name,
+        target_branch="main",
+        worktree_path=wt_cache.worktree_path,
+        base_commit=wt_cache.base_commit,
+        run_id="run_ign_c1",
+        cleanup=True,
+    )
+    assert res_cache["worktree_cleaned"] is True
+    assert res_cache["branch_deleted"] is True
+    assert not wt_cache.worktree_path.exists()
+
+    # 2. Non-regenerable ignored file (`drafts/report.md`) -> merge succeeds BUT preserves worktree + surfaces cleanup_error,
+    #    and discard refuses to destroy it until the user moves/removes it!
+    wt_draft = create_worktree(repo, run_id="run_ign_d1", role_name="docs")
+    (wt_draft.worktree_path / "tracked.md").write_text("tracked\n", encoding="utf-8")
+    (wt_draft.worktree_path / "drafts").mkdir()
+    draft_file = wt_draft.worktree_path / "drafts" / "report.md"
+    draft_file.write_text("irreplaceable research notes\n", encoding="utf-8")
+
+    res_draft = merge_agent_branch(
+        repo,
+        branch_name=wt_draft.branch_name,
+        target_branch="main",
+        worktree_path=wt_draft.worktree_path,
+        base_commit=wt_draft.base_commit,
+        run_id="run_ign_d1",
+        cleanup=True,
+    )
+    assert res_draft["status"] == "merged"
+    assert (repo / "tracked.md").exists()
+    assert res_draft["worktree_cleaned"] is False
+    assert res_draft["branch_deleted"] is False
+    assert "drafts/report.md" in res_draft.get("cleanup_error", "")
+    assert draft_file.exists()
+
+    with pytest.raises(WorktreeError, match="drafts/report.md"):
+        discard_worktree(repo, wt_draft.worktree_path, wt_draft.branch_name)
+    assert draft_file.exists()
+
+    draft_file.unlink()
+    disc = discard_worktree(repo, wt_draft.worktree_path, wt_draft.branch_name)
+    assert disc["status"] == "discarded"
+
+
+def test_opus_r4_invalid_base_kept_worktree_preview_and_staged_delete_recreated(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R4-003, R4-004, R4-005: unresolvable base_commit falls back to merge-base without wiping stored diff;
+    kept worktree post-merge edits don't leak into merged Diff Gate; staged-delete + recreated untracked is blocked."""
+    monkeypatch.setenv("KADVORA_PM_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("KADVORA_PM_DATA_DIR", str(tmp_path / "data"))
+    repo = _init_repo(tmp_path / "repo_r4_345")
+    (repo / "report.txt").write_text("orig\n", encoding="utf-8")
+    subprocess.run(["git", "add", "report.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add report"], cwd=repo, check=True, capture_output=True)
+
+    # R4-005: staged deletion + recreated untracked file
+    wt_ov = create_worktree(repo, run_id="run_ov01", role_name="worker")
+    subprocess.run(["git", "rm", "report.txt"], cwd=wt_ov.worktree_path, check=True, capture_output=True)
+    (wt_ov.worktree_path / "report.txt").write_text("recreated content\n", encoding="utf-8")
+    prev_ov = preview_worktree_diff(
+        repo,
+        worktree_path=wt_ov.worktree_path,
+        branch_name=wt_ov.branch_name,
+        target_branch="main",
+        base_commit=wt_ov.base_commit,
+    )
+    assert prev_ov["can_merge"] is False
+    assert any(w.get("code") == "staged_delete_recreated" for w in prev_ov["warning_codes"])
+    with pytest.raises(WorktreeError, match="eliminadas del índice y recreadas"):
+        merge_agent_branch(
+            repo,
+            branch_name=wt_ov.branch_name,
+            target_branch="main",
+            worktree_path=wt_ov.worktree_path,
+            base_commit=wt_ov.base_commit,
+        )
+    # Discard preserves BOTH staged deletion (backup_ref~1) AND recreated file (backup_ref)!
+    disc_ov = discard_worktree(repo, wt_ov.worktree_path, wt_ov.branch_name)
+    assert disc_ov["snapshotted_uncommitted"] is True
+    rec_show = subprocess.run(
+        ["git", "show", f"{disc_ov['backup_ref']}:report.txt"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert rec_show == "recreated content\n"
+    del_show = subprocess.run(
+        ["git", "show", f"{disc_ov['backup_ref']}~1:report.txt"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert del_show.returncode != 0
+
+    # R4-003 & R4-004: invalid base_commit fallback + merged kept worktree isolation
+    db = HubDB(tmp_path / "r4_345.db")
+    proj = db.upsert_project(str(repo), name="repo_r4_345")
+    wt_kept = create_worktree(repo, run_id="run_kept01", role_name="backend")
+    (wt_kept.worktree_path / "merged_only.py").write_text("merged = True\n", encoding="utf-8")
+    bogus_sha = "deadbeef" * 5
+
+    prev_bogus = preview_worktree_diff(
+        repo,
+        worktree_path=wt_kept.worktree_path,
+        branch_name=wt_kept.branch_name,
+        target_branch="main",
+        base_commit=bogus_sha,
+    )
+    assert prev_bogus["can_merge"] is True
+    assert any(f["path"] == "merged_only.py" for f in prev_bogus["files"])
+
+    db.create_run(
+        {
+            "id": "run_kept01",
+            "project_id": proj["id"],
+            "root_run_id": "run_kept01",
+            "provider": "agy",
+            "task_title": "Keep worktree merge",
+            "prompt": "code",
+            "status": "done",
+            "isolation": "worktree",
+            "branch_name": wt_kept.branch_name,
+            "base_branch": "main",
+            "base_commit": bogus_sha,
+            "worktree_path": str(wt_kept.worktree_path),
+            "git_diff": "fallback-stored-diff",
+        }
+    )
+    merge_run_with_lock("run_kept01", squash=False, cleanup=False, db=db)
+    stored_after = db.get_run("run_kept01")
+    assert stored_after is not None
+    assert "merged_only.py" in (stored_after.get("git_diff") or "")
+
+    # Edit another file in the kept worktree AFTER merge -> Diff Gate MUST NOT show post-merge live edits!
+    (wt_kept.worktree_path / "post_merge_unmerged.py").write_text("never_merged = True\n", encoding="utf-8")
+    app = create_app(db=db, auth_token="tok-r4")
+    client = TestClient(app)
+    resp = client.get("/api/runs/run_kept01/diff-preview", headers={"X-Kadvora-Token": "tok-r4"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["already_merged"] is True
+    assert body["can_merge"] is False
+    paths = [f["path"] for f in body["files"]]
+    assert "merged_only.py" in paths
+    assert "post_merge_unmerged.py" not in paths
+    discard_worktree(repo, wt_kept.worktree_path, wt_kept.branch_name)
+
+
+def test_opus_r4_discard_prunes_missing_dir_blocks_older_turn_and_hardens_agy_deny(tmp_path: Path) -> None:
+    """OPUS-006, OPUS-007, OPUS-009: discard prunes missing worktree dirs, validate_run_discardable blocks
+    older turns when a newer non-closed turn exists, and AgyDriver denies reordered force-push / rm -fr flags."""
+    repo = _init_repo(tmp_path / "repo_opus679")
+
+    # OPUS-007: manually removed worktree directory still registered in `.git/worktrees` -> discard prunes & succeeds!
+    wt = create_worktree(repo, run_id="run_prune01", role_name="worker")
+    (wt.worktree_path / "f.py").write_text("v = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "f.py"], cwd=wt.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "commit f"], cwd=wt.worktree_path, check=True, capture_output=True)
+    shutil.rmtree(wt.worktree_path)
+    assert not wt.worktree_path.exists()
+
+    disc = discard_worktree(repo, wt.worktree_path, wt.branch_name)
+    assert disc["status"] == "discarded"
+    assert disc["backup_ref"].startswith("refs/kadvora-backups/")
+    br_check = subprocess.run(
+        ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{wt.branch_name}"],
+        cwd=repo,
+        check=False,
+    )
+    assert br_check.returncode != 0
+
+    # OPUS-006: validate_run_discardable blocks older turn T1 when T2 (done) exists on shared worktree,
+    #           but allows T1 when T2 is failed+dismissed (matching frontend `getThreadDiscardTip`).
+    db = HubDB(tmp_path / "opus6.db")
+    proj = db.upsert_project(str(repo), name="repo_opus679")
+    shared_wt = str(repo / ".pm-worktrees" / "run_t1")
+    db.create_run(
+        {
+            "id": "run_t1",
+            "project_id": proj["id"],
+            "root_run_id": "run_t1",
+            "provider": "agy",
+            "task_title": "Turn 1",
+            "prompt": "t1",
+            "status": "done",
+            "isolation": "worktree",
+            "branch_name": "agents/main/worker-t1",
+            "base_branch": "main",
+            "worktree_path": shared_wt,
+        }
+    )
+    db.create_run(
+        {
+            "id": "run_t2",
+            "project_id": proj["id"],
+            "root_run_id": "run_t1",
+            "resumed_from_run_id": "run_t1",
+            "provider": "agy",
+            "task_title": "Turn 2",
+            "prompt": "t2",
+            "status": "done",
+            "isolation": "worktree",
+            "branch_name": "agents/main/worker-t1",
+            "base_branch": "main",
+            "worktree_path": shared_wt,
+        }
+    )
+    with pytest.raises(ValueError, match="run_t2"):
+        db.validate_run_discardable("run_t1")
+    assert db.validate_run_discardable("run_t2")["id"] == "run_t2"
+
+    db.update_run("run_t2", {"status": "failed", "resolution_status": "dismissed"})
+    assert db.validate_run_discardable("run_t1")["id"] == "run_t1"
+
+    # OPUS-009: AgyDriver denies reordered force push, +refspec push, git -C push, and rm -fr
+    spec = RunSpec(
+        provider="agy",
+        model="gemini-4-neon-high",
+        effort="high",
+        mode="auto",
+        isolation="worktree",
+        prompt="work",
+        cwd=str(repo),
+        sandbox=True,
+        autonomy_profile="full_auto",
+    )
+    cmd = AgyDriver().build_command(spec)
+    deny_rules = json.loads(cmd[cmd.index("--settings") + 1])["permissions"]["deny"]
+    for expected_rule in (
+        "command(git push *--force*)",
+        "command(git push * -f*)",
+        "command(git push *+*)",
+        "command(git * push *--force*)",
+        "command(rm -fr *)",
+    ):
+        assert expected_rule in deny_rules
+
+
+def test_opus_002_resumed_existing_worktree_aborts_if_merged_before_start(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """OPUS-002: resuming an existing worktree validates existence & merged_at under repo_git_lock before
+    spawning the subprocess, so a concurrent merge cannot race with T2 startup."""
+    monkeypatch.setenv("KADVORA_PM_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("KADVORA_PM_DATA_DIR", str(tmp_path / "data"))
+    repo = _init_repo(tmp_path / "repo_opus2")
+    wt = create_worktree(repo, run_id="run_orig01", role_name="backend")
+    (wt.worktree_path / "feature.py").write_text("ok = True\n", encoding="utf-8")
+
+    db = HubDB(tmp_path / "opus2.db")
+    proj = db.upsert_project(str(repo), name="repo_opus2")
+    db.create_run(
+        {
+            "id": "run_orig01",
+            "project_id": proj["id"],
+            "root_run_id": "run_orig01",
+            "provider": "fake_resume",
+            "provider_session_id": "sess_1",
+            "task_title": "Original turn",
+            "prompt": "do work",
+            "status": "done",
+            "isolation": "worktree",
+            "branch_name": wt.branch_name,
+            "base_branch": "main",
+            "base_commit": wt.base_commit,
+            "worktree_path": str(wt.worktree_path),
+        }
+    )
+
+    sentinel = tmp_path / "subprocess_ran.txt"
+
+    class _FakeResumeDriver(BaseDriver):
+        provider_id = "fake_resume"
+        supports_resume = True
+        supports_readonly = True
+
+        def build_command(self, spec: RunSpec) -> list[str]:
+            return [sys.executable, "-c", f"from pathlib import Path; Path({str(sentinel)!r}).write_text('ran')"]
+
+        def parse_line(self, line: str) -> list[ParsedEvent]:
+            return []
+
+    monkeypatch.setattr("kadvora_pm.runner.get_driver", lambda _pid, **_kw: _FakeResumeDriver())
+    monkeypatch.setattr("kadvora_pm.runner.detect_providers", lambda **_kw: [])
+    monkeypatch.setattr(
+        "kadvora_pm.runner.load_roster",
+        lambda: {
+            "guardrails": {"max_depth": 4, "max_runs_per_tree": 10},
+            "providers": {"fake_resume": {"kind": "cli", "default_model": "m1", "billing": "subscription"}},
+        },
+    )
+
+    # Prepare T2 (queued/starting on the shared worktree) BEFORE T1 is merged
+    prepared = prepare_delegation(
+        DelegateRequest(
+            provider="fake_resume",
+            task_title="Resume T1",
+            prompt="continue",
+            project_path=str(repo),
+            resume_run_id="run_orig01",
+        ),
+        db=db,
+    )
+    # Now T1 completes a kept-worktree merge while T2 is still queued/starting!
+    db.update_run("run_orig01", {"merged_at": "2026-12-18T17:00:00+00:00"})
+
+    # When T2 attempts to acquire the worktree and start, it MUST detect `merged_at` under `repo_git_lock`
+    # and fail cleanly WITHOUT ever spawning the subprocess!
+    final_t2 = asyncio.run(run_prepared_delegation(prepared, db=db))
+    assert final_t2["status"] == "failed"
+    assert "mergeada" in (final_t2.get("error_message") or "").lower()
+    assert not sentinel.exists()
+    discard_worktree(repo, wt.worktree_path, wt.branch_name)
+
+
 
 
 

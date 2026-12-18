@@ -1141,23 +1141,36 @@ function buildDiffPreview(run: RunRecord): DiffPreviewResponse {
     run.resolution_status === "retried";
   const alreadyMerged = Boolean(run.merged_at || mergedInThread);
   const warnings: string[] = [];
+  const warningCodes: Array<{ code: string; message: string; params?: Record<string, string | number> }> = [];
+  const pushWarn = (code: string, message: string, params?: Record<string, string | number>) => {
+    warnings.push(message);
+    warningCodes.push(params ? { code, message, params } : { code, message });
+  };
   if (!alreadyMerged) {
     if (run.status !== "done") {
-      warnings.push("Wait for this worker to finish (`done`) before merging its worktree branch.");
+      pushWarn("run_not_done", "Wait for this worker to finish (`done`) before merging its worktree branch.");
     }
     if (!run.branch_name || !run.worktree_path) {
-      warnings.push("This run no longer has an active worktree branch to merge.");
+      pushWarn("no_active_worktree", "This run no longer has an active worktree branch to merge.");
     }
     if (activeSibling) {
-      warnings.push(`Another turn in this thread (${activeSibling.id}) is still active.`);
+      pushWarn("active_sibling", `Another turn in this thread (${activeSibling.id}) is still active.`, {
+        runId: activeSibling.id,
+      });
     }
     if (!isAbsoluteTip) {
       const tip = thread[thread.length - 1];
-      warnings.push(
-        tip.status === "done"
-          ? `Open the latest turn (${tip.id}) in this thread to review and merge.`
-          : `Later turn ${tip.id} (${tip.status}) already touched this shared worktree. Resume it or discard.`,
-      );
+      if (tip.status === "done") {
+        pushWarn("newer_turn_done", `Open the latest turn (${tip.id}) in this thread to review and merge.`, {
+          runId: tip.id,
+        });
+      } else {
+        pushWarn(
+          "newer_turn_dirty",
+          `Later turn ${tip.id} (${tip.status}) already touched this shared worktree. Resume it or discard.`,
+          { runId: tip.id, status: tip.status },
+        );
+      }
     }
   }
   return {
@@ -1180,6 +1193,7 @@ function buildDiffPreview(run: RunRecord): DiffPreviewResponse {
       !isClosedRes,
     sensitive_files: [],
     warnings,
+    warning_codes: warningCodes,
     diff_stat: run.git_diff_stat || "2 files changed, 84 insertions(+), 6 deletions(-)",
     total_files: 2,
     total_additions: 84,
@@ -1715,7 +1729,7 @@ export const demoApi = {
     if (!run) throw new Error("Run not found");
     return buildDiffPreview(run);
   },
-  mergeRun: async (runId: string, _squash = false, cleanup = true) => {
+  mergeRun: async (runId: string, squash = false, cleanup = true) => {
     const run = state.runs.find((r) => r.id === runId);
     if (!run) throw new Error("Run not found");
     if (run.status !== "done") throw new Error("Only completed (`done`) runs can be merged.");
@@ -1753,6 +1767,9 @@ export const demoApi = {
       source_branch: run.branch_name || "agents/demo/branch",
       target_branch: run.base_branch || "main",
       pre_merge_backup_ref: `refs/kadvora-backups/pre-merge-${run.base_branch || "main"}-${run.id}`,
+      ...(squash && cleanup && run.branch_name?.startsWith("agents/")
+        ? { source_backup_ref: `refs/kadvora-backups/pre-squash-${run.id}` }
+        : {}),
       worktree_cleaned: cleanup,
       branch_deleted: cleanup,
     };
@@ -1782,7 +1799,7 @@ export const demoApi = {
     emitUpdate();
     return {
       status: "discarded",
-      backup_ref: "refs/kadvora-backup/demo-discard",
+      backup_ref: "refs/kadvora-backups/demo-discard",
       snapshotted_uncommitted: true,
     };
   },

@@ -151,6 +151,17 @@ describe("Director Quick Bar deterministic local triage", () => {
     const cleanup = triageDirectorPrompt("Clean up stale worktree branches in backend", providers);
     assert.equal(cleanup.roleName, "backend");
     assert.equal(cleanup.isolation, "worktree");
+
+    // R4-007: English bare imperative "Implement ..." activates worktree, while noun "implementation" stays readonly
+    const enImplement = triageDirectorPrompt("Implement a React pagination component", providers, [], {
+      roleOverride: "frontend",
+    });
+    assert.equal(enImplement.roleName, "frontend");
+    assert.equal(enImplement.isolation, "worktree");
+
+    const enNoun = triageDirectorPrompt("Review the React pagination implementation", providers);
+    assert.equal(enNoun.roleName, "frontend");
+    assert.equal(enNoun.isolation, "readonly");
   });
 
   it("recalculates isolation cleanly on roleOverride (Security always readonly; switching away unlocks worktree)", () => {

@@ -381,17 +381,17 @@ def create_app(
                     providers_cfg[pid]["models"] = ids
                     cur_default = str(providers_cfg[pid].get("default_model") or "").strip()
                     if not cur_default or (pid == "agy" and cur_default not in ids):
-                        preferred = next(
-                            (
-                                m
-                                for m in ids
-                                if (cur_default and f"-{cur_default.lower()}-high" in m.lower())
-                                or "deepseek-v4.1-flash-abliterated" in m
-                                or "1214" in m
-                            ),
-                            ids[0],
-                        )
-                        providers_cfg[pid]["default_model"] = preferred
+                        preferred = None
+                        if cur_default:
+                            cur_low = cur_default.lower()
+                            preferred = next((m for m in ids if f"-{cur_low}-high" in m.lower()), None) or next(
+                                (m for m in ids if cur_low in m.lower()), None
+                            )
+                        if not preferred and pid == "lutheos":
+                            preferred = next((m for m in ids if "deepseek-v4.1-flash-abliterated" in m), None)
+                        if not preferred and pid in {"openrouter", "openuncensored"}:
+                            preferred = next((m for m in ids if "deepseek-v4.1-flash-1214" in m), None)
+                        providers_cfg[pid]["default_model"] = preferred or ids[0]
                     updated_ids.append(pid)
         if updated_ids:
             save_roster(roster)
@@ -817,7 +817,9 @@ def create_app(
         if not run:
             raise HTTPException(status_code=404, detail=f"Run no encontrado: {run_id}")
         proj_root = Path(run["project_root_path"]) if run.get("project_root_path") else Path(".")
-        wt_path = Path(run["worktree_path"]) if run.get("worktree_path") else None
+        already_merged = bool(run.get("merged_at") or hub_db.find_merged_run_in_lineage(run_id))
+        # Once integrated, render the persisted historical diff rather than live post-merge edits from a kept worktree
+        wt_path = Path(run["worktree_path"]) if (run.get("worktree_path") and not already_merged) else None
         preview = preview_worktree_diff(
             proj_root,
             worktree_path=wt_path,
@@ -830,21 +832,24 @@ def create_app(
         )
         preview["run_id"] = run_id
         preview["run_status"] = run.get("status", "")
-        already_merged = bool(run.get("merged_at") or hub_db.find_merged_run_in_lineage(run_id))
         preview["already_merged"] = already_merged
         if already_merged:
             preview["can_merge"] = False
             preview["warnings"] = []
+            preview["warning_codes"] = []
         else:
             try:
                 hub_db.validate_run_mergeable(run_id)
             except ValueError as exc:
                 preview["can_merge"] = False
                 warnings_list = list(preview.get("warnings") or [])
+                warning_codes_list = list(preview.get("warning_codes") or [])
                 msg = str(exc)
                 if msg not in warnings_list:
                     warnings_list.insert(0, msg)
+                    warning_codes_list.insert(0, {"code": "merge_validation", "message": msg})
                 preview["warnings"] = warnings_list
+                preview["warning_codes"] = warning_codes_list
         return preview
 
     @app.post("/api/runs/{run_id}/merge")

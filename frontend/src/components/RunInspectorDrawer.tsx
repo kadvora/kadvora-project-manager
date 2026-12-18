@@ -291,7 +291,7 @@ export function RunInspectorDrawer({
       .catch(() => {});
   }, [run?.root_run_id, run?.max_budget_usd, missionLineageSig]);
 
-  // Load structured diff review gate preview whenever the Git Diff tab or squash mode changes (race-safe)
+  // Load structured diff review gate preview whenever the Git Diff tab, merge confirmation, or squash mode changes (race-safe)
   const loadDiffPreview = (runId: string, squash = squashMerge) => {
     const seq = ++diffReqSeqRef.current;
     setLoadingDiff(true);
@@ -300,19 +300,30 @@ export function RunInspectorDrawer({
       .then((preview) => {
         if (diffReqSeqRef.current !== seq) return;
         setDiffPreview(preview);
-        setExpandedDiffFiles(new Set(preview.files.slice(0, 4).map((f) => f.path)));
+        setExpandedDiffFiles(
+          new Set(
+            preview.files
+              .filter((f) => !f.sensitive)
+              .slice(0, 4)
+              .map((f) => f.path),
+          ),
+        );
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (diffReqSeqRef.current !== seq) return;
+        setDiffPreview(null);
+        setError(err instanceof Error ? err.message : t("inspector.errorLoadDiff"));
+      })
       .finally(() => {
         if (diffReqSeqRef.current === seq) setLoadingDiff(false);
       });
   };
 
   useEffect(() => {
-    if (!openRunId || tab !== "diff") return;
+    if (!openRunId || (tab !== "diff" && confirmAction !== "merge")) return;
     loadDiffPreview(openRunId, squashMerge);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openRunId, tab, squashMerge]);
+  }, [openRunId, tab, squashMerge, confirmAction]);
 
   // Single-flight coalesced refresh on SSE ticks: never cancels an in-flight getRunDetail
   // for the same run, avoids starvation, and refreshes immediately on terminal/resolution transitions.
@@ -676,8 +687,11 @@ export function RunInspectorDrawer({
       const res = await api.discardRun(operationRunId);
       onRefresh();
       if (activeRunIdRef.current !== operationRunId) return;
+      ++diffReqSeqRef.current;
+      setLoadingDiff(false);
       setDetail((prev) => (prev?.id === operationRunId ? { ...prev, worktree_path: null } : prev));
       setDiffPreview(null);
+      setExpandedDiffFiles(new Set());
       lastCompletedTsRef.current = 0;
       fetchRunDetailSingleFlight(operationRunId, true);
       setConfirmAction(null);
@@ -988,7 +1002,7 @@ export function RunInspectorDrawer({
                   <div className="flex gap-2">
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || loadingDiff || !canMergeRun || !diffPreview?.can_merge}
                       onClick={handleMerge}
                       className="ui-btn-solid-ok rounded-lg px-3.5 py-1.5 text-sm"
                     >
@@ -1007,6 +1021,7 @@ export function RunInspectorDrawer({
                   <input
                     type="checkbox"
                     checked={squashMerge}
+                    disabled={busy}
                     onChange={(e) => setSquashMerge(e.target.checked)}
                     className="rounded border-[var(--ui-border)]"
                   />
@@ -1403,15 +1418,51 @@ export function RunInspectorDrawer({
                         </div>
                       )}
 
-                      {!isAlreadyMerged && diffPreview.warnings.length > 0 && (
-                        <div className="space-y-1.5">
-                          {diffPreview.warnings.map((w, i) => (
-                            <div key={i} className="rounded-lg tone-danger px-3 py-2 text-xs">
-                              {w}
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                      {!isAlreadyMerged &&
+                        ((diffPreview.warning_codes && diffPreview.warning_codes.length > 0) ||
+                          diffPreview.warnings.length > 0) && (
+                          <div className="space-y-1.5">
+                            {(diffPreview.warning_codes && diffPreview.warning_codes.length > 0
+                              ? diffPreview.warning_codes.map((item) => {
+                                  const p = item.params || {};
+                                  switch (item.code) {
+                                    case "no_target_branch":
+                                      return t("inspector.warnNoTargetBranch");
+                                    case "repo_dirty":
+                                      return t("inspector.warnRepoDirty");
+                                    case "sensitive_files":
+                                      return t("inspector.warnSensitiveFiles", { files: String(p.files ?? "") });
+                                    case "missing_diff_base":
+                                      return t("inspector.warnMissingDiffBase");
+                                    case "staged_delete_recreated":
+                                      return t("inspector.warnStagedDeleteRecreated", {
+                                        files: String(p.files ?? ""),
+                                      });
+                                    case "run_not_done":
+                                      return t("inspector.warnRunNotDone");
+                                    case "no_active_worktree":
+                                      return t("inspector.warnNoActiveWorktree");
+                                    case "active_sibling":
+                                      return t("inspector.warnActiveSibling", { runId: String(p.runId ?? "") });
+                                    case "newer_turn_done":
+                                      return t("inspector.warnNewerTurnDone", { runId: String(p.runId ?? "") });
+                                    case "newer_turn_dirty":
+                                      return t("inspector.warnNewerTurnDirty", {
+                                        runId: String(p.runId ?? ""),
+                                        status: String(p.status ?? ""),
+                                      });
+                                    default:
+                                      return item.message;
+                                  }
+                                })
+                              : diffPreview.warnings
+                            ).map((w, i) => (
+                              <div key={i} className="rounded-lg tone-danger px-3 py-2 text-xs">
+                                {w}
+                              </div>
+                            ))}
+                          </div>
+                        )}
 
                       {isAlreadyMerged ? (
                         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg tone-ok px-3 py-2 text-xs">
@@ -1440,6 +1491,7 @@ export function RunInspectorDrawer({
                               <input
                                 type="checkbox"
                                 checked={squashMerge}
+                                disabled={busy}
                                 onChange={(e) => setSquashMerge(e.target.checked)}
                                 className="rounded border-[var(--ui-border)]"
                               />

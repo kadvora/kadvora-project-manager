@@ -1106,17 +1106,47 @@ async def _execute_single_attempt(
                 {"branch_name": wt.branch_name, "base_branch": wt.base_branch, "base_commit": wt.base_commit},
             )
         else:
-            if worktree_path and not Path(worktree_path).exists():
-                err_msg = f"El worktree '{worktree_path}' fue eliminado antes de iniciar la ejecución."
-                await asyncio.to_thread(
-                    hub_db.finalize_run,
-                    run_id,
-                    {"status": "failed", "exit_code": 1, "finished_at": utc_now(), "error_message": err_msg},
-                )
-                await asyncio.to_thread(hub_db.append_event, run_id, "error", err_msg[:160], {"stage": "starting"})
-                return ((await asyncio.to_thread(hub_db.get_run, run_id)) or run_record), None
+            if worktree_path:
+                def _start_existing_worktree_sync() -> tuple[dict[str, Any] | None, str]:
+                    wt_obj = Path(worktree_path)
+                    repo_root = find_repo_root(prepared.project_dir) or (
+                        find_repo_root(wt_obj.parent) if wt_obj.parent.exists() else None
+                    )
+                    lock_ctx = repo_git_lock(repo_root) if repo_root is not None else contextlib.nullcontext()
+                    with lock_ctx:
+                        cur_row = hub_db.get_run(run_id)
+                        if not cur_row or cur_row.get("status") != "starting":
+                            return None, ""
+                        if not wt_obj.exists():
+                            return (
+                                None,
+                                f"El worktree '{worktree_path}' fue eliminado antes de iniciar la ejecución.",
+                            )
+                        merged_peer = hub_db.find_merged_run_in_lineage(run_id)
+                        if merged_peer:
+                            return (
+                                None,
+                                f"La rama de este hilo ya fue mergeada en {merged_peer['id']} antes de iniciar la reanudación.",
+                            )
+                        return hub_db.transition_starting_to_running(run_id), ""
 
-            transitioned = await asyncio.to_thread(hub_db.transition_starting_to_running, run_id)
+                transitioned, start_err = await asyncio.to_thread(_start_existing_worktree_sync)
+                if start_err:
+                    await asyncio.to_thread(
+                        hub_db.finalize_run,
+                        run_id,
+                        {
+                            "status": "failed",
+                            "exit_code": 1,
+                            "finished_at": utc_now(),
+                            "error_message": start_err,
+                        },
+                    )
+                    await asyncio.to_thread(hub_db.append_event, run_id, "error", start_err[:160], {"stage": "starting"})
+                    return ((await asyncio.to_thread(hub_db.get_run, run_id)) or run_record), None
+            else:
+                transitioned = await asyncio.to_thread(hub_db.transition_starting_to_running, run_id)
+
             if transitioned is None:
                 latest_k = await asyncio.to_thread(hub_db.get_run, run_id)
                 return (latest_k or run_record), None

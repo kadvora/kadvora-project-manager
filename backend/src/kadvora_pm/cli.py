@@ -451,6 +451,12 @@ def merge(
     else:
         cleaned_hint = ""
     console.print(f"[green]Merge OK:[/green] {res['source_branch']} -> {res['target_branch']}{cleaned_hint}")
+    for key, label in (
+        ("pre_merge_backup_ref", "Respaldo pre-merge"),
+        ("source_backup_ref", "Respaldo rama origen"),
+    ):
+        if res.get(key):
+            console.print(f"[cyan]{label}:[/cyan] {res[key]}")
     if res.get("cleanup_error"):
         console.print(f"[yellow]Aviso de limpieza:[/yellow] {res['cleanup_error']}")
     if res.get("restore_error"):
@@ -469,6 +475,12 @@ def discard(
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
     console.print(f"[yellow]Descartado:[/yellow] {res['branch_name'] or run_id}")
+    if res.get("backup_ref"):
+        snap_note = " (cambios sin commitear incluidos)" if res.get("snapshotted_uncommitted") else ""
+        console.print(
+            f"[cyan]Respaldo recuperable:[/cyan] {res['backup_ref']}{snap_note} "
+            f"(git branch rescue {res['backup_ref']})"
+        )
 
 
 @app.command()

@@ -2048,6 +2048,11 @@ class HubDB:
             )
         if not run.get("branch_name") or not run.get("base_branch"):
             raise ValueError("Este run no tiene una rama de worktree para mergear.")
+        if run.get("base_branch") == "HEAD":
+            raise ValueError(
+                "La tarea se creó desde un HEAD desacoplado (sin rama destino explícita). "
+                "Crea o selecciona una rama concreta antes de mergear."
+            )
         merged_peer = self.find_merged_run_in_lineage(run_id)
         if merged_peer:
             raise ValueError(
@@ -2112,6 +2117,38 @@ class HubDB:
                 raise ValueError(
                     f"No puedes descartar este worktree porque el run activo {active_wt[0]['id']} lo está usando."
                 )
+        # Prevent discarding an earlier turn when a newer non-closed turn exists on the same thread / shared worktree
+        # (matches frontend `getThreadDiscardTip` so API and CLI enforce the exact same safety invariant).
+        wt_clean = str(run.get("worktree_path") or "").strip()
+        with self.connect() as conn:
+            cur_rowid_row = conn.execute("SELECT rowid FROM runs WHERE id = ?", (run_id,)).fetchone()
+            cur_rowid = int(cur_rowid_row["rowid"]) if cur_rowid_row else 0
+            newer_turn = conn.execute(
+                """
+                SELECT id, status FROM runs
+                WHERE id != ?
+                  AND (
+                      resumed_from_run_id = ?
+                      OR (
+                          ? != ''
+                          AND worktree_path = ?
+                          AND (started_at > ? OR (started_at = ? AND rowid > ?))
+                      )
+                  )
+                  AND NOT (
+                      status IN ('failed', 'killed')
+                      AND COALESCE(resolution_status, '') IN ('superseded', 'dismissed')
+                  )
+                ORDER BY started_at DESC, rowid DESC
+                LIMIT 1
+                """,
+                (run_id, run_id, wt_clean, wt_clean, run["started_at"], run["started_at"], cur_rowid),
+            ).fetchone()
+        if newer_turn:
+            raise ValueError(
+                f"El worktree compartido contiene trabajo posterior del turno {newer_turn['id']} "
+                f"(estado '{newer_turn['status']}'); descarta desde el último turno del hilo."
+            )
         return run
 
     def resolve_failed_run(

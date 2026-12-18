@@ -150,6 +150,12 @@ export interface DiffPreviewFile {
   patch: string;
 }
 
+export interface DiffPreviewWarningItem {
+  code: string;
+  message: string;
+  params?: Record<string, string | number>;
+}
+
 export interface DiffPreviewResponse {
   run_id: string;
   run_status: string;
@@ -160,6 +166,7 @@ export interface DiffPreviewResponse {
   can_merge: boolean;
   sensitive_files: string[];
   warnings: string[];
+  warning_codes?: DiffPreviewWarningItem[];
   diff_stat: string;
   diff_truncated?: boolean;
   totals_partial?: boolean;

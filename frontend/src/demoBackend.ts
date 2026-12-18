@@ -1155,6 +1155,12 @@ function buildDiffPreview(run: RunRecord): DiffPreviewResponse {
     if (run.status !== "done") {
       pushWarn("run_not_done", "Wait for this worker to finish (`done`) before merging its worktree branch.");
     }
+    if (isClosedRes) {
+      pushWarn("closed_resolution", `Run is marked '${run.resolution_status}' and cannot be merged.`, {
+        resolution: String(run.resolution_status ?? ""),
+        sub: String(run.superseded_by_run_id ?? ""),
+      });
+    }
     if (!run.branch_name || !run.worktree_path) {
       pushWarn("no_active_worktree", "This run no longer has an active worktree branch to merge.");
     }

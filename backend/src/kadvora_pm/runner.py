@@ -1144,6 +1144,18 @@ async def _execute_single_attempt(
                     )
                     await asyncio.to_thread(hub_db.append_event, run_id, "error", start_err[:160], {"stage": "starting"})
                     return ((await asyncio.to_thread(hub_db.get_run, run_id)) or run_record), None
+            elif spec.isolation == "inplace":
+                def _start_inplace_sync() -> dict[str, Any] | None:
+                    repo_root = find_repo_root(prepared.project_dir)
+                    if repo_root is None:
+                        return hub_db.transition_starting_to_running(run_id)
+                    with repo_git_lock(repo_root):
+                        cur_row = hub_db.get_run(run_id)
+                        if not cur_row or cur_row.get("status") != "starting":
+                            return None
+                        return hub_db.transition_starting_to_running(run_id)
+
+                transitioned = await asyncio.to_thread(_start_inplace_sync)
             else:
                 transitioned = await asyncio.to_thread(hub_db.transition_starting_to_running, run_id)
 

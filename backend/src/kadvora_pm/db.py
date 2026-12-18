@@ -2086,6 +2086,12 @@ class HubDB:
                 f"El trabajo de esta cadena ya fue mergeado en {merged_peer['id']} ({merged_peer['merged_at']}).",
                 runId=str(merged_peer["id"]),
             )
+        wt_raw = str(run.get("worktree_path") or "").strip()
+        if not wt_raw or not Path(wt_raw).is_dir():
+            raise MergeValidationError(
+                "no_active_worktree",
+                "El worktree de esta tarea ya no existe. Restaura el worktree antes de revisar y mergear.",
+            )
         if run.get("worktree_path"):
             active_wt = self.find_active_runs_by_worktree(run["worktree_path"], exclude_run_id=run_id)
             if active_wt:

@@ -1486,6 +1486,14 @@ export function RunInspectorDrawer({
                                       return t("inspector.warnDiffCmdError", {
                                         detail: String(p.detail ?? item.message),
                                       });
+                                    case "missing_source_branch":
+                                      return t("inspector.warnMissingSourceBranch", {
+                                        branch: String(p.branch ?? ""),
+                                      });
+                                    case "missing_target_branch":
+                                      return t("inspector.warnMissingTargetBranch", {
+                                        branch: String(p.branch ?? ""),
+                                      });
                                     default:
                                       return item.message;
                                   }

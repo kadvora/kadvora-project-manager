@@ -173,6 +173,32 @@ describe("Director Quick Bar deterministic local triage", () => {
     const enNoun = triageDirectorPrompt("Review the React pagination implementation", providers);
     assert.equal(enNoun.roleName, "frontend");
     assert.equal(enNoun.isolation, "readonly");
+
+    // R6-011: Informational English nouns ("documentation", "configuration", "migration") stay strictly readonly,
+    // while explicit verbs ("Configure ...", "Documenta ...", "Document ...") promote to worktree
+    for (const roPrompt of [
+      "Explain the documentation.",
+      "Review the configuration.",
+      "Check the migration status.",
+      "Inspect the integration plan.",
+    ]) {
+      assert.equal(
+        triageDirectorPrompt(roPrompt, providers).isolation,
+        "readonly",
+        `Expected readonly for informational prompt: ${roPrompt}`,
+      );
+    }
+    for (const wtPrompt of [
+      "Configure the API client.",
+      "Documenta el endpoint.",
+      "Document the API endpoint.",
+    ]) {
+      assert.equal(
+        triageDirectorPrompt(wtPrompt, providers).isolation,
+        "worktree",
+        `Expected worktree for write prompt: ${wtPrompt}`,
+      );
+    }
   });
 
   it("recalculates isolation cleanly on roleOverride (Security always readonly; switching away unlocks worktree)", () => {

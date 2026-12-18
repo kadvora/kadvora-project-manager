@@ -1658,6 +1658,310 @@ def test_r5_opus_c_quoted_redaction_legacy_rename_discard_mv_and_structured_code
         assert expected in deny_rules
 
 
+def test_r6_late_edit_preserved_on_merge_cleanup_and_discard_plus_ignored_main_protection(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R6-001 & R6-002: non-forced worktree removal + post-backup check preserves late edits in both merge
+    cleanup and discard, and main checkout ignored files are never overwritten by incoming tracked files."""
+    import kadvora_pm.worktree as wt_mod
+
+    repo = _init_repo(tmp_path / "repo_r6_12")
+    (repo / ".gitignore").write_text("local-settings.json\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "ignore local settings"], cwd=repo, check=True, capture_output=True)
+
+    # R6-002: Main repo has precious ignored file; agent branch force-commits same path -> merge MUST block!
+    wt_ign = create_worktree(repo, run_id="run_ignov1", role_name="backend")
+    (wt_ign.worktree_path / "local-settings.json").write_text("agent-overwrite\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-f", "local-settings.json"], cwd=wt_ign.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "track local"], cwd=wt_ign.worktree_path, check=True, capture_output=True)
+    (repo / "local-settings.json").write_text("user-precious\n", encoding="utf-8")
+
+    with pytest.raises(WorktreeError, match="local-settings.json"):
+        merge_agent_branch(
+            repo,
+            branch_name=wt_ign.branch_name,
+            target_branch="main",
+            worktree_path=wt_ign.worktree_path,
+            base_commit=wt_ign.base_commit,
+            cleanup=True,
+        )
+    assert (repo / "local-settings.json").read_text(encoding="utf-8") == "user-precious\n"
+    discard_worktree(repo, wt_ign.worktree_path, wt_ign.branch_name)
+
+    # R6-001a: Late edit written right before `git worktree remove` in merge cleanup MUST NOT be deleted!
+    wt_late = create_worktree(repo, run_id="run_late1", role_name="backend")
+    (wt_late.worktree_path / "report.py").write_text("v1 = True\n", encoding="utf-8")
+    real_git = wt_mod._git
+    injected_merge = {"done": False}
+
+    def _git_inject_late_merge(args, cwd, **kw):
+        if not injected_merge["done"] and args[:2] == ["worktree", "remove"]:
+            injected_merge["done"] = True
+            (wt_late.worktree_path / "report.py").write_text("v2_late_edit = True\n", encoding="utf-8")
+        return real_git(args, cwd, **kw)
+
+    monkeypatch.setattr(wt_mod, "_git", _git_inject_late_merge)
+    res_late = merge_agent_branch(
+        repo,
+        branch_name=wt_late.branch_name,
+        target_branch="main",
+        worktree_path=wt_late.worktree_path,
+        base_commit=wt_late.base_commit,
+        run_id="run_late1",
+        cleanup=True,
+    )
+    monkeypatch.setattr(wt_mod, "_git", real_git)
+    assert res_late["status"] == "merged"
+    assert res_late["worktree_cleaned"] is False
+    assert res_late["branch_deleted"] is False
+    assert res_late.get("cleanup_error")
+    assert (wt_late.worktree_path / "report.py").read_text(encoding="utf-8") == "v2_late_edit = True\n"
+
+    # R6-001b: Late edit written right after backup ref creation in discard MUST block removal!
+    injected_disc = {"done": False}
+
+    def _git_inject_late_disc(args, cwd, **kw):
+        res = real_git(args, cwd, **kw)
+        if not injected_disc["done"] and args[:1] == ["update-ref"] and len(args) >= 2 and "kadvora-backups" in args[1]:
+            injected_disc["done"] = True
+            (wt_late.worktree_path / "report.py").write_text("v3_post_backup = True\n", encoding="utf-8")
+        return res
+
+    monkeypatch.setattr(wt_mod, "_git", _git_inject_late_disc)
+    with pytest.raises(WorktreeError, match="posteriores al respaldo"):
+        discard_worktree(repo, wt_late.worktree_path, wt_late.branch_name)
+    monkeypatch.setattr(wt_mod, "_git", real_git)
+    assert (wt_late.worktree_path / "report.py").read_text(encoding="utf-8") == "v3_post_backup = True\n"
+    discard_worktree(repo, wt_late.worktree_path, wt_late.branch_name)
+
+
+def test_r6_missing_worktree_deleted_target_recreated_exact_manifest_signing_and_inplace_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R6-003..R6-009: missing worktree blocked; deleted target branch blocked; exact recreated net diff (+0/-0
+    and +1/-1); strict manifest failure aborts merge; signing failure with MERGE_HEAD completes; inplace waits on lock."""
+    import kadvora_pm.worktree as wt_mod
+
+    monkeypatch.setenv("KADVORA_PM_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("KADVORA_PM_DATA_DIR", str(tmp_path / "data"))
+    repo = _init_repo(tmp_path / "repo_r6_all")
+    (repo / "example.txt").write_text("alpha\nbeta\ngamma\n", encoding="utf-8")
+    subprocess.run(["git", "add", "example.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add example"], cwd=repo, check=True, capture_output=True)
+
+    # R6-004: committed deletion + identical recreation -> 0 files, +0/-0; 1-line change -> exact +1/-1!
+    wt_rec = create_worktree(repo, run_id="run_rec_exact", role_name="backend")
+    subprocess.run(["git", "rm", "example.txt"], cwd=wt_rec.worktree_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "rm example"], cwd=wt_rec.worktree_path, check=True, capture_output=True)
+    (wt_rec.worktree_path / "example.txt").write_text("alpha\nbeta\ngamma\n", encoding="utf-8")
+    prev_ident = preview_worktree_diff(
+        repo,
+        worktree_path=wt_rec.worktree_path,
+        branch_name=wt_rec.branch_name,
+        target_branch="main",
+        base_commit=wt_rec.base_commit,
+    )
+    assert prev_ident["total_files"] == 0
+    assert prev_ident["total_additions"] == 0
+    assert prev_ident["total_deletions"] == 0
+    assert prev_ident["totals_partial"] is False
+
+    (wt_rec.worktree_path / "example.txt").write_text("alpha\nBETA\ngamma\n", encoding="utf-8")
+    prev_edit = preview_worktree_diff(
+        repo,
+        worktree_path=wt_rec.worktree_path,
+        branch_name=wt_rec.branch_name,
+        target_branch="main",
+        base_commit=wt_rec.base_commit,
+    )
+    assert prev_edit["total_files"] == 1
+    assert prev_edit["total_additions"] == 1
+    assert prev_edit["total_deletions"] == 1
+    assert prev_edit["totals_partial"] is False
+    discard_worktree(repo, wt_rec.worktree_path, wt_rec.branch_name)
+
+    # R6-003: Missing worktree directory cannot authorize stored_diff preview or merge!
+    wt_gone = create_worktree(repo, run_id="run_gone01", role_name="worker")
+    (wt_gone.worktree_path / "a.py").write_text("a = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "a.py"], cwd=wt_gone.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "commit a"], cwd=wt_gone.worktree_path, check=True, capture_output=True)
+    shutil.rmtree(wt_gone.worktree_path)
+
+    prev_gone = preview_worktree_diff(
+        repo,
+        worktree_path=wt_gone.worktree_path,
+        branch_name=wt_gone.branch_name,
+        target_branch="main",
+        base_commit=wt_gone.base_commit,
+        stored_diff="diff --git a/a.py b/a.py\n@@ -0,0 +1 @@\n+a = 1\n",
+    )
+    assert prev_gone["can_merge"] is False
+    assert any(w.get("code") == "no_active_worktree" for w in prev_gone["warning_codes"])
+    with pytest.raises(WorktreeError, match="ya no existe"):
+        merge_agent_branch(
+            repo,
+            branch_name=wt_gone.branch_name,
+            target_branch="main",
+            worktree_path=wt_gone.worktree_path,
+            base_commit=wt_gone.base_commit,
+        )
+    db = HubDB(tmp_path / "r6.db")
+    proj = db.upsert_project(str(repo), name="repo_r6_all")
+    db.create_run(
+        {
+            "id": "run_gone01",
+            "project_id": proj["id"],
+            "root_run_id": "run_gone01",
+            "provider": "agy",
+            "task_title": "Gone wt",
+            "prompt": "work",
+            "status": "done",
+            "isolation": "worktree",
+            "branch_name": wt_gone.branch_name,
+            "base_branch": "main",
+            "base_commit": wt_gone.base_commit,
+            "worktree_path": str(wt_gone.worktree_path),
+        }
+    )
+    with pytest.raises(ValueError, match="ya no existe"):
+        db.validate_run_mergeable("run_gone01")
+    discard_worktree(repo, wt_gone.worktree_path, wt_gone.branch_name)
+
+    # R6-009: Deleted target branch produces can_merge=False + missing_target_branch warning!
+    subprocess.run(["git", "checkout", "-b", "feature/temp-del"], cwd=repo, check=True, capture_output=True)
+    wt_del_t = create_worktree(repo, run_id="run_delt01", role_name="backend")
+    (wt_del_t.worktree_path / "ok.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "checkout", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "branch", "-D", "feature/temp-del"], cwd=repo, check=True, capture_output=True)
+    prev_delt = preview_worktree_diff(
+        repo,
+        worktree_path=wt_del_t.worktree_path,
+        branch_name=wt_del_t.branch_name,
+        target_branch="feature/temp-del",
+        base_commit=wt_del_t.base_commit,
+    )
+    assert prev_delt["can_merge"] is False
+    assert any(w.get("code") == "missing_target_branch" for w in prev_delt["warning_codes"])
+    discard_worktree(repo, wt_del_t.worktree_path, wt_del_t.branch_name)
+
+    # R6-005 & R6-006: Failing `--name-status` in manifest capture aborts merge cleanly BEFORE mutating main!
+    wt_mf = create_worktree(repo, run_id="run_mf01", role_name="backend")
+    (wt_mf.worktree_path / "mf.py").write_text("mf = 1\n", encoding="utf-8")
+    real_git = wt_mod._git
+
+    def _git_fail_name_status(args, cwd, **kw):
+        if len(args) >= 2 and args[0] == "diff" and "--name-status" in args:
+            return subprocess.CompletedProcess(args, 128, "", "simulated name-status failure")
+        return real_git(args, cwd, **kw)
+
+    monkeypatch.setattr(wt_mod, "_git", _git_fail_name_status)
+    with pytest.raises(WorktreeError, match="estados de archivo"):
+        merge_agent_branch(
+            repo,
+            branch_name=wt_mf.branch_name,
+            target_branch="main",
+            worktree_path=wt_mf.worktree_path,
+            base_commit=wt_mf.base_commit,
+            cleanup=True,
+        )
+    monkeypatch.setattr(wt_mod, "_git", real_git)
+    assert not (repo / "mf.py").exists()
+    assert wt_mf.worktree_path.exists()
+
+    # R6-007: Signing failure leaving MERGE_HEAD completes cleanly via `commit --no-verify --no-edit`!
+    sim_sign_failed = {"done": False}
+
+    def _git_sim_signing_failure(args, cwd, **kw):
+        if not sim_sign_failed["done"] and args[:1] == ["merge"] and "--no-ff" in args:
+            sim_sign_failed["done"] = True
+            # Stage merge with --no-commit so MERGE_HEAD is created, then return a GPG signing failure!
+            no_commit_args = [a for a in args if a != "--commit"]
+            no_commit_args.insert(1, "--no-commit")
+            real_git(no_commit_args, cwd, **kw)
+            return subprocess.CompletedProcess(args, 128, "", "error: gpg failed to sign the data\nfatal: failed to write commit object")
+        return real_git(args, cwd, **kw)
+
+    monkeypatch.setattr(wt_mod, "_git", _git_sim_signing_failure)
+    res_sign = merge_agent_branch(
+        repo,
+        branch_name=wt_mf.branch_name,
+        target_branch="main",
+        worktree_path=wt_mf.worktree_path,
+        base_commit=wt_mf.base_commit,
+        run_id="run_mf01",
+        cleanup=True,
+    )
+    monkeypatch.setattr(wt_mod, "_git", real_git)
+    assert res_sign["status"] == "merged"
+    assert (repo / "mf.py").exists()
+
+    # R6-008: Inplace startup transition waits for `repo_git_lock` instead of racing with an active merge!
+    class _FastInplaceDriver(BaseDriver):
+        provider_id = "fake_inplace"
+        supports_resume = False
+        supports_readonly = True
+
+        def build_command(self, spec: RunSpec) -> list[str]:
+            return [sys.executable, "-c", "print('ok')"]
+
+        def parse_line(self, line: str) -> list[ParsedEvent]:
+            return []
+
+    monkeypatch.setattr("kadvora_pm.runner.get_driver", lambda _pid, **_kw: _FastInplaceDriver())
+    monkeypatch.setattr("kadvora_pm.runner.detect_providers", lambda **_kw: [])
+    monkeypatch.setattr(
+        "kadvora_pm.runner.load_roster",
+        lambda: {
+            "guardrails": {"max_depth": 4, "max_runs_per_tree": 10},
+            "providers": {"fake_inplace": {"kind": "cli", "default_model": "m1", "billing": "subscription"}},
+        },
+    )
+    prep_inp = prepare_delegation(
+        DelegateRequest(
+            provider="fake_inplace",
+            task_title="Inplace lock test",
+            prompt="edit",
+            project_path=str(repo),
+            isolation="inplace",
+        ),
+        db=db,
+    )
+    lock_acquired = threading.Event()
+    release_lock = threading.Event()
+    observed_while_locked: dict[str, str] = {}
+
+    def _hold_merge_lock() -> None:
+        with repo_git_lock(repo):
+            lock_acquired.set()
+            release_lock.wait(timeout=5.0)
+            cur = db.get_run(prep_inp.run_id)
+            observed_while_locked["status"] = str(cur["status"]) if cur else ""
+
+    holder = threading.Thread(target=_hold_merge_lock)
+    holder.start()
+    assert lock_acquired.wait(timeout=3.0)
+
+    inplace_done = threading.Event()
+    inplace_result: dict[str, object] = {}
+
+    def _run_inplace() -> None:
+        inplace_result["run"] = asyncio.run(run_prepared_delegation(prep_inp, db=db))
+        inplace_done.set()
+
+    runner_t = threading.Thread(target=_run_inplace)
+    runner_t.start()
+    # Give runner thread a brief moment to reach the lock barrier; it MUST NOT enter `running` while lock is held!
+    assert not inplace_done.wait(timeout=0.35)
+    release_lock.set()
+    holder.join(timeout=5.0)
+    runner_t.join(timeout=5.0)
+    assert observed_while_locked["status"] in {"queued", "starting"}
+    assert inplace_done.is_set()
+    assert inplace_result["run"]["status"] == "done"
+
+
+
 
 
 

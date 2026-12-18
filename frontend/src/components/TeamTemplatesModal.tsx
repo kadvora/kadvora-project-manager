@@ -335,7 +335,7 @@ export function TeamTemplatesModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="team-templates-title"
-        className="ui-card-solid flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl"
+        className="ui-card-solid flex h-[min(760px,90vh)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl"
       >
         {/* Header */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--ui-border)] bg-[var(--ui-surface-2)] px-5 py-4">

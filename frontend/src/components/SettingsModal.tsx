@@ -354,7 +354,7 @@ export function SettingsModal({
         aria-labelledby={titleId}
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className="ui-card-solid flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--ui-border-strong)] shadow-[var(--ui-shadow-modal)]"
+        className="ui-card-solid flex h-[min(740px,88vh)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--ui-border-strong)] shadow-[var(--ui-shadow-modal)]"
       >
         {/* Top Modal Header + 1-click Theme & Language quick toggles */}
         <div className="flex items-center justify-between gap-2 border-b border-[var(--ui-border)] px-4 py-3 sm:px-5 sm:py-3.5">
@@ -457,8 +457,9 @@ export function SettingsModal({
             })}
           </nav>
 
-          {/* Active Section */}
-          <div className="min-h-0 flex-1 overflow-y-auto p-5">
+          {/* Active Section (scrollable body + optional pinned footer so modal height stays 100% constant across tabs) */}
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="min-h-0 flex-1 overflow-y-auto p-5">
             {tab === "projects" && (
               <div className="space-y-5">
                 {projects.length === 0 ? (
@@ -714,37 +715,6 @@ export function SettingsModal({
                             </div>
                           </div>
                         </div>
-
-                        {projectStatus && (
-                          <div
-                            className={`rounded-lg px-3 py-2 text-xs font-medium ${
-                              projectStatus.kind === "ok" ? "tone-ok" : "tone-danger"
-                            }`}
-                          >
-                            {projectStatus.text}
-                          </div>
-                        )}
-
-                        <div className="flex items-center justify-end gap-2 pt-1">
-                          <button
-                            type="button"
-                            disabled={!projectDirty || savingProject}
-                            onClick={handleResetProject}
-                            className="ui-btn-secondary rounded-lg px-3 py-2 text-xs font-medium disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
-                          >
-                            {t("settings.projects.reset")}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!projectDirty || savingProject}
-                            onClick={handleSaveProject}
-                            className="ui-btn-primary rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
-                          >
-                            {savingProject
-                              ? t("settings.projects.saving")
-                              : t("settings.projects.save")}
-                          </button>
-                        </div>
                       </div>
                     )}
                   </>
@@ -955,40 +925,6 @@ export function SettingsModal({
                         />
                       </button>
                     </div>
-
-                    {guardrailsStatus && (
-                      <div
-                        className={`rounded-lg px-3 py-2 text-xs font-medium ${
-                          guardrailsStatus.kind === "ok" ? "tone-ok" : "tone-danger"
-                        }`}
-                      >
-                        {guardrailsStatus.text}
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-end gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={!guardrailsDirty || savingGuardrails}
-                        onClick={() => {
-                          setGuardrails(readGuardrailsDraft(rosterData));
-                          setGuardrailsStatus(null);
-                        }}
-                        className="ui-btn-secondary rounded-lg px-3 py-2 text-xs font-medium disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
-                      >
-                        {t("settings.guardrails.reset")}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!guardrailsDirty || savingGuardrails}
-                        onClick={handleSaveGuardrails}
-                        className="ui-btn-primary rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
-                      >
-                        {savingGuardrails
-                          ? t("settings.guardrails.saving")
-                          : t("settings.guardrails.save")}
-                      </button>
-                    </div>
                   </>
                 )}
               </div>
@@ -1165,6 +1101,82 @@ export function SettingsModal({
                       </dd>
                     </div>
                   </dl>
+                </div>
+              </div>
+            )}
+            </div>
+
+            {tab === "projects" && activeProject && (
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--ui-border)] bg-[var(--ui-inset)]/50 px-5 py-3">
+                <div className="min-w-0 flex-1">
+                  {projectStatus && (
+                    <span
+                      className={`inline-block rounded-md px-2.5 py-1 text-xs font-medium ${
+                        projectStatus.kind === "ok" ? "tone-ok" : "tone-danger"
+                      }`}
+                    >
+                      {projectStatus.text}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!projectDirty || savingProject}
+                    onClick={handleResetProject}
+                    className="ui-btn-secondary rounded-lg px-3 py-2 text-xs font-medium disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {t("settings.projects.reset")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!projectDirty || savingProject}
+                    onClick={handleSaveProject}
+                    className="ui-btn-primary rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {savingProject
+                      ? t("settings.projects.saving")
+                      : t("settings.projects.save")}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {tab === "guardrails" && rosterData && (
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--ui-border)] bg-[var(--ui-inset)]/50 px-5 py-3">
+                <div className="min-w-0 flex-1">
+                  {guardrailsStatus && (
+                    <span
+                      className={`inline-block rounded-md px-2.5 py-1 text-xs font-medium ${
+                        guardrailsStatus.kind === "ok" ? "tone-ok" : "tone-danger"
+                      }`}
+                    >
+                      {guardrailsStatus.text}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!guardrailsDirty || savingGuardrails}
+                    onClick={() => {
+                      setGuardrails(readGuardrailsDraft(rosterData));
+                      setGuardrailsStatus(null);
+                    }}
+                    className="ui-btn-secondary rounded-lg px-3 py-2 text-xs font-medium disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {t("settings.guardrails.reset")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!guardrailsDirty || savingGuardrails}
+                    onClick={handleSaveGuardrails}
+                    className="ui-btn-primary rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {savingGuardrails
+                      ? t("settings.guardrails.saving")
+                      : t("settings.guardrails.save")}
+                  </button>
                 </div>
               </div>
             )}

@@ -24,10 +24,15 @@ import {
   ROOM_BOUNDS,
   SECURITY_NPC_POS,
   SECURITY_SLOTS,
+  buildResumeThread,
   buildWalkPath,
   classifyRunDepartment,
+  collapseRunsByThread,
   createEmptySeatMemory,
+  dedupeWorktreeBranchRuns,
   getRunStatusTone,
+  getThreadDiscardTip,
+  getThreadRootId,
   isActiveRunStatus,
   isHiddenFromOfficeFloor,
   isResolvedFailedRun,
@@ -823,5 +828,137 @@ describe("Spatial & personal space invariants across all rooms", () => {
     assert.equal(getRunStatusTone({ status: "done", resolution_status: null }), "tone-ok");
     assert.equal(getRunStatusTone({ status: "failed", resolution_status: null }), "tone-danger");
     assert.equal(getRunStatusTone({ status: "failed", resolution_status: "superseded" }), "tone-neutral");
+  });
+
+  it("collapses multi-turn resumed threads to 1 avatar in 2D Office, keeps sticky desk continuity, and handles rho-cycles & QA tips", () => {
+    // 1. Active Turn 2 collapses completed Turn 1 (no duplicate avatar in Zona Café!)
+    //    AND keeps `actor.id === threadRootId` so appearance, motionRef & sticky seat persist across turns!
+    const t1 = makeRun({
+      id: "run_thread_t1",
+      role_name: "frontend",
+      status: "done",
+      worktree_path: "/repo/.pm-worktrees/run_thread_t1",
+      branch_name: "agents/main/frontend-t1",
+      started_at: "2026-12-17T10:00:00Z",
+    });
+    const t2 = makeRun({
+      id: "run_thread_t2",
+      root_run_id: "run_thread_t1",
+      resumed_from_run_id: "run_thread_t1",
+      role_name: "frontend",
+      status: "running",
+      worktree_path: "/repo/.pm-worktrees/run_thread_t1",
+      branch_name: "agents/main/frontend-t1",
+      started_at: "2026-12-17T10:05:00Z",
+    });
+    const sharedSeats = createEmptySeatMemory("thread_test_1");
+    // Seat peerDev at DESK 01 first, then add t1 -> takes DESK 02
+    const peerDev = makeRun({
+      id: "run_peer_dev",
+      role_name: "backend",
+      status: "running",
+      started_at: "2026-12-17T09:55:00Z",
+    });
+    planOfficeFloor([peerDev], [], sharedSeats);
+    const t1Running = { ...t1, status: "running" as const };
+    const planT1 = planOfficeFloor([peerDev, t1Running], [], sharedSeats);
+    const t1DeskPos = planT1.targetActors.find((a) => a.id === "run_thread_t1")?.target;
+    assert.deepEqual(t1DeskPos, DESK_BAYS[1].seat);
+
+    // Even if peerDev frees DESK 01 when transitioning to T2 running, T2 keeps SAME actor.id ("run_thread_t1")
+    // AND SAME sticky DESK 02 (never hops to DESK 01 or changes appearance!)
+    const planActive = planOfficeFloor([t1, t2], [], sharedSeats);
+    assert.equal(planActive.targetActors.length, 1, "1 multi-turn thread must render strictly 1 avatar");
+    const threadActor = planActive.targetActors.find((a) => a.id === "run_thread_t1");
+    assert.ok(threadActor);
+    assert.equal(threadActor.run.id, "run_thread_t2");
+    assert.equal(threadActor.zone, "desk");
+    assert.deepEqual(threadActor.target, DESK_BAYS[1].seat, "Multi-turn thread keeps its exact sticky desk!");
+    assert.equal(planActive.hiddenLoungeCount, 0);
+
+    // 2. When T1 is `done` and T2 is `queued`, T1 keeps resting in Zona Café while queuedRunsCount === 1
+    const t2Queued = { ...t2, status: "queued" as const };
+    const planQueued = planOfficeFloor([t1, t2Queued], [], createEmptySeatMemory("thread_test_q"));
+    assert.equal(planQueued.targetActors.length, 1);
+    assert.equal(planQueued.targetActors[0].id, "run_thread_t1");
+    assert.equal(planQueued.targetActors[0].zone, "lounge");
+    assert.equal(planQueued.queuedRunsCount, 1);
+
+    // 3. When Turn 2 finishes `done`, only Turn 2 sits in Zona Café (Turn 1 does NOT take a 2nd lounge spot)
+    const t2Done = { ...t2, status: "done" as const };
+    const planDone = planOfficeFloor([t1, t2Done], [], createEmptySeatMemory("thread_test_2"));
+    assert.equal(planDone.targetActors.length, 1);
+    assert.equal(planDone.targetActors[0].id, "run_thread_t1");
+    assert.equal(planDone.targetActors[0].run.id, "run_thread_t2");
+    assert.equal(planDone.targetActors[0].zone, "lounge");
+    assert.equal(planDone.hiddenLoungeCount, 0);
+
+    // 4. When Turn 2 fails & is superseded by another worktree, `getThreadDiscardTip` returns T1 so cleanup isn't deadlocked
+    const t2Superseded = { ...t2, status: "failed" as const, resolution_status: "superseded" as const };
+    const planSup = planOfficeFloor([t1, t2Superseded], [], createEmptySeatMemory("thread_test_3"));
+    assert.equal(planSup.targetActors.length, 1);
+    assert.equal(planSup.targetActors[0].run.id, "run_thread_t1");
+    assert.equal(getThreadDiscardTip(t1, [t1, t2Superseded]).id, "run_thread_t1");
+
+    // 5. `buildResumeThread` orders T1 -> T2 -> T3 chronologically and handles rho-shaped cycles + missing root
+    const t3 = makeRun({
+      id: "run_thread_t3",
+      root_run_id: "run_thread_t1",
+      resumed_from_run_id: "run_thread_t2",
+      role_name: "frontend",
+      status: "done",
+      worktree_path: "/repo/.pm-worktrees/run_thread_t1",
+      branch_name: "agents/main/frontend-t1",
+      started_at: "2026-12-17T10:10:00Z",
+    });
+    const ordered = buildResumeThread(t2Done, [t3, t1, t2Done]);
+    assert.deepEqual(
+      ordered.map((r) => r.id),
+      ["run_thread_t1", "run_thread_t2", "run_thread_t3"],
+    );
+
+    // Even when T1 scrolled out of window, T2 and T3 share root key "run_thread_t1"
+    const partialMap = new Map([
+      [t2Done.id, t2Done],
+      [t3.id, t3],
+    ]);
+    assert.equal(getThreadRootId(t2Done, partialMap), "run_thread_t1");
+    assert.equal(getThreadRootId(t3, partialMap), "run_thread_t1");
+    assert.equal(collapseRunsByThread([t2Done, t3], [t2Done, t3]).length, 1);
+
+    // Rho-shaped cycle safety: tail ("aaa_tail" < "cyc_a") -> cyc_a -> cyc_b -> cyc_a ALL map to canonical "cyc_a"!
+    const cycTail = makeRun({ id: "aaa_tail", resumed_from_run_id: "cyc_a" });
+    const cycA = makeRun({ id: "cyc_a", resumed_from_run_id: "cyc_b" });
+    const cycB = makeRun({ id: "cyc_b", resumed_from_run_id: "cyc_a" });
+    const cycMap = new Map([
+      [cycTail.id, cycTail],
+      [cycA.id, cycA],
+      [cycB.id, cycB],
+    ]);
+    assert.equal(getThreadRootId(cycTail, cycMap), "cyc_a");
+    assert.equal(getThreadRootId(cycA, cycMap), "cyc_a");
+    assert.equal(getThreadRootId(cycB, cycMap), "cyc_a");
+    assert.equal(buildResumeThread(cycTail, [cycTail, cycA, cycB]).length, 3);
+
+    // 6. `dedupeWorktreeBranchRuns` picks T3 (tip) over T1/T2, and NEVER hides an unresolved failed tip T2 behind T1 done!
+    const otherWt = makeRun({
+      id: "run_other_wt",
+      role_name: "backend",
+      status: "done",
+      worktree_path: "/repo/.pm-worktrees/run_other_wt",
+      branch_name: "agents/main/backend-other",
+      started_at: "2026-12-17T10:02:00Z",
+    });
+    const dedupedBranches = dedupeWorktreeBranchRuns([t1, t2Done, t3, otherWt]);
+    assert.equal(dedupedBranches.length, 2);
+    assert.deepEqual(
+      dedupedBranches.map((r) => r.id),
+      ["run_thread_t3", "run_other_wt"],
+    );
+
+    const t2FailedOpen = { ...t2, status: "failed" as const, resolution_status: null };
+    const dedupedFailedTip = dedupeWorktreeBranchRuns([t1, t2FailedOpen]);
+    assert.equal(dedupedFailedTip.length, 1);
+    assert.equal(dedupedFailedTip[0].id, "run_thread_t2", "Failed tip turn must NOT be hidden behind older done T1");
   });
 });

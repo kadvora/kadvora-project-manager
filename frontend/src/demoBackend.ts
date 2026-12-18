@@ -1,3 +1,4 @@
+import { buildResumeThread, isActiveRunStatus } from "./officeLayout";
 import type {
   AgentMessage,
   BoardEntry,
@@ -30,6 +31,20 @@ type DemoListener = (snapshot: DemoSnapshot) => void;
 
 const listeners = new Set<DemoListener>();
 let demoRevision = 1;
+const demoDynamicRunIds = new Set<string>();
+const demoQueueOrder = new Map<string, number>();
+const demoTimers = new Map<string, number>();
+let demoQueueSeq = 0;
+const DEMO_MAX_CONCURRENT_RUNS = 3;
+const DEMO_MAX_CONCURRENT_PER_PROVIDER = 2;
+
+function clearDemoRunTimer(runId: string): void {
+  const tid = demoTimers.get(runId);
+  if (tid !== undefined) {
+    window.clearTimeout(tid);
+    demoTimers.delete(runId);
+  }
+}
 
 function isoAgo(minutesAgo: number): string {
   return new Date(Date.now() - minutesAgo * 60_000).toISOString();
@@ -1111,6 +1126,35 @@ const DEMO_QUOTAS: QuotasResponse = {
 };
 
 function buildDiffPreview(run: RunRecord): DiffPreviewResponse {
+  const thread = buildResumeThread(run, state.runs);
+  const activeSibling = thread.find((r) => r.id !== run.id && isActiveRunStatus(r.status));
+  const mergedInThread = thread.find((r) => Boolean(r.merged_at));
+  const isAbsoluteTip = thread.length === 0 || thread[thread.length - 1].id === run.id;
+  const isClosedRes =
+    run.resolution_status === "superseded" ||
+    run.resolution_status === "dismissed" ||
+    run.resolution_status === "retried";
+  const warnings: string[] = [];
+  if (run.status !== "done") {
+    warnings.push("Wait for this worker to finish (`done`) before merging its worktree branch.");
+  }
+  if (!run.branch_name || !run.worktree_path) {
+    warnings.push("This run no longer has an active worktree branch to merge.");
+  }
+  if (activeSibling) {
+    warnings.push(`Another turn in this thread (${activeSibling.id}) is still active.`);
+  }
+  if (!isAbsoluteTip) {
+    const tip = thread[thread.length - 1];
+    warnings.push(
+      tip.status === "done"
+        ? `Open the latest turn (${tip.id}) in this thread to review and merge.`
+        : `Later turn ${tip.id} (${tip.status}) already touched this shared worktree. Resume it or discard.`,
+    );
+  }
+  if (mergedInThread) {
+    warnings.push(`This thread was already merged in ${mergedInThread.id}.`);
+  }
   return {
     run_id: run.id,
     run_status: run.status,
@@ -1118,12 +1162,16 @@ function buildDiffPreview(run: RunRecord): DiffPreviewResponse {
     target_branch: run.base_branch || "main",
     current_branch: run.base_branch || "main",
     repo_clean: true,
-    can_merge: run.status === "done" && !run.merged_at && run.resolution_status !== "superseded",
+    can_merge:
+      run.status === "done" &&
+      Boolean(run.branch_name && run.worktree_path) &&
+      !run.merged_at &&
+      !mergedInThread &&
+      !activeSibling &&
+      isAbsoluteTip &&
+      !isClosedRes,
     sensitive_files: [],
-    warnings:
-      run.status === "done"
-        ? []
-        : ["Wait for this worker to finish (`done`) before merging its worktree branch."],
+    warnings,
     diff_stat: run.git_diff_stat || "2 files changed, 84 insertions(+), 6 deletions(-)",
     total_files: 2,
     total_additions: 84,
@@ -1164,6 +1212,84 @@ function buildDiffPreview(run: RunRecord): DiffPreviewResponse {
   };
 }
 
+function scheduleDemoQueue(emitEvenIfUnchanged = false): void {
+  const executing = state.runs.filter(
+    (r) => demoDynamicRunIds.has(r.id) && (r.status === "starting" || r.status === "running"),
+  );
+  let activeGlobal = executing.length;
+  const activeByProv = new Map<string, number>();
+  for (const r of executing) {
+    activeByProv.set(r.provider, (activeByProv.get(r.provider) || 0) + 1);
+  }
+
+  // Strict FIFO promotion of user-dispatched queued demo runs (using monotonic enqueue sequence)
+  const queuedFifo = state.runs
+    .filter((r) => demoDynamicRunIds.has(r.id) && r.status === "queued")
+    .sort((a, b) => (demoQueueOrder.get(a.id) ?? 0) - (demoQueueOrder.get(b.id) ?? 0));
+
+  let changed = false;
+  for (const cand of queuedFifo) {
+    if (activeGlobal >= DEMO_MAX_CONCURRENT_RUNS) break;
+    const provCount = activeByProv.get(cand.provider) || 0;
+    if (provCount >= DEMO_MAX_CONCURRENT_PER_PROVIDER) continue;
+
+    cand.status = "starting";
+    cand.last_activity_at = new Date().toISOString();
+    activeGlobal += 1;
+    activeByProv.set(cand.provider, provCount + 1);
+    changed = true;
+
+    const runId = cand.id;
+    clearDemoRunTimer(runId);
+    const startTimer = window.setTimeout(() => {
+      demoTimers.delete(runId);
+      const target = state.runs.find((r) => r.id === runId);
+      if (!target || target.status !== "starting") return;
+      target.status = "running";
+      target.last_activity_at = new Date().toISOString();
+      if (target.isolation === "worktree" && !target.worktree_path) {
+        const proj = state.projects.find((p) => p.id === target.project_id) || state.projects[0];
+        target.worktree_path = `${proj.root_path}/.pm-worktrees/${runId}`;
+        target.branch_name = `agents/demo/${target.role_name || "worker"}-${runId.slice(-4)}`;
+      }
+      emitUpdate();
+
+      const finishTimer = window.setTimeout(() => {
+        demoTimers.delete(runId);
+        const doneTarget = state.runs.find((r) => r.id === runId);
+        if (!doneTarget || doneTarget.status !== "running") return;
+        doneTarget.status = "done";
+        doneTarget.exit_code = 0;
+        doneTarget.duration_ms = 5_800;
+        doneTarget.input_tokens = 24_000;
+        doneTarget.output_tokens = 1_800;
+        doneTarget.cached_tokens = 16_500;
+        doneTarget.cost_usd = doneTarget.billing_type === "api" ? 0.002 : 0;
+        doneTarget.estimated_equivalent_usd = 0.032;
+        doneTarget.finished_at = new Date().toISOString();
+        doneTarget.last_activity_at = doneTarget.finished_at;
+        doneTarget.kanban_column = "done";
+        doneTarget.summary = doneTarget.resumed_from_run_id
+          ? `Follow-up completed in Interactive Demo Sandbox for "${doneTarget.prompt.slice(0, 90)}" — inspect Diff & Merge on this latest turn.`
+          : "Completed inside the Interactive Demo Sandbox — click Diff & Merge to inspect simulated changes.";
+        if (doneTarget.supersedes_run_id) {
+          const old = state.runs.find((r) => r.id === doneTarget.supersedes_run_id);
+          if (old) {
+            old.resolution_status = "superseded";
+            old.superseded_by_run_id = doneTarget.id;
+            old.kanban_column = null;
+          }
+        }
+        scheduleDemoQueue(true);
+      }, 5_600);
+      demoTimers.set(runId, finishTimer);
+    }, 350);
+    demoTimers.set(runId, startTimer);
+  }
+
+  if (changed || emitEvenIfUnchanged) emitUpdate();
+}
+
 export const demoApi = {
   getSseTicket: async () => ({ ticket: "demo-static-ticket", expires_in: 3600 }),
   getRoster: async (): Promise<RosterResponse> => ({
@@ -1171,6 +1297,8 @@ export const demoApi = {
     guardrails: {
       max_depth: 2,
       max_runs_per_tree: 8,
+      max_concurrent_runs: DEMO_MAX_CONCURRENT_RUNS,
+      max_concurrent_per_provider: DEMO_MAX_CONCURRENT_PER_PROVIDER,
       default_write_isolation: "worktree",
       default_read_isolation: "readonly",
       default_timeout_seconds: 900,
@@ -1217,9 +1345,9 @@ export const demoApi = {
   getBoard: async (rootRunId?: string) =>
     rootRunId ? state.board.filter((b) => b.root_run_id === rootRunId) : [...state.board],
   getRuns: async (projectId?: string) =>
-    projectId ? state.runs.filter((r) => r.project_id === projectId) : [...state.runs],
+    (projectId ? state.runs.filter((r) => r.project_id === projectId) : state.runs).map((r) => ({ ...r })),
   getRunsWithRevision: async (projectId?: string) => ({
-    runs: projectId ? state.runs.filter((r) => r.project_id === projectId) : [...state.runs],
+    runs: (projectId ? state.runs.filter((r) => r.project_id === projectId) : state.runs).map((r) => ({ ...r })),
     revision: demoRevision,
     epoch: "demo",
   }),
@@ -1251,44 +1379,55 @@ export const demoApi = {
     const id = `run_demo_${Math.random().toString(36).slice(2, 7)}`;
     const project = state.projects.find((p) => p.root_path === payload.project_path) || state.projects[0];
     const prov = DEMO_PROVIDERS.find((p) => p.id === payload.provider) || DEMO_PROVIDERS[0];
+    const explicitParent = payload.parent_run_id
+      ? state.runs.find((r) => r.id === payload.parent_run_id)
+      : undefined;
+    const projectDirector = state.runs.find(
+      (r) => r.project_id === project.id && (r.role_name === "director" || r.origin === "director"),
+    );
+    const resolvedParentId = explicitParent?.id ?? (payload.parent_run_id || projectDirector?.id || null);
+    const resolvedRootId = explicitParent?.root_run_id || payload.root_run_id || projectDirector?.root_run_id || id;
+    const isolation = prov.kind === "api" ? "readonly" : payload.isolation || "worktree";
+    const nowIso = new Date().toISOString();
     const newRun: RunRecord = {
       id,
       project_id: project.id,
       project_name: project.name,
       project_root_path: project.root_path,
-      root_run_id: payload.root_run_id || "run_demo_dir01",
-      parent_run_id: payload.parent_run_id || "run_demo_dir01",
-      depth: 1,
+      root_run_id: resolvedRootId,
+      parent_run_id: resolvedParentId,
+      depth: explicitParent ? explicitParent.depth + 1 : resolvedParentId ? 1 : 0,
       call_chain: `agy -> ${prov.id}`,
       caller_label: payload.caller_label || "Demo Sandbox",
       role_name: payload.role_name || "worker",
       provider: prov.id,
       model: payload.model || prov.default_model,
       effort: payload.effort || prov.default_effort,
-      mode: payload.isolation === "readonly" ? "plan" : "auto",
-      isolation: payload.isolation || "worktree",
+      mode: isolation === "readonly" ? "plan" : "auto",
+      isolation,
       billing_type: prov.billing,
-      provider_session_id: `demo_${id}`,
+      provider_session_id: prov.kind === "cli" ? `demo_${id}` : null,
       task_title: payload.task_title || "Simulated demo task",
       prompt: payload.prompt,
       command_preview: `${prov.id} --model ${payload.model || prov.default_model}`,
-      status: "running",
-      base_branch: "feature/checkout-v24",
+      status: "queued",
+      base_branch: project.id === "prj_acme" ? "feature/checkout-v24" : "main",
       base_commit: "a4f912c",
-      worktree_path: payload.isolation === "worktree" ? `${project.root_path}/.pm-worktrees/${id}` : null,
-      branch_name: payload.isolation === "worktree" ? `agents/demo/${payload.role_name || "worker"}-${id.slice(-4)}` : null,
-      pid: 42000,
+      worktree_path: null,
+      branch_name: null,
+      pid: null,
       exit_code: null,
-      input_tokens: 24_000,
-      output_tokens: 1_800,
-      cached_tokens: 16_500,
-      cost_usd: prov.billing === "api" ? 0.002 : 0,
-      estimated_equivalent_usd: 0.032,
+      input_tokens: 0,
+      output_tokens: 0,
+      cached_tokens: 0,
+      cost_usd: 0,
+      estimated_equivalent_usd: 0,
       cost_source: prov.billing === "api" ? "estimated_api" : "estimated_subscription",
       duration_ms: 0,
-      started_at: new Date().toISOString(),
+      started_at: nowIso,
+      last_activity_at: nowIso,
       finished_at: null,
-      summary: "Simulated worker active in the interactive browser demo.",
+      summary: "Simulated worker queued/active in the interactive browser demo.",
       git_diff_stat: "",
       git_diff: "",
       error_message: "",
@@ -1302,33 +1441,20 @@ export const demoApi = {
     if (payload.supersedes_run_id) {
       const prev = state.runs.find((r) => r.id === payload.supersedes_run_id);
       if (prev) {
+        if (isActiveRunStatus(prev.status)) {
+          clearDemoRunTimer(prev.id);
+          prev.status = "killed";
+          prev.finished_at = nowIso;
+          prev.error_message = `Stopped automatically when superseded by ${id}`;
+        }
         prev.resolution_status = "retried";
         prev.superseded_by_run_id = id;
       }
     }
+    demoDynamicRunIds.add(id);
+    demoQueueOrder.set(id, ++demoQueueSeq);
     state.runs.unshift(newRun);
-    emitUpdate();
-
-    // Auto-complete simulated demo worker after 6 seconds so visitors can watch it walk to Zona Café!
-    window.setTimeout(() => {
-      const target = state.runs.find((r) => r.id === id);
-      if (!target || target.status !== "running") return;
-      target.status = "done";
-      target.exit_code = 0;
-      target.duration_ms = 6_200;
-      target.finished_at = new Date().toISOString();
-      target.kanban_column = "done";
-      target.summary = "Completed inside the Interactive Demo Sandbox — click Diff & Merge to inspect simulated changes.";
-      if (target.supersedes_run_id) {
-        const old = state.runs.find((r) => r.id === target.supersedes_run_id);
-        if (old) {
-          old.resolution_status = "superseded";
-          old.superseded_by_run_id = target.id;
-          old.kanban_column = null;
-        }
-      }
-      emitUpdate();
-    }, 6200);
+    scheduleDemoQueue(true);
 
     return { status: "started", run_id: id, supersedes_run_id: payload.supersedes_run_id || null };
   },
@@ -1348,12 +1474,95 @@ export const demoApi = {
   resumeRun: async (runId: string, prompt: string) => {
     const run = state.runs.find((r) => r.id === runId);
     if (!run) throw new Error("Run not found");
+    if (isActiveRunStatus(run.status)) {
+      throw new Error("Blocked: cannot resume an active or queued run.");
+    }
+    if (!run.provider_session_id) {
+      throw new Error("This run did not capture a resumable provider session_id.");
+    }
     if (run.resolution_status === "superseded" || run.resolution_status === "dismissed") {
       throw new Error("Blocked: cannot resume a superseded or dismissed run.");
     }
-    run.summary = `Resumed in demo with instruction: "${prompt.slice(0, 100)}"`;
-    emitUpdate();
-    return { status: "ok" };
+    if (run.superseded_by_run_id) {
+      const sub = state.runs.find((r) => r.id === run.superseded_by_run_id);
+      if (sub && (isActiveRunStatus(sub.status) || sub.status === "done")) {
+        throw new Error(`Blocked: replacement run ${sub.id} is already ${sub.status}.`);
+      }
+    }
+    const thread = buildResumeThread(run, state.runs);
+    const activeSibling = thread.find((r) => r.id !== run.id && isActiveRunStatus(r.status));
+    if (activeSibling) {
+      throw new Error(`Blocked: another turn (${activeSibling.id}) in this thread is already active.`);
+    }
+    const existingChild = state.runs.find(
+      (r) =>
+        r.resumed_from_run_id === run.id &&
+        (isActiveRunStatus(r.status) ||
+          r.status === "done" ||
+          ((r.status === "failed" || r.status === "killed") && r.resolution_status !== "dismissed")),
+    );
+    if (existingChild) {
+      throw new Error(`Blocked: turn already continued in ${existingChild.id}. Resume from the latest turn.`);
+    }
+    if (run.isolation === "worktree") {
+      const mergedPeer = thread.find((r) => Boolean(r.merged_at));
+      if (mergedPeer) {
+        throw new Error(`Blocked: worktree thread already merged in ${mergedPeer.id}.`);
+      }
+      if (!run.worktree_path) {
+        throw new Error("Blocked: worktree was discarded; launch a fresh task instead.");
+      }
+    }
+
+    const newId = `run_demo_${Math.random().toString(36).slice(2, 7)}`;
+    const nowIso = new Date().toISOString();
+    const isReplacingFailed = run.status === "failed" || run.status === "killed";
+    const followTitle =
+      run.task_title.startsWith("Continuación:") || run.task_title.startsWith("Follow-up:")
+        ? run.task_title
+        : `Continuación: ${run.task_title}`;
+    const nextTurn: RunRecord = {
+      ...run,
+      id: newId,
+      task_title: followTitle,
+      prompt,
+      status: "queued",
+      pid: null,
+      exit_code: null,
+      input_tokens: 0,
+      output_tokens: 0,
+      cached_tokens: 0,
+      cost_usd: 0,
+      estimated_equivalent_usd: 0,
+      started_at: nowIso,
+      last_activity_at: nowIso,
+      finished_at: null,
+      duration_ms: 0,
+      summary: `Resuming session ${run.provider_session_id} in demo...`,
+      git_diff: "",
+      git_diff_stat: "",
+      error_message: "",
+      kanban_column: null,
+      archived_from_office: false,
+      resumed_from_run_id: run.id,
+      supersedes_run_id: isReplacingFailed ? run.id : null,
+      superseded_by_run_id: null,
+      resolution_status: null,
+      resolution_note: "",
+      auto_postmortem_done: false,
+      auto_triage: null,
+      retry_count: 0,
+      merged_at: null,
+    };
+    if (isReplacingFailed) {
+      run.resolution_status = "retried";
+      run.superseded_by_run_id = newId;
+    }
+    demoDynamicRunIds.add(newId);
+    demoQueueOrder.set(newId, ++demoQueueSeq);
+    state.runs.unshift(nextTurn);
+    scheduleDemoQueue(true);
+    return { status: "resuming", run_id: newId, resumed_from: runId };
   },
   killRun: async (runId: string, reason: string) => {
     const run = state.runs.find((r) => r.id === runId);
@@ -1361,11 +1570,13 @@ export const demoApi = {
     if (run.status === "done" || run.status === "failed") {
       throw new Error(`Run is already in terminal state (${run.status}).`);
     }
+    clearDemoRunTimer(runId);
     run.status = "killed";
     run.error_message = reason || "Stopped manually in demo";
     run.finished_at = new Date().toISOString();
+    run.last_activity_at = run.finished_at;
     run.kanban_column = "attention";
-    emitUpdate();
+    scheduleDemoQueue(true);
     return { ...run };
   },
   postmortemRun: async (runId: string, saveAsLesson = false): Promise<PostMortemReport> => {
@@ -1419,6 +1630,25 @@ export const demoApi = {
     const run = state.runs.find((r) => r.id === runId);
     if (!run) throw new Error("Run not found");
     if (run.status !== "done") throw new Error("Only completed (`done`) runs can be merged.");
+    if (
+      run.resolution_status === "superseded" ||
+      run.resolution_status === "dismissed" ||
+      run.resolution_status === "retried"
+    ) {
+      throw new Error(`Run is marked '${run.resolution_status}' and cannot be merged.`);
+    }
+    if (!run.branch_name || !run.base_branch || !run.worktree_path) {
+      throw new Error("This run does not have an active worktree branch to merge.");
+    }
+    const thread = buildResumeThread(run, state.runs);
+    const activeSibling = thread.find((r) => r.id !== run.id && isActiveRunStatus(r.status));
+    if (activeSibling) throw new Error(`Another turn (${activeSibling.id}) in this thread is still active.`);
+    const mergedPeer = thread.find((r) => Boolean(r.merged_at));
+    if (mergedPeer) throw new Error(`Thread was already merged in ${mergedPeer.id}.`);
+    const absTip = thread[thread.length - 1];
+    if (absTip && absTip.id !== run.id) {
+      throw new Error(`Later turn ${absTip.id} (${absTip.status}) already ran on this shared worktree.`);
+    }
     run.merged_at = new Date().toISOString();
     emitUpdate();
     return {
@@ -1431,10 +1661,31 @@ export const demoApi = {
   discardRun: async (runId: string) => {
     const run = state.runs.find((r) => r.id === runId);
     if (!run) throw new Error("Run not found");
-    run.worktree_path = null;
-    run.branch_name = null;
+    if (isActiveRunStatus(run.status)) {
+      throw new Error("Cannot discard worktree while agent is active.");
+    }
+    const wt = run.worktree_path;
+    if (wt) {
+      const activeSibling = state.runs.find(
+        (r) => r.id !== run.id && r.worktree_path === wt && isActiveRunStatus(r.status),
+      );
+      if (activeSibling) {
+        throw new Error(`Cannot discard worktree while active run ${activeSibling.id} is using it.`);
+      }
+      for (const peer of state.runs) {
+        if (peer.worktree_path === wt) {
+          peer.worktree_path = null;
+        }
+      }
+    } else {
+      run.worktree_path = null;
+    }
     emitUpdate();
-    return { status: "discarded", backup_ref: "refs/kadvora-backup/demo-discard" };
+    return {
+      status: "discarded",
+      backup_ref: "refs/kadvora-backup/demo-discard",
+      snapshotted_uncommitted: true,
+    };
   },
   getTemplates: async () => [...state.templates],
   createTemplate: async (payload: { name: string; description?: string; category?: string }) => {
@@ -1466,20 +1717,41 @@ export const demoApi = {
     wave_count: 3,
     first_wave_run_ids: ["run_demo_dir01"],
   }),
-  getMission: async (rootRunId: string): Promise<MissionTree> => {
-    const runs = state.runs.filter((r) => r.root_run_id === rootRunId);
+  getMission: async (rootRunId: string, _light = false): Promise<MissionTree> => {
+    const runs = state.runs
+      .filter((r) => r.root_run_id === rootRunId)
+      .map((r) => ({ ...r }))
+      .reverse();
+    const caps = runs.map((r) => r.max_budget_usd).filter((v): v is number => typeof v === "number" && v > 0);
+    const cap = caps.length > 0 ? Math.min(...caps) : null;
+    const apiSpend = runs.reduce((a, r) => a + (r.billing_type === "api" ? r.cost_usd : 0), 0);
+    const equivSpend = runs.reduce((a, r) => a + r.estimated_equivalent_usd, 0);
+    const trackedSpend = runs.reduce(
+      (a, r) => a + (r.billing_type === "api" ? r.cost_usd : r.estimated_equivalent_usd),
+      0,
+    );
+    const pct = cap ? Math.round((trackedSpend / cap) * 1000) / 10 : 0;
     return {
       root_run_id: rootRunId,
       runs,
-      messages: state.messages.filter((m) => m.root_run_id === rootRunId),
-      board: state.board.filter((b) => b.root_run_id === rootRunId),
+      messages: state.messages.filter((m) => m.root_run_id === rootRunId).map((m) => ({ ...m })),
+      board: state.board.filter((b) => b.root_run_id === rootRunId).map((b) => ({ ...b })),
+      budget: {
+        root_run_id: rootRunId,
+        max_budget_usd: cap,
+        spent_usd: Math.round(trackedSpend * 1e6) / 1e6,
+        api_spend_usd: Math.round(apiSpend * 1e6) / 1e6,
+        equiv_spend_usd: Math.round(equivSpend * 1e6) / 1e6,
+        pct,
+        status: !cap ? "unlimited" : trackedSpend >= cap ? "exceeded" : pct >= 80 ? "warning" : "ok",
+      },
       totals: {
         run_count: runs.length,
         input_tokens: runs.reduce((a, r) => a + r.input_tokens, 0),
         output_tokens: runs.reduce((a, r) => a + r.output_tokens, 0),
         cached_tokens: runs.reduce((a, r) => a + r.cached_tokens, 0),
         api_cost_usd: runs.reduce((a, r) => a + r.cost_usd, 0),
-        estimated_equivalent_usd: runs.reduce((a, r) => a + r.estimated_equivalent_usd, 0),
+        estimated_equivalent_usd: equivSpend,
       },
     };
   },

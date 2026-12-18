@@ -267,9 +267,15 @@ def resume(
         console.print(f"[red]Run no encontrado:[/red] {run_id}")
         raise typer.Exit(code=1)
 
+    prev_title = str(prev.get("task_title") or "")
+    follow_title = (
+        prev_title
+        if prev_title.startswith(("Continuación:", "Follow-up:"))
+        else f"Continuación: {prev_title}"
+    )
     req = DelegateRequest(
         provider=prev["provider"],
-        task_title=f"Continuación: {prev['task_title']}",
+        task_title=follow_title,
         prompt=prompt,
         project_path=prev.get("project_root_path") or ".",
         role_name=prev.get("role_name", "worker"),

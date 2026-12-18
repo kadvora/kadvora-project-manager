@@ -1003,3 +1003,83 @@ def test_audit_hardening_dead_fifo_ssrf_forking_atomic_supersede_and_recovery(tm
     )
     assert reconcile_orphan_runs(db=db, self_orphan_grace_seconds=0.0) >= 1
     assert db.get_run(leaked_self["id"])["status"] == "failed"
+
+
+def test_shared_worktree_non_tip_merge_blocked_and_light_mission_endpoint(tmp_path: Path, monkeypatch) -> None:
+    """Verify Phase 2 backend hardening: dirty non-tip merge blocked, diff-preview synced, light mission tree."""
+    monkeypatch.setenv("KADVORA_PM_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("KADVORA_PM_DATA_DIR", str(tmp_path / "data"))
+
+    repo_dir = tmp_path / "merge_tip_repo"
+    _init_git_repo(repo_dir)
+    db = HubDB(tmp_path / "data" / "hub.db")
+    proj = db.upsert_project(repo_dir)
+
+    wt = create_worktree(repo_dir, run_id="run_tip_t1", role_name="backend")
+    (wt.worktree_path / "feature.py").write_text("print('turn 1')\n", encoding="utf-8")
+
+    t1 = db.create_run(
+        {
+            "id": "run_tip_t1",
+            "project_id": proj["id"],
+            "provider": "agy",
+            "model": "neon",
+            "role_name": "backend",
+            "isolation": "worktree",
+            "task_title": "Implement shared feature",
+            "prompt": "t1",
+            "status": "done",
+            "provider_session_id": "sess_tip",
+            "worktree_path": str(wt.worktree_path),
+            "branch_name": wt.branch_name,
+            "base_branch": wt.base_branch,
+            "base_commit": wt.base_commit,
+            "git_diff": "diff --git a/a.py b/a.py\n" + ("+line\n" * 100),
+            "started_at": "2026-12-17T10:00:00+00:00",
+        }
+    )
+    # T2 ran later on the SAME worktree, failed, and was dismissed -> merging T1 MUST STILL BE BLOCKED!
+    t2 = db.create_run(
+        {
+            "id": "run_tip_t2",
+            "project_id": proj["id"],
+            "root_run_id": t1["id"],
+            "resumed_from_run_id": t1["id"],
+            "provider": "agy",
+            "model": "neon",
+            "role_name": "backend",
+            "isolation": "worktree",
+            "task_title": "Continuación: Implement shared feature",
+            "prompt": "t2",
+            "status": "failed",
+            "resolution_status": "dismissed",
+            "provider_session_id": "sess_tip",
+            "worktree_path": str(wt.worktree_path),
+            "branch_name": wt.branch_name,
+            "base_branch": wt.base_branch,
+            "base_commit": wt.base_commit,
+            "started_at": "2026-12-17T10:05:00+00:00",
+        }
+    )
+
+    with pytest.raises(ValueError, match=t2["id"]):
+        db.validate_run_mergeable(t1["id"])
+
+    app = create_app(db=db)
+    client = TestClient(app, headers={"X-Kadvora-Token": app.state.auth_token})
+
+    # diff-preview reflects validate_run_mergeable (`can_merge: False` + actionable warning)
+    dp = client.get(f"/api/runs/{t1['id']}/diff-preview")
+    assert dp.status_code == 200
+    dp_body = dp.json()
+    assert dp_body["can_merge"] is False
+    assert any(t2["id"] in w for w in dp_body["warnings"])
+
+    # Light mission tree strips heavy `git_diff` blobs
+    light_m = client.get(f"/api/missions/{t1['id']}?light=true")
+    assert light_m.status_code == 200
+    m_runs = light_m.json()["runs"]
+    assert len(m_runs) == 2
+    assert all(r.get("git_diff", "") == "" for r in m_runs)
+
+    discard_worktree(repo_dir, worktree_path=wt.worktree_path, branch_name=wt.branch_name)

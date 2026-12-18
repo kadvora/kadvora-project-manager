@@ -1089,7 +1089,7 @@ export function Office2D({
       {cardRuns.length > 0 && (
         <div className="mx-auto grid max-w-[1540px] grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
           {cardRuns.map((run) => {
-            const floorActor = targetActors.find((a) => a.id === run.id);
+            const floorActor = targetActors.find((a) => a.run.id === run.id);
             const isClosedDone = run.status === "done";
             const status = floorActor ? floorActor.status : isClosedDone ? "done" : run.status;
             const zone = floorActor?.zone;
@@ -1104,9 +1104,11 @@ export function Office2D({
                 type="button"
                 onClick={() => onSelectRun(run)}
                 onMouseEnter={() => {
-                  if (floorActor) setHoveredId(run.id);
+                  if (floorActor) setHoveredId(floorActor.id);
                 }}
-                onMouseLeave={() => setHoveredId((prev) => (prev === run.id ? null : prev))}
+                onMouseLeave={() =>
+                  setHoveredId((prev) => (floorActor && prev === floorActor.id ? null : prev))
+                }
                 className="ui-card group relative flex flex-col justify-between overflow-hidden rounded-xl p-4 text-left transition duration-150 hover:-translate-y-0.5 hover:border-[var(--ui-accent)]"
               >
                 <span

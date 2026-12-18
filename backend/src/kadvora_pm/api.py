@@ -700,9 +700,15 @@ def create_app(
                 detail="Este run no capturó un session_id reanudable del proveedor.",
             )
 
+        prev_title = str(prev.get("task_title") or "")
+        follow_title = (
+            prev_title
+            if prev_title.startswith(("Continuación:", "Follow-up:"))
+            else f"Continuación: {prev_title}"
+        )
         req = DelegateRequest(
             provider=prev["provider"],
-            task_title=f"Continuación: {prev['task_title']}",
+            task_title=follow_title,
             prompt=payload.prompt,
             project_path=prev.get("project_root_path") or ".",
             role_name=prev.get("role_name", "worker"),
@@ -785,6 +791,15 @@ def create_app(
         )
         preview["run_id"] = run_id
         preview["run_status"] = run.get("status", "")
+        try:
+            hub_db.validate_run_mergeable(run_id)
+        except ValueError as exc:
+            preview["can_merge"] = False
+            warnings_list = list(preview.get("warnings") or [])
+            msg = str(exc)
+            if msg not in warnings_list:
+                warnings_list.insert(0, msg)
+            preview["warnings"] = warnings_list
         return preview
 
     @app.post("/api/runs/{run_id}/merge")
@@ -829,8 +844,8 @@ def create_app(
         return res
 
     @app.get("/api/missions/{root_run_id}")
-    def get_mission_endpoint(root_run_id: str) -> dict[str, Any]:
-        return get_db().get_mission_tree(root_run_id)
+    def get_mission_endpoint(root_run_id: str, light: bool = False) -> dict[str, Any]:
+        return get_db().get_mission_tree(root_run_id, light=light)
 
     @app.post("/api/missions/{root_run_id}/messages")
     def post_message_endpoint(root_run_id: str, payload: MessagePayload) -> dict[str, Any]:

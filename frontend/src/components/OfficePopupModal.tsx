@@ -49,7 +49,12 @@ import type {
 import { QuotaCardsGrid } from "./CostsView";
 import type { HirePreset } from "./DelegateModal";
 import { HorizontalScrollRail } from "./HorizontalScrollRail";
-import { classifyRunDepartment, getRunStatusTone } from "../officeLayout";
+import {
+  classifyRunDepartment,
+  collapseRunsByThread,
+  dedupeWorktreeBranchRuns,
+  getRunStatusTone,
+} from "../officeLayout";
 import { resolveRunColumnSlug } from "./MissionControl";
 
 export type OfficeHotspotKind =
@@ -137,13 +142,12 @@ export function OfficePopupModal({
 
   const cafeCompletedRuns = useMemo(() => {
     if (hotspot !== "cafe") return [];
-    return runs
-      .filter((r) => r.status === "done")
-      .sort(
-        (a, b) =>
-          new Date(b.finished_at || b.started_at).getTime() -
-          new Date(a.finished_at || a.started_at).getTime(),
-      );
+    const doneVisible = runs.filter((r) => r.status === "done");
+    return collapseRunsByThread(doneVisible, runs).sort(
+      (a, b) =>
+        new Date(b.finished_at || b.started_at).getTime() -
+        new Date(a.finished_at || a.started_at).getTime(),
+    );
   }, [hotspot, runs]);
 
   useEffect(() => {
@@ -766,7 +770,7 @@ export function OfficePopupModal({
 
               <div>
                 {(() => {
-                  const branchRuns = runs.filter((r) => r.branch_name && r.worktree_path);
+                  const branchRuns = dedupeWorktreeBranchRuns(runs);
                   return (
                     <>
                       <h4 className="mb-2.5 text-xs font-bold uppercase tracking-wider text-[var(--ui-text-muted)]">

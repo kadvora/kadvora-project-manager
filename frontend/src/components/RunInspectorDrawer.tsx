@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import {
   AlertOctagon,
@@ -13,6 +13,7 @@ import {
   FileDiff,
   GitBranch,
   GitMerge,
+  Layers,
   Link2,
   OctagonX,
   Play,
@@ -35,7 +36,13 @@ import {
   formatUsageSummaryLine,
   getProviderTheme,
 } from "../officeData";
-import { isActiveRunStatus } from "../officeLayout";
+import {
+  buildResumeThread,
+  getRunStatusTone,
+  getThreadDiscardTip,
+  getThreadRootId,
+  isActiveRunStatus,
+} from "../officeLayout";
 import type {
   DiffPreviewResponse,
   PostMortemReport,
@@ -55,6 +62,24 @@ interface RunInspectorDrawerProps {
 }
 
 type DrawerTab = "stream" | "summary" | "diff" | "resume" | "postmortem";
+
+const MAX_THREAD_DRAFTS = 48;
+const threadResumeDrafts = new Map<string, string>();
+
+function setThreadResumeDraft(threadKey: string, value: string): void {
+  if (!threadKey) return;
+  if (!value) {
+    threadResumeDrafts.delete(threadKey);
+    return;
+  }
+  if (threadResumeDrafts.has(threadKey)) {
+    threadResumeDrafts.delete(threadKey);
+  } else if (threadResumeDrafts.size >= MAX_THREAD_DRAFTS) {
+    const oldest = threadResumeDrafts.keys().next().value;
+    if (oldest) threadResumeDrafts.delete(oldest);
+  }
+  threadResumeDrafts.set(threadKey, value);
+}
 
 export function RunInspectorDrawer({
   run,
@@ -83,11 +108,16 @@ export function RunInspectorDrawer({
   const [expandedDiffFiles, setExpandedDiffFiles] = useState<Set<string>>(new Set());
   const [squashMerge, setSquashMerge] = useState(false);
   const [treeBudget, setTreeBudget] = useState<TreeBudgetStatus | null>(null);
+  const [missionRuns, setMissionRuns] = useState<RunRecord[]>([]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const activeRunIdRef = useRef<string | null>(null);
+  const prevRootRunIdRef = useRef<string | null>(null);
+  const prevDraftCtxRef = useRef<{ runId: string; threadRootId: string } | null>(null);
+  const missionSeqRef = useRef<number>(0);
+  const missionAppliedRef = useRef<number>(0);
   const inFlightRef = useRef<boolean>(false);
   const dirtyRef = useRef<boolean>(false);
   const lastCompletedTsRef = useRef<number>(0);
@@ -170,7 +200,6 @@ export function RunInspectorDrawer({
     }
     setDetail(run);
     setTab("stream");
-    setResumePrompt("");
     setKillReason("");
     setConfirmAction(null);
     setNotice(null);
@@ -185,7 +214,13 @@ export function RunInspectorDrawer({
     setDiffPreview(null);
     setExpandedDiffFiles(new Set());
     setSquashMerge(false);
-    setTreeBudget(null);
+    const nextRootId = run?.root_run_id ?? null;
+    if (nextRootId !== prevRootRunIdRef.current) {
+      prevRootRunIdRef.current = nextRootId;
+      setTreeBudget(null);
+      setMissionRuns([]);
+      missionAppliedRef.current = 0;
+    }
     diffReqSeqRef.current += 1;
     if (run?.id) {
       fetchRunDetailSingleFlight(run.id, true);
@@ -199,23 +234,47 @@ export function RunInspectorDrawer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run?.id]);
 
-  // Load mission budget status when run has a budget cap
+  // Compact lineage signature for the open run's mission so `getMission` ONLY refetches when
+  // mission runs or budget spend actually change (never on unrelated 0.5s SSE refreshKey ticks!).
+  const missionLineageSig = useMemo(() => {
+    if (!run) return "";
+    return runs
+      .filter((r) => r.root_run_id === run.root_run_id)
+      .map(
+        (r) =>
+          `${r.id}:${r.status}:${r.resolution_status ?? ""}:${r.merged_at ?? ""}:${r.worktree_path ?? ""}:${
+            run.max_budget_usd ? `${r.cost_usd}:${r.estimated_equivalent_usd}` : ""
+          }`,
+      )
+      .join("|");
+  }, [runs, run?.root_run_id, run?.max_budget_usd]);
+
+  // Load light mission lineage (multi-turn thread history + optional mission budget cap) with seq ordering
   useEffect(() => {
-    if (!run || !run.max_budget_usd) {
+    if (!run) {
       setTreeBudget(null);
+      setMissionRuns([]);
       return;
     }
-    let active = true;
+    const seq = ++missionSeqRef.current;
+    const rootId = run.root_run_id;
+    const hasCap = Boolean(run.max_budget_usd);
     api
-      .getMission(run.root_run_id)
+      .getMission(rootId, true)
       .then((m) => {
-        if (active && m.budget) setTreeBudget(m.budget);
+        if (
+          seq <= missionAppliedRef.current ||
+          prevRootRunIdRef.current !== rootId ||
+          m.root_run_id !== rootId
+        ) {
+          return;
+        }
+        missionAppliedRef.current = seq;
+        if (Array.isArray(m.runs)) setMissionRuns(m.runs);
+        setTreeBudget(hasCap && m.budget ? m.budget : null);
       })
       .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [run?.id, run?.root_run_id, run?.max_budget_usd, detail?.cost_usd, detail?.estimated_equivalent_usd]);
+  }, [run?.root_run_id, run?.max_budget_usd, missionLineageSig]);
 
   // Load structured diff review gate preview whenever the Git Diff tab is opened (race-safe)
   const loadDiffPreview = (runId: string) => {
@@ -268,13 +327,64 @@ export function RunInspectorDrawer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run?.status, run?.resolution_status, run?.superseded_by_run_id, run?.auto_postmortem_done, run?.merged_at, run?.last_activity_at, refreshKey]);
 
-  if (!run) return null;
-  const current = detail && detail.id === run.id ? detail : run;
+  const currentMaybe = run ? (detail && detail.id === run.id ? detail : run) : null;
+
+  const { lineagePool, threadTurns, threadRootId } = useMemo(() => {
+    if (!currentMaybe) {
+      return { lineagePool: [] as RunRecord[], threadTurns: [] as RunRecord[], threadRootId: "" };
+    }
+    const merged = new Map<string, RunRecord>();
+    for (const r of missionRuns) merged.set(r.id, r);
+    for (const r of runs) merged.set(r.id, r);
+    merged.set(currentMaybe.id, currentMaybe);
+    const pool = Array.from(merged.values());
+    const turns = buildResumeThread(currentMaybe, pool);
+    const rootId = getThreadRootId(currentMaybe, merged);
+    return { lineagePool: pool, threadTurns: turns, threadRootId: rootId };
+  }, [currentMaybe, missionRuns, runs]);
+
+  // Persist & restore follow-up prompt drafts per multi-turn thread root ID
+  useEffect(() => {
+    if (!run || !threadRootId) {
+      prevDraftCtxRef.current = null;
+      setResumePrompt("");
+      return;
+    }
+    const prev = prevDraftCtxRef.current;
+    if (prev && prev.runId === run.id && prev.threadRootId !== threadRootId) {
+      // Same run whose root key refined after `missionRuns` loaded: prioritize the live draft!
+      const liveDraft = threadResumeDrafts.get(prev.threadRootId);
+      threadResumeDrafts.delete(prev.threadRootId);
+      if (liveDraft) {
+        setThreadResumeDraft(threadRootId, liveDraft);
+        prevDraftCtxRef.current = { runId: run.id, threadRootId };
+        return;
+      }
+    }
+    prevDraftCtxRef.current = { runId: run.id, threadRootId };
+    setResumePrompt(threadResumeDrafts.get(threadRootId) ?? "");
+  }, [run?.id, threadRootId]);
+
+  if (!run || !currentMaybe) return null;
+  const current: RunRecord = currentMaybe;
+  const formatStatusLabel = (st: RunRecord["status"]): string =>
+    st === "running"
+      ? t("status.running")
+      : st === "starting"
+        ? t("status.starting")
+        : st === "done"
+          ? t("inspector.statusDone")
+          : st === "failed"
+            ? t("status.failed")
+            : st === "killed"
+              ? t("status.killed")
+              : t("status.queued");
+
   const isFailedOrKilled = current.status === "failed" || current.status === "killed";
   const isResolvedFailure =
     current.resolution_status === "superseded" || current.resolution_status === "dismissed";
   const substituteRun = current.superseded_by_run_id
-    ? runs.find((r) => r.id === current.superseded_by_run_id)
+    ? lineagePool.find((r) => r.id === current.superseded_by_run_id)
     : undefined;
   const hasActiveOrDoneSub = Boolean(
     current.superseded_by_run_id &&
@@ -282,17 +392,77 @@ export function RunInspectorDrawer({
         isActiveRunStatus(substituteRun.status) ||
         substituteRun.status === "done"),
   );
+  const newerChildTurn =
+    lineagePool.find(
+      (r) =>
+        r.resumed_from_run_id === current.id &&
+        (isActiveRunStatus(r.status) ||
+          r.status === "done" ||
+          ((r.status === "failed" || r.status === "killed") && r.resolution_status !== "dismissed")),
+    ) ?? null;
+  const nonDismissedTurns = threadTurns.filter((tr) => tr.resolution_status !== "dismissed");
+  const latestThreadTurn =
+    nonDismissedTurns.length > 0
+      ? nonDismissedTurns[nonDismissedTurns.length - 1]
+      : threadTurns[threadTurns.length - 1] ?? current;
+  const absoluteTipTurn = threadTurns[threadTurns.length - 1] ?? current;
+  const currentTurnIdx = threadTurns.findIndex((tr) => tr.id === current.id);
+  const latestTurnIdx = threadTurns.findIndex((tr) => tr.id === latestThreadTurn.id);
+  const isResumeTip = !newerChildTurn && latestThreadTurn.id === current.id;
+  // Strictly require the absolute last turn executed on the shared worktree before allowing Merge
+  // (prevents merging T1 when a later failed/dismissed T2 left broken edits in the shared worktree!).
+  const isAbsoluteMergeTip = absoluteTipTurn.id === current.id;
+  // Allow discarding an abandoned shared worktree from the latest non-closed turn (avoids deadlock when T2 was superseded).
+  const discardTipTurn = getThreadDiscardTip(current, lineagePool);
+  const isDiscardTip = discardTipTurn.id === current.id;
+  const threadIdSet = new Set(threadTurns.map((tr) => tr.id));
+  const activeSiblingTurn =
+    lineagePool.find(
+      (r) =>
+        r.id !== current.id &&
+        isActiveRunStatus(r.status) &&
+        (threadIdSet.has(r.id) ||
+          (Boolean(current.worktree_path) && r.worktree_path === current.worktree_path) ||
+          (Boolean(current.provider_session_id) && r.provider_session_id === current.provider_session_id)),
+    ) ?? null;
+  const mergedThreadTurn = threadTurns.find((tr) => Boolean(tr.merged_at)) ?? null;
+  const isWorktreeDiscarded = current.isolation === "worktree" && !current.worktree_path;
+  const budgetExceeded = Boolean(treeBudget && treeBudget.status === "exceeded");
+  const activeInplaceConflict =
+    current.isolation === "inplace"
+      ? runs.find(
+          (r) =>
+            r.id !== current.id &&
+            r.project_id === current.project_id &&
+            r.isolation === "inplace" &&
+            isActiveRunStatus(r.status),
+        ) ?? null
+      : null;
+
   const canResumeRun =
     Boolean(current.provider_session_id) &&
     !isActiveRunStatus(current.status) &&
     !isResolvedFailure &&
-    !(current.resolution_status === "retried" && hasActiveOrDoneSub);
+    !(current.resolution_status === "retried" && hasActiveOrDoneSub) &&
+    isResumeTip &&
+    !activeSiblingTurn &&
+    !budgetExceeded &&
+    !activeInplaceConflict &&
+    !(current.isolation === "worktree" && (Boolean(mergedThreadTurn) || isWorktreeDiscarded));
   const canMergeRun =
     current.status === "done" &&
     !current.merged_at &&
+    !mergedThreadTurn &&
     !isResolvedFailure &&
     current.resolution_status !== "retried" &&
+    isAbsoluteMergeTip &&
+    !activeSiblingTurn &&
     Boolean(current.branch_name && current.worktree_path);
+  const canDiscardRun =
+    Boolean(current.branch_name && current.worktree_path) &&
+    !isActiveRunStatus(current.status) &&
+    isDiscardTip &&
+    !activeSiblingTurn;
   const canRelaunchAsRetry = !isResolvedFailure && !(current.resolution_status === "retried" && hasActiveOrDoneSub);
   const doneCandidates = runs
     .filter((r) => r.project_id === current.project_id && r.status === "done" && r.id !== current.id)
@@ -323,18 +493,29 @@ export function RunInspectorDrawer({
 
   async function handleResume() {
     if (!resumePrompt.trim() || !canResumeRun) return;
+    const originRunId = current.id;
+    const originThreadRoot = threadRootId;
+    const submittedPrompt = resumePrompt.trim();
     setBusy(true);
     setNotice(null);
     setError(null);
     try {
-      await api.resumeRun(current.id, resumePrompt.trim());
-      lastCompletedTsRef.current = 0;
-      fetchRunDetailSingleFlight(current.id, true);
-      setResumePrompt("");
-      setNotice(t("inspector.noticeResumed"));
+      const res = await api.resumeRun(originRunId, submittedPrompt);
+      setThreadResumeDraft(originThreadRoot, "");
       onRefresh();
+      if (activeRunIdRef.current !== originRunId) return;
+      setResumePrompt("");
+      if (res?.run_id && onOpenRunById) {
+        onOpenRunById(res.run_id);
+      } else {
+        lastCompletedTsRef.current = 0;
+        fetchRunDetailSingleFlight(originRunId, true);
+        setNotice(t("inspector.noticeResumed"));
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("inspector.errorResume"));
+      if (activeRunIdRef.current === originRunId) {
+        setError(err instanceof Error ? err.message : t("inspector.errorResume"));
+      }
     } finally {
       setBusy(false);
     }
@@ -528,17 +709,7 @@ export function RunInspectorDrawer({
                           : "tone-neutral"
                 }`}
               >
-                {current.status === "running"
-                  ? t("status.running")
-                  : current.status === "starting"
-                    ? t("status.starting")
-                    : current.status === "done"
-                      ? t("inspector.statusDone")
-                      : current.status === "failed"
-                        ? t("status.failed")
-                        : current.status === "killed"
-                          ? t("status.killed")
-                          : t("status.queued")}
+                {formatStatusLabel(current.status)}
               </span>
               {current.resolution_status === "superseded" && (
                 <span className="rounded-full tone-info px-2.5 py-0.5 text-xs font-semibold">
@@ -655,10 +826,12 @@ export function RunInspectorDrawer({
               {t("inspector.actionResolve")}
             </button>
           )}
-          {current.merged_at && (
+          {(current.merged_at || mergedThreadTurn) && (
             <span className="inline-flex items-center gap-1 rounded-lg tone-ok px-2.5 py-1.5 text-xs font-semibold">
               <Check className="h-3.5 w-3.5" />
-              {t("inspector.badgeMerged")}
+              {current.merged_at
+                ? t("inspector.badgeMerged")
+                : t("inspector.badgeMergedInThread", { runId: mergedThreadTurn?.id || "" })}
             </span>
           )}
           {canMergeRun && (
@@ -693,8 +866,17 @@ export function RunInspectorDrawer({
           {current.branch_name && current.worktree_path && !isActiveRunStatus(current.status) && (
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || !canDiscardRun}
               onClick={() => setConfirmAction("discard")}
+              title={
+                canDiscardRun
+                  ? t("inspector.actionDiscard")
+                  : isActiveRunStatus(current.status)
+                    ? t("inspector.resumeBlockedActive")
+                    : activeSiblingTurn
+                      ? t("inspector.discardDisabledSiblingActive", { runId: activeSiblingTurn.id })
+                      : t("inspector.discardDisabledNonTip", { runId: discardTipTurn.id })
+              }
               className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs hover:text-[var(--sem-danger-text)] disabled:opacity-45"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -932,6 +1114,41 @@ export function RunInspectorDrawer({
               )}
             </div>
           )}
+          {threadTurns.length > 1 && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2.5 py-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ui-text-secondary)] mr-1">
+                <Layers className="h-3.5 w-3.5 text-[var(--ui-accent-text)]" />
+                {t("inspector.threadLabel", { count: threadTurns.length })}
+              </span>
+              {threadTurns.map((turn, idx) => {
+                const isSelected = turn.id === current.id;
+                const isLatest = turn.id === latestThreadTurn.id;
+                return (
+                  <button
+                    key={turn.id}
+                    type="button"
+                    aria-current={isSelected ? "step" : undefined}
+                    onClick={() => {
+                      if (!isSelected) onOpenRunById?.(turn.id);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold transition ${
+                      isSelected
+                        ? "ui-pill-active"
+                        : `${getRunStatusTone(turn)} hover:opacity-90`
+                    }`}
+                    title={`${turn.id} · ${formatStatusLabel(turn.status)}`}
+                  >
+                    <span>{t("inspector.threadTurnPill", { num: idx + 1 })}</span>
+                    {isLatest && (
+                      <span className="rounded bg-black/15 px-1 py-px text-[9px] uppercase tracking-wider">
+                        {t("inspector.threadTipBadge")}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {treeBudget && treeBudget.max_budget_usd !== null && (
             <div className="mt-1.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2">
               <div className="flex items-center justify-between gap-2 text-xs">
@@ -1138,21 +1355,36 @@ export function RunInspectorDrawer({
                               title={
                                 canMergeRun
                                   ? t("inspector.approveMergeTitleCan")
-                                  : t("inspector.approveMergeTitleBlocked")
+                                  : activeSiblingTurn
+                                    ? t("inspector.mergeDisabledSiblingActive", { runId: activeSiblingTurn.id })
+                                    : !isAbsoluteMergeTip
+                                      ? absoluteTipTurn.status === "done"
+                                        ? t("inspector.mergeDisabledNonTip", { runId: absoluteTipTurn.id })
+                                        : t("inspector.mergeDisabledTouchedWorktree", { runId: absoluteTipTurn.id })
+                                      : t("inspector.approveMergeTitleBlocked")
                               }
                               className="ui-btn-solid-ok inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs disabled:opacity-45"
                             >
                               <GitMerge className="h-3.5 w-3.5" />
-                              {current.merged_at
+                              {current.merged_at || mergedThreadTurn
                                 ? t("inspector.alreadyMerged")
                                 : t("inspector.approveAndMerge")}
                             </button>
                             {current.worktree_path && (
                               <button
                                 type="button"
-                                disabled={busy}
+                                disabled={busy || !canDiscardRun}
                                 onClick={() => setConfirmAction("discard")}
-                                className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-[var(--sem-danger-text)]"
+                                title={
+                                  canDiscardRun
+                                    ? t("inspector.discardWithBackup")
+                                    : isActiveRunStatus(current.status)
+                                      ? t("inspector.resumeBlockedActive")
+                                      : activeSiblingTurn
+                                        ? t("inspector.discardDisabledSiblingActive", { runId: activeSiblingTurn.id })
+                                        : t("inspector.discardDisabledNonTip", { runId: discardTipTurn.id })
+                                }
+                                className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-[var(--sem-danger-text)] disabled:opacity-45"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                                 {t("inspector.discardWithBackup")}
@@ -1286,7 +1518,53 @@ export function RunInspectorDrawer({
           )}
 
           {tab === "resume" && (
-            <div className="space-y-3.5">
+            <div className="space-y-4">
+              {threadTurns.length > 1 && (
+                <div className="space-y-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--ui-text-muted)]">
+                    {t("inspector.threadHistoryTitle", { count: threadTurns.length })}
+                  </h4>
+                  <div className="space-y-2">
+                    {threadTurns.map((turn, idx) => {
+                      const isCurr = turn.id === current.id;
+                      return (
+                        <button
+                          key={turn.id}
+                          type="button"
+                          onClick={() => {
+                            if (!isCurr) onOpenRunById?.(turn.id);
+                          }}
+                          className={`w-full rounded-xl border p-3 text-left transition ${
+                            isCurr
+                              ? "border-[var(--ui-accent)] bg-[var(--ui-surface-2)]"
+                              : "border-[var(--ui-border)] bg-[var(--ui-inset)] hover:border-[var(--ui-accent)]"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-mono font-semibold text-[var(--ui-text)]">
+                              {t("inspector.threadTurnHeader", { num: idx + 1, id: turn.id })}
+                            </span>
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${getRunStatusTone(turn)}`}>
+                              {formatStatusLabel(turn.status)}
+                            </span>
+                          </div>
+                          {turn.prompt && (
+                            <p className="mt-1.5 line-clamp-2 font-mono text-[11px] text-[var(--ui-text-secondary)]">
+                              {turn.prompt}
+                            </p>
+                          )}
+                          {(turn.summary || turn.error_message) && (
+                            <p className="mt-1 line-clamp-2 text-xs text-[var(--ui-text-muted)]">
+                              {turn.summary || turn.error_message}
+                            </p>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {!canResumeRun ? (
                 <div className="rounded-xl tone-warn p-4 text-sm space-y-2.5">
                   <p className="font-semibold">
@@ -1301,13 +1579,48 @@ export function RunInspectorDrawer({
                                   ? t("resolution.superseded")
                                   : t("resolution.dismissed"),
                             })
-                          : t("inspector.resumeBlockedRetried")}
+                          : current.resolution_status === "retried" && hasActiveOrDoneSub
+                            ? t("inspector.resumeBlockedRetried")
+                            : activeSiblingTurn
+                              ? t("inspector.resumeBlockedSiblingActive", { runId: activeSiblingTurn.id })
+                              : !isResumeTip
+                                ? t("inspector.resumeBlockedNotTip", {
+                                    runId: (newerChildTurn || latestThreadTurn).id,
+                                  })
+                                : current.isolation === "worktree" && mergedThreadTurn
+                                  ? t("inspector.resumeBlockedMerged", { runId: mergedThreadTurn.id })
+                                  : current.isolation === "worktree" && isWorktreeDiscarded
+                                    ? t("inspector.resumeBlockedDiscarded")
+                                    : budgetExceeded
+                                      ? t("inspector.resumeBlockedBudget")
+                                      : activeInplaceConflict
+                                        ? t("inspector.resumeBlockedInplace", {
+                                            runId: activeInplaceConflict.id,
+                                          })
+                                        : t("inspector.resumeBlockedRetried")}
                   </p>
                   <p className="text-xs opacity-90 leading-relaxed">
                     {!current.provider_session_id
                       ? t("inspector.resumeNoSessionHint")
                       : t("inspector.resumeBlockedHint")}
                   </p>
+                  {(activeSiblingTurn ||
+                    (!isResolvedFailure &&
+                      !isResumeTip &&
+                      latestTurnIdx > currentTurnIdx)) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenRunById?.((activeSiblingTurn || newerChildTurn || latestThreadTurn).id)
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg tone-info px-3 py-1.5 font-mono text-xs font-semibold hover:opacity-90 transition"
+                    >
+                      {t("inspector.openLatestTurn", {
+                        runId: (activeSiblingTurn || newerChildTurn || latestThreadTurn).id,
+                      })}
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   {current.superseded_by_run_id && (
                     <button
                       type="button"
@@ -1330,21 +1643,33 @@ export function RunInspectorDrawer({
                   </p>
                   <textarea
                     rows={5}
+                    disabled={busy}
                     aria-label={t("inspector.resumeAria")}
                     value={resumePrompt}
-                    onChange={(e) => setResumePrompt(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setResumePrompt(next);
+                      setThreadResumeDraft(threadRootId, next);
+                    }}
                     placeholder={t("inspector.resumePlaceholder")}
-                    className="ui-input w-full p-3.5"
+                    className="ui-input w-full p-3.5 disabled:opacity-60"
                   />
-                  <button
-                    type="button"
-                    disabled={busy || !resumePrompt.trim()}
-                    onClick={handleResume}
-                    className="ui-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm"
-                  >
-                    <Play className="h-4 w-4" />
-                    {t("inspector.resumeSubmit")}
-                  </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={busy || !resumePrompt.trim()}
+                      onClick={handleResume}
+                      className="ui-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm"
+                    >
+                      <Play className="h-4 w-4" />
+                      {t("inspector.resumeSubmit")}
+                    </button>
+                    {resumePrompt.trim().length > 0 && (
+                      <span role="status" className="text-xs text-[var(--ui-text-muted)]">
+                        {t("inspector.threadDraftSaved")}
+                      </span>
+                    )}
+                  </div>
                 </>
               )}
             </div>

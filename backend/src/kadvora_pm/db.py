@@ -1973,6 +1973,37 @@ class HubDB:
                 raise ValueError(
                     f"Otro run activo ({active_wt[0]['id']}) está escribiendo en este mismo worktree."
                 )
+        # Prevent merging an earlier turn when a newer turn already ran on the same resume thread / shared worktree
+        wt_clean = str(run.get("worktree_path") or "").strip()
+        with self.connect() as conn:
+            cur_rowid_row = conn.execute("SELECT rowid FROM runs WHERE id = ?", (run_id,)).fetchone()
+            cur_rowid = int(cur_rowid_row["rowid"]) if cur_rowid_row else 0
+            newer_turn = conn.execute(
+                """
+                SELECT id, status, resolution_status FROM runs
+                WHERE id != ?
+                  AND (
+                      resumed_from_run_id = ?
+                      OR (
+                          ? != ''
+                          AND worktree_path = ?
+                          AND (started_at > ? OR (started_at = ? AND rowid > ?))
+                      )
+                  )
+                ORDER BY started_at DESC, rowid DESC
+                LIMIT 1
+                """,
+                (run_id, run_id, wt_clean, wt_clean, run["started_at"], run["started_at"], cur_rowid),
+            ).fetchone()
+        if newer_turn:
+            if newer_turn["status"] == "done":
+                raise ValueError(
+                    f"Este turno fue continuado en {newer_turn['id']}; haz el merge desde el último turno completado del hilo."
+                )
+            raise ValueError(
+                f"El worktree compartido fue ejecutado después por el turno {newer_turn['id']} "
+                f"(estado '{newer_turn['status']}'). Reanúdalo para dejar el worktree limpio o descártalo."
+            )
         active_inplace = self.find_active_inplace_runs(run["project_id"], exclude_run_id=run_id)
         if active_inplace:
             raise ValueError(
@@ -3104,8 +3135,8 @@ class HubDB:
             "status": status,
         }
 
-    def get_mission_tree(self, root_run_id: str) -> dict[str, Any]:
-        runs = self.list_runs(root_run_id=root_run_id, limit=200)
+    def get_mission_tree(self, root_run_id: str, *, light: bool = False) -> dict[str, Any]:
+        runs = self.list_runs(root_run_id=root_run_id, limit=200, light=light)
         runs_asc = list(reversed(runs))
         messages = self.list_messages(root_run_id=root_run_id, limit=200)
         board = self.list_board_entries(root_run_id=root_run_id)

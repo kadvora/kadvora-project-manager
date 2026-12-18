@@ -266,22 +266,29 @@ export default function App() {
     ? runs.find((r) => r.id === selectedRun.id) ?? selectedRun
     : null;
 
-  const handleOpenRunById = useCallback(
-    (runId: string) => {
-      const found = runs.find((r) => r.id === runId);
-      if (found) {
-        setSelectedRun(found);
-        return;
-      }
-      api
-        .getRunDetail(runId)
-        .then((res) => {
-          if (res?.run) setSelectedRun(res.run);
-        })
-        .catch(() => {});
-    },
-    [runs],
-  );
+  const runsRef = useRef<RunRecord[]>(runs);
+  runsRef.current = runs;
+  const openRunSeqRef = useRef<number>(0);
+  const selectedRunRef = useRef<RunRecord | null>(selectedRun);
+  selectedRunRef.current = selectedRun;
+
+  const handleOpenRunById = useCallback((runId: string) => {
+    const seq = ++openRunSeqRef.current;
+    const found = runsRef.current.find((r) => r.id === runId);
+    if (found) {
+      setSelectedRun(found);
+      return;
+    }
+    const wasOpen = Boolean(selectedRunRef.current);
+    api
+      .getRunDetail(runId)
+      .then((res) => {
+        if (openRunSeqRef.current !== seq) return;
+        if (wasOpen && !selectedRunRef.current) return;
+        if (res?.run) setSelectedRun(res.run);
+      })
+      .catch(() => {});
+  }, []);
 
   const navItems: Array<{ id: MainTab; label: string; icon: typeof Building2 }> = [
     { id: "office", label: t("nav.office"), icon: Building2 },

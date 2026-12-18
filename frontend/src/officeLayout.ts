@@ -430,6 +430,181 @@ export function isHiddenFromOfficeFloor(
 }
 
 /**
+ * Resolve the stable root ID of a multi-turn `resumed_from_run_id` thread (cycle-safe, including rho-shaped cycles).
+ * Even if the earliest turn scrolled out of the active run slice, returns its ID so sibling
+ * turns (`T2 -> T3`) still group under the exact same thread root.
+ */
+export function getThreadRootId(
+  run: RunRecord,
+  byId: ReadonlyMap<string, RunRecord>,
+): string {
+  const path: string[] = [run.id];
+  const seen = new Set<string>([run.id]);
+  let currId = run.id;
+  let parentId = run.resumed_from_run_id || null;
+  while (parentId) {
+    if (seen.has(parentId)) {
+      // Canonical tie-breaker restricted strictly to the cycle loop so tail nodes & cycle nodes match
+      const cycleStart = path.indexOf(parentId);
+      const cycleNodes = cycleStart >= 0 ? path.slice(cycleStart) : path;
+      return [...cycleNodes].sort()[0];
+    }
+    seen.add(parentId);
+    path.push(parentId);
+    const parent = byId.get(parentId);
+    if (!parent) {
+      return parentId;
+    }
+    currId = parent.id;
+    parentId = parent.resumed_from_run_id || null;
+  }
+  return currId;
+}
+
+function buildThreadDepthMap(byId: ReadonlyMap<string, RunRecord>): Map<string, number> {
+  const memo = new Map<string, number>();
+  for (const [id, run] of byId) {
+    if (memo.has(id)) continue;
+    const seen = new Set<string>([id]);
+    let depth = 0;
+    let parentId = run.resumed_from_run_id || null;
+    while (parentId && !seen.has(parentId)) {
+      seen.add(parentId);
+      depth += 1;
+      const parent = byId.get(parentId);
+      parentId = parent?.resumed_from_run_id || null;
+    }
+    memo.set(id, depth);
+  }
+  return memo;
+}
+
+/**
+ * Return all runs belonging to `targetRun`'s `resumed_from_run_id` conversation thread,
+ * ordered chronologically from Turn 1 (root) to the latest turn (tip).
+ */
+export function buildResumeThread(targetRun: RunRecord, allRuns: RunRecord[]): RunRecord[] {
+  const byId = new Map<string, RunRecord>();
+  for (const r of allRuns) {
+    byId.set(r.id, r);
+  }
+  if (!byId.has(targetRun.id)) {
+    byId.set(targetRun.id, targetRun);
+  }
+  const depthMap = buildThreadDepthMap(byId);
+  const rootKey = getThreadRootId(targetRun, byId);
+  const members: RunRecord[] = [];
+  for (const r of byId.values()) {
+    if (getThreadRootId(r, byId) === rootKey) {
+      members.push(r);
+    }
+  }
+  return members.sort((a, b) => {
+    const depthDiff = (depthMap.get(a.id) ?? 0) - (depthMap.get(b.id) ?? 0);
+    if (depthDiff !== 0) return depthDiff;
+    return a.started_at.localeCompare(b.started_at) || a.id.localeCompare(b.id);
+  });
+}
+
+/**
+ * Return the latest non-closed turn in a thread suitable for discarding an abandoned shared worktree
+ * (allows cleaning up an orphaned worktree from T1 if T2 failed and was superseded/dismissed).
+ */
+export function getThreadDiscardTip(targetRun: RunRecord, allRuns: RunRecord[]): RunRecord {
+  const thread = buildResumeThread(targetRun, allRuns);
+  for (let i = thread.length - 1; i >= 0; i--) {
+    const tr = thread[i];
+    const isClosedFail = (tr.status === "failed" || tr.status === "killed") && isResolvedFailedRun(tr);
+    if (!isClosedFail) return tr;
+  }
+  return thread[thread.length - 1] ?? targetRun;
+}
+
+function threadRepRank(r: RunRecord): number {
+  if (isExecutingRunStatus(r.status)) return 0;
+  if (r.status === "failed" || r.status === "killed") return 1;
+  if (r.status === "done") return 2;
+  return 3; // queued: keep prior done avatar resting in Zona Café until queued turn acquires a slot!
+}
+
+/**
+ * Collapse multi-turn `resumed_from_run_id` chains so each conversation thread renders
+ * as strictly ONE representative avatar on the 2D Office floor (1 thread = 1 avatar).
+ */
+export function collapseRunsByThread(
+  visibleRuns: RunRecord[],
+  allRuns: RunRecord[] = visibleRuns,
+): RunRecord[] {
+  if (visibleRuns.length <= 1) return visibleRuns;
+  const byId = new Map<string, RunRecord>();
+  for (const r of allRuns) byId.set(r.id, r);
+  for (const r of visibleRuns) byId.set(r.id, r);
+  const depthMap = buildThreadDepthMap(byId);
+
+  const grouped = new Map<string, RunRecord[]>();
+  for (const r of visibleRuns) {
+    const rootKey = getThreadRootId(r, byId);
+    const list = grouped.get(rootKey);
+    if (list) list.push(r);
+    else grouped.set(rootKey, [r]);
+  }
+
+  const representatives: RunRecord[] = [];
+  for (const members of grouped.values()) {
+    if (members.length === 1) {
+      representatives.push(members[0]);
+      continue;
+    }
+    const sorted = [...members].sort((a, b) => {
+      const rDiff = threadRepRank(a) - threadRepRank(b);
+      if (rDiff !== 0) return rDiff;
+      const dDiff = (depthMap.get(b.id) ?? 0) - (depthMap.get(a.id) ?? 0);
+      if (dDiff !== 0) return dDiff;
+      return b.started_at.localeCompare(a.started_at);
+    });
+    representatives.push(sorted[0]);
+  }
+  return representatives;
+}
+
+/**
+ * Deduplicate QA & Releases branch review entries sharing the same `worktree_path`,
+ * always selecting the latest non-closed tip turn for each isolated worktree
+ * (never hiding a newer failed tip turn behind an older completed turn).
+ */
+export function dedupeWorktreeBranchRuns(runs: RunRecord[]): RunRecord[] {
+  const withBranch = runs.filter((r) => Boolean(r.branch_name && r.worktree_path));
+  if (withBranch.length <= 1) return withBranch;
+
+  const byId = new Map<string, RunRecord>();
+  for (const r of runs) byId.set(r.id, r);
+  const depthMap = buildThreadDepthMap(byId);
+
+  const byWorktree = new Map<string, RunRecord[]>();
+  for (const r of withBranch) {
+    const key = String(r.worktree_path || "").trim();
+    const list = byWorktree.get(key);
+    if (list) list.push(r);
+    else byWorktree.set(key, [r]);
+  }
+
+  const deduped: RunRecord[] = [];
+  for (const group of byWorktree.values()) {
+    const sorted = [...group].sort((a, b) => {
+      const aClosed = isResolvedFailedRun(a) ? 1 : 0;
+      const bClosed = isResolvedFailedRun(b) ? 1 : 0;
+      if (aClosed !== bClosed) return aClosed - bClosed;
+      const dDiff = (depthMap.get(b.id) ?? 0) - (depthMap.get(a.id) ?? 0);
+      if (dDiff !== 0) return dDiff;
+      return b.started_at.localeCompare(a.started_at);
+    });
+    deduped.push(sorted[0]);
+  }
+
+  return deduped.sort((a, b) => b.started_at.localeCompare(a.started_at));
+}
+
+/**
  * Compute the complete, collision-free office floor plan from runs + recent messages.
  * Guarantees:
  * - Zero coordinate stacking across ALL rooms.
@@ -450,9 +625,12 @@ export function planOfficeFloor(
     }
   }
 
-  const visibleSourceRuns = runs.filter(
-    (r) => !isHiddenFromOfficeFloor(r, activelyRetriedIds),
-  );
+  const allById = new Map<string, RunRecord>();
+  for (const r of runs) allById.set(r.id, r);
+  const threadKeyOf = (run: RunRecord) => getThreadRootId(run, allById);
+
+  const rawVisibleRuns = runs.filter((r) => !isHiddenFromOfficeFloor(r, activelyRetriedIds));
+  const visibleSourceRuns = collapseRunsByThread(rawVisibleRuns, runs);
 
   const isClosedDone = (r: RunRecord) => r.status === "done";
 
@@ -474,7 +652,7 @@ export function planOfficeFloor(
   // Bottom cards show up to 8 recent runs (including queued runs and completed runs grouped in Zona Café)
   const cardRuns = sortedAll.slice(0, 8);
 
-  const queuedRuns = sortedAll.filter((r) => r.status === "queued");
+  const queuedRuns = rawVisibleRuns.filter((r) => r.status === "queued");
   // Queued runs wait for a concurrency slot without displacing the Resident Director or occupying unlit coding desks.
   const activeRuns = sortedAll.filter((r) => !isClosedDone(r) && r.status !== "queued");
   const completedRuns = sortedAll.filter((r) => isClosedDone(r));
@@ -525,6 +703,7 @@ export function planOfficeFloor(
   let hiddenActiveCount = 0;
 
   interface PlannedItem {
+    actorId: string;
     run: RunRecord;
     roleLabel: string;
     modelLabel: string;
@@ -536,6 +715,7 @@ export function planOfficeFloor(
   const planned: PlannedItem[] = [];
 
   for (const run of activeRuns) {
+    const actorId = threadKeyOf(run);
     const roleLabel = formatRoleName(run.role_name);
     const modelLabel = formatModelName(run.model, run.provider);
     const cls = classifyRunDepartment(run);
@@ -546,6 +726,7 @@ export function planOfficeFloor(
       if (!hasActiveDirectorRun) {
         hasActiveDirectorRun = true;
         planned.push({
+          actorId,
           run,
           roleLabel,
           modelLabel,
@@ -561,6 +742,7 @@ export function planOfficeFloor(
 
     if (matchesMeeting) {
       planned.push({
+        actorId,
         run,
         roleLabel,
         modelLabel,
@@ -576,6 +758,7 @@ export function planOfficeFloor(
       if (securityUsed < SECURITY_SLOTS.length) {
         securityUsed++;
         planned.push({
+          actorId,
           run,
           roleLabel,
           modelLabel,
@@ -593,6 +776,7 @@ export function planOfficeFloor(
       if (qaUsed < QA_SLOTS.length) {
         qaUsed++;
         planned.push({
+          actorId,
           run,
           roleLabel,
           modelLabel,
@@ -610,6 +794,7 @@ export function planOfficeFloor(
     if (deskBudgetRemaining > 0) {
       deskBudgetRemaining--;
       planned.push({
+        actorId,
         run,
         roleLabel,
         modelLabel,
@@ -625,6 +810,7 @@ export function planOfficeFloor(
   for (const run of loungeRuns) {
     const cls = classifyRunDepartment(run);
     planned.push({
+      actorId: threadKeyOf(run),
       run,
       roleLabel: formatRoleName(run.role_name),
       modelLabel: formatModelName(run.model, run.provider),
@@ -634,38 +820,38 @@ export function planOfficeFloor(
     });
   }
 
-  // Prune stale sticky seat memories
+  // Prune stale sticky seat memories (keyed by stable thread root ID so agents keep their desk & identity across turns!)
   for (const id of Object.keys(seats.desk)) {
-    const p = planned.find((x) => x.run.id === id);
+    const p = planned.find((x) => x.actorId === id);
     if (!p || (p.zone !== "desk" && p.zone !== "meeting")) delete seats.desk[id];
   }
   for (const id of Object.keys(seats.security)) {
-    const p = planned.find((x) => x.run.id === id);
+    const p = planned.find((x) => x.actorId === id);
     if (!p || p.zone !== "security") delete seats.security[id];
   }
   for (const id of Object.keys(seats.qa)) {
-    const p = planned.find((x) => x.run.id === id);
+    const p = planned.find((x) => x.actorId === id);
     if (!p || p.zone !== "qa") delete seats.qa[id];
   }
   for (const id of Object.keys(seats.lounge)) {
-    const p = planned.find((x) => x.run.id === id);
+    const p = planned.find((x) => x.actorId === id);
     if (!p || p.zone !== "lounge") delete seats.lounge[id];
   }
   for (const id of Object.keys(seats.meeting)) {
-    const p = planned.find((x) => x.run.id === id);
+    const p = planned.find((x) => x.actorId === id);
     if (!p || p.zone !== "meeting") delete seats.meeting[id];
   }
 
   // Keep a developer's desk reserved while they briefly visit Sala de Reuniones
-  const activeIdSet = new Set(planned.map((p) => p.run.id));
+  const activeIdSet = new Set(planned.map((p) => p.actorId));
   const reservedDeskIndices = new Set<number>();
   for (const p of planned) {
     if (
       p.zone === "meeting" &&
-      typeof seats.desk[p.run.id] === "number" &&
-      activeIdSet.has(p.run.id)
+      typeof seats.desk[p.actorId] === "number" &&
+      activeIdSet.has(p.actorId)
     ) {
-      reservedDeskIndices.add(seats.desk[p.run.id]);
+      reservedDeskIndices.add(seats.desk[p.actorId]);
     }
   }
 
@@ -673,7 +859,7 @@ export function planOfficeFloor(
     planned
       .filter((p) => p.zone === "desk")
       .map((p) => ({
-        id: p.run.id,
+        id: p.actorId,
         preferredOrder: p.isInfra ? INFRA_PREFERRED_DESK_ORDER : DEFAULT_DESK_ORDER,
       })),
     seats.desk,
@@ -681,22 +867,22 @@ export function planOfficeFloor(
     reservedDeskIndices,
   );
   const securityMap = allocateStickyStrict(
-    planned.filter((p) => p.zone === "security").map((p) => ({ id: p.run.id })),
+    planned.filter((p) => p.zone === "security").map((p) => ({ id: p.actorId })),
     seats.security,
     SECURITY_SLOTS.length,
   );
   const qaMap = allocateStickyStrict(
-    planned.filter((p) => p.zone === "qa").map((p) => ({ id: p.run.id })),
+    planned.filter((p) => p.zone === "qa").map((p) => ({ id: p.actorId })),
     seats.qa,
     QA_SLOTS.length,
   );
   const meetingMap = allocateStickyStrict(
-    planned.filter((p) => p.zone === "meeting").map((p) => ({ id: p.run.id })),
+    planned.filter((p) => p.zone === "meeting").map((p) => ({ id: p.actorId })),
     seats.meeting,
     MEETING_CHAIRS.length,
   );
   const loungeMap = allocateStickyStrict(
-    planned.filter((p) => p.zone === "lounge").map((p) => ({ id: p.run.id })),
+    planned.filter((p) => p.zone === "lounge").map((p) => ({ id: p.actorId })),
     seats.lounge,
     LOUNGE_SLOTS.length,
   );
@@ -705,12 +891,12 @@ export function planOfficeFloor(
   const targetActors: TargetActor[] = [];
 
   for (const item of planned) {
-    const { run, roleLabel, modelLabel, zone, status, isInfra } = item;
+    const { actorId, run, roleLabel, modelLabel, zone, status, isInfra } = item;
     if (zone === "meeting") {
-      const idx = meetingMap[run.id];
+      const idx = meetingMap[actorId];
       if (idx === undefined) continue;
       targetActors.push({
-        id: run.id,
+        id: actorId,
         run,
         provider: run.provider,
         roleLabel,
@@ -723,7 +909,7 @@ export function planOfficeFloor(
       });
     } else if (zone === "director") {
       targetActors.push({
-        id: run.id,
+        id: actorId,
         run,
         provider: run.provider,
         roleLabel,
@@ -735,10 +921,10 @@ export function planOfficeFloor(
         isInfra: false,
       });
     } else if (zone === "security") {
-      const idx = securityMap[run.id];
+      const idx = securityMap[actorId];
       if (idx === undefined) continue;
       targetActors.push({
-        id: run.id,
+        id: actorId,
         run,
         provider: run.provider,
         roleLabel,
@@ -750,10 +936,10 @@ export function planOfficeFloor(
         isInfra: false,
       });
     } else if (zone === "qa") {
-      const idx = qaMap[run.id];
+      const idx = qaMap[actorId];
       if (idx === undefined) continue;
       targetActors.push({
-        id: run.id,
+        id: actorId,
         run,
         provider: run.provider,
         roleLabel,
@@ -765,10 +951,10 @@ export function planOfficeFloor(
         isInfra: false,
       });
     } else if (zone === "lounge") {
-      const idx = loungeMap[run.id];
+      const idx = loungeMap[actorId];
       if (idx === undefined) continue;
       targetActors.push({
-        id: run.id,
+        id: actorId,
         run,
         provider: run.provider,
         roleLabel,
@@ -780,13 +966,13 @@ export function planOfficeFloor(
         isInfra,
       });
     } else {
-      const bayIndex = deskMap[run.id];
+      const bayIndex = deskMap[actorId];
       if (bayIndex === undefined) continue;
       if (status === "running" || status === "starting") {
         occDesks.add(bayIndex);
       }
       targetActors.push({
-        id: run.id,
+        id: actorId,
         run,
         provider: run.provider,
         roleLabel,

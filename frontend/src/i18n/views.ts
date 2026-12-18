@@ -560,11 +560,38 @@ export const ES_VIEWS = {
   "inspector.resumeBlockedActive": "Reanudación bloqueada mientras el agente sigue activo.",
   "inspector.resumeBlockedClosed": "Reanudación bloqueada: este run fue cerrado como «{status}».",
   "inspector.resumeBlockedRetried": "Reanudación bloqueada: ya existe un reintento activo para este run.",
+  "inspector.resumeBlockedNotTip": "Este turno ya fue continuado en el turno más reciente ({runId}).",
+  "inspector.resumeBlockedSiblingActive":
+    "Otro turno de este mismo hilo ({runId}) está activo o en cola ahora mismo.",
+  "inspector.resumeBlockedMerged":
+    "El worktree de este hilo ya fue mergeado en {runId}. Lanza una tarea nueva desde la rama base actualizada.",
+  "inspector.resumeBlockedDiscarded":
+    "El worktree original de este hilo ya fue descartado. Lanza una tarea nueva desde la rama base.",
+  "inspector.resumeBlockedBudget":
+    "El presupuesto máximo de esta misión se ha agotado. Amplía el límite antes de continuar.",
+  "inspector.resumeBlockedInplace":
+    "Otro agente ({runId}) está editando en modo inplace en este proyecto. Espera o detenlo primero.",
   "inspector.resumeNoSessionHint":
     "Usa «Re-lanzar / Reintentar» en la barra superior si deseas lanzar un intento nuevo.",
   "inspector.resumeBlockedHint":
-    "Para evitar doble ejecución y pisar trabajo ya completado, continúa sobre el run sustituto o detén primero el agente en curso.",
+    "Para evitar doble ejecución y pisar trabajo ya completado, continúa sobre el último turno del hilo o detén primero el agente en curso.",
   "inspector.openSubstituteRun": "Abrir run sustituto ({runId})",
+  "inspector.openLatestTurn": "Abrir último turno ({runId})",
+  "inspector.threadLabel": "Hilo multi-turno ({count} turnos)",
+  "inspector.threadTurnPill": "T{num}",
+  "inspector.threadTipBadge": "Actual",
+  "inspector.threadHistoryTitle": "Historial encadenado ({count} turnos)",
+  "inspector.threadTurnHeader": "Turno {num} · {id}",
+  "inspector.threadDraftSaved": "Borrador conservado en esta sesión",
+  "inspector.badgeMergedInThread": "Mergeado en {runId}",
+  "inspector.mergeDisabledNonTip": "Solo puedes mergear desde el último turno del hilo ({runId}).",
+  "inspector.mergeDisabledTouchedWorktree":
+    "Merge bloqueado: el turno posterior {runId} ya actuó sobre el worktree compartido. Reanúdalo o descártalo.",
+  "inspector.mergeDisabledSiblingActive":
+    "Merge bloqueado mientras otro turno del hilo ({runId}) sigue activo.",
+  "inspector.discardDisabledNonTip": "Descarta el worktree desde el último turno del hilo ({runId}).",
+  "inspector.discardDisabledSiblingActive":
+    "No puedes descartar el worktree mientras el turno {runId} sigue activo.",
   "inspector.resumeNativeBefore": "Sesión nativa capturada:",
   "inspector.resumeNativeAfter":
     ". Envía una orden para continuar exactamente donde lo dejó sin perder contexto ni caché.",
@@ -1143,11 +1170,38 @@ export const EN_VIEWS: Record<keyof typeof ES_VIEWS, string> = {
   "inspector.resumeBlockedActive": "Resume is blocked while the agent is still active.",
   "inspector.resumeBlockedClosed": "Resume is blocked: this run was closed as \"{status}\".",
   "inspector.resumeBlockedRetried": "Resume is blocked: an active retry already exists for this run.",
+  "inspector.resumeBlockedNotTip": "This turn was already continued in a newer turn ({runId}).",
+  "inspector.resumeBlockedSiblingActive":
+    "Another turn in this thread ({runId}) is currently active or queued.",
+  "inspector.resumeBlockedMerged":
+    "This thread's worktree was already merged in {runId}. Launch a fresh task from the updated base branch.",
+  "inspector.resumeBlockedDiscarded":
+    "This thread's original worktree has been discarded. Launch a fresh task from the base branch.",
+  "inspector.resumeBlockedBudget":
+    "This mission's budget cap has been reached. Raise the budget cap before continuing.",
+  "inspector.resumeBlockedInplace":
+    "Another agent ({runId}) is actively editing inplace in this project. Wait or stop it first.",
   "inspector.resumeNoSessionHint":
     "Use \"Re-launch / Retry\" in the top bar if you want to start a fresh attempt.",
   "inspector.resumeBlockedHint":
-    "To prevent duplicate runs and overwriting completed work, continue on the replacement run or stop the active agent first.",
+    "To prevent duplicate runs and overwriting completed work, continue from the latest turn in this thread or stop the active agent first.",
   "inspector.openSubstituteRun": "Open replacement run ({runId})",
+  "inspector.openLatestTurn": "Open latest turn ({runId})",
+  "inspector.threadLabel": "Multi-turn thread ({count} turns)",
+  "inspector.threadTurnPill": "T{num}",
+  "inspector.threadTipBadge": "Latest",
+  "inspector.threadHistoryTitle": "Chained turn history ({count} turns)",
+  "inspector.threadTurnHeader": "Turn {num} · {id}",
+  "inspector.threadDraftSaved": "Draft kept for this session",
+  "inspector.badgeMergedInThread": "Merged in {runId}",
+  "inspector.mergeDisabledNonTip": "Merge from the latest turn of this thread ({runId}).",
+  "inspector.mergeDisabledTouchedWorktree":
+    "Merge blocked: later turn {runId} already ran on this shared worktree. Resume it cleanly or discard.",
+  "inspector.mergeDisabledSiblingActive":
+    "Merge blocked while another turn in this thread ({runId}) is still active.",
+  "inspector.discardDisabledNonTip": "Discard the worktree from the latest turn of this thread ({runId}).",
+  "inspector.discardDisabledSiblingActive":
+    "Cannot discard worktree while sibling turn {runId} is still active.",
   "inspector.resumeNativeBefore": "Captured native session:",
   "inspector.resumeNativeAfter":
     ". Send a follow-up instruction to pick up right where it left off without losing context or cache.",

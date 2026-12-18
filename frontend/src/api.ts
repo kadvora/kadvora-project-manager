@@ -220,10 +220,13 @@ const httpApi = {
     }),
   resumeRun: (runId: string, prompt: string) => {
     const dict = getCurrentLang() === "en" ? EN_COMMON : ES_COMMON;
-    return req<{ status: string }>(`/api/runs/${encodeURIComponent(runId)}/resume`, {
-      method: "POST",
-      body: JSON.stringify({ prompt, caller_label: dict["api.webPanelCaller"] }),
-    });
+    return req<{ status: string; run_id: string; resumed_from: string }>(
+      `/api/runs/${encodeURIComponent(runId)}/resume`,
+      {
+        method: "POST",
+        body: JSON.stringify({ prompt, caller_label: dict["api.webPanelCaller"] }),
+      },
+    );
   },
   killRun: (runId: string, reason: string) =>
     req<RunRecord>(`/api/runs/${encodeURIComponent(runId)}/kill`, {
@@ -243,9 +246,12 @@ const httpApi = {
       { method: "POST", body: JSON.stringify({ squash }) },
     ),
   discardRun: (runId: string) =>
-    req<{ status: string; backup_ref?: string }>(`/api/runs/${encodeURIComponent(runId)}/discard`, {
-      method: "POST",
-    }),
+    req<{ status: string; backup_ref?: string; snapshotted_uncommitted?: boolean }>(
+      `/api/runs/${encodeURIComponent(runId)}/discard`,
+      {
+        method: "POST",
+      },
+    ),
   getTemplates: () => req<MissionTemplateRecord[]>("/api/templates"),
   createTemplate: (payload: {
     name: string;
@@ -287,8 +293,10 @@ const httpApi = {
       body: JSON.stringify(payload),
       timeoutMs: 12000,
     }),
-  getMission: (rootRunId: string) =>
-    req<MissionTree>(`/api/missions/${encodeURIComponent(rootRunId)}`),
+  getMission: (rootRunId: string, light = false) =>
+    req<MissionTree>(
+      `/api/missions/${encodeURIComponent(rootRunId)}${light ? "?light=true" : ""}`,
+    ),
   postMessage: (
     rootRunId: string,
     payload: { from_label: string; to_target: string; body: string; kind?: string },

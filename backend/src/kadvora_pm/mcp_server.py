@@ -129,9 +129,15 @@ async def resume_task(
     prev = db.get_run(run_id)
     if not prev:
         return {"error": f"Run no encontrado: {run_id}"}
+    prev_title = str(prev.get("task_title") or "")
+    follow_title = (
+        prev_title
+        if prev_title.startswith(("Continuación:", "Follow-up:"))
+        else f"Continuación: {prev_title}"
+    )
     req = DelegateRequest(
         provider=prev["provider"],
-        task_title=f"Continuación: {prev['task_title']}",
+        task_title=follow_title,
         prompt=prompt,
         project_path=prev.get("project_root_path") or project_path,
         role_name=prev.get("role_name", "worker"),

@@ -2874,7 +2874,11 @@ def merge_run_with_lock(
             squash=squash,
             cleanup=cleanup,
         )
-        hub_db.update_run(run_id, {"merged_at": utc_now()})
+        updates: dict[str, Any] = {"merged_at": utc_now()}
+        if "_final_diff" in res:
+            updates["git_diff"] = res.pop("_final_diff")
+            updates["git_diff_stat"] = res.pop("_final_diff_stat", "")
+        hub_db.update_run(run_id, updates)
         if res.get("worktree_cleaned"):
             hub_db.clear_worktree_path(run.get("worktree_path"), fallback_run_id=run_id)
         hub_db.append_event(run_id, "status", f"Merge completado en {run['base_branch']}", res)

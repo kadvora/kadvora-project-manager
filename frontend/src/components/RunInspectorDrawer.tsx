@@ -207,6 +207,7 @@ export function RunInspectorDrawer({
     }
     setDetail(run);
     setTab(initialTab);
+    setBusy(false);
     setKillReason("");
     setConfirmAction(null);
     setNotice(null);
@@ -608,13 +609,17 @@ export function RunInspectorDrawer({
 
   async function handleMerge() {
     if (!canMergeRun) return;
+    const operationRunId = current.id;
+    const operationSquash = squashMerge;
     setBusy(true);
     setNotice(null);
     setError(null);
     try {
-      const res = await api.mergeRun(current.id, squashMerge, true);
+      const res = await api.mergeRun(operationRunId, operationSquash, true);
+      onRefresh();
+      if (activeRunIdRef.current !== operationRunId) return;
       setDetail((prev) =>
-        prev
+        prev?.id === operationRunId
           ? {
               ...prev,
               merged_at: new Date().toISOString(),
@@ -623,7 +628,7 @@ export function RunInspectorDrawer({
           : prev,
       );
       lastCompletedTsRef.current = 0;
-      fetchRunDetailSingleFlight(current.id, true);
+      fetchRunDetailSingleFlight(operationRunId, true);
       setConfirmAction(null);
       const backupNote = res.pre_merge_backup_ref
         ? t("inspector.backupRefNote", { ref: res.pre_merge_backup_ref })
@@ -641,7 +646,7 @@ export function RunInspectorDrawer({
       setNotice(
         [
           t("inspector.noticeMerged", {
-            squash: squashMerge ? "(squash) " : "",
+            squash: operationSquash ? "(squash) " : "",
             source: res.source_branch,
             target: res.target_branch,
             backup: backupNote,
@@ -650,33 +655,42 @@ export function RunInspectorDrawer({
           ...operationWarnings,
         ].join(" · "),
       );
-      if (tab === "diff") loadDiffPreview(current.id, squashMerge);
-      onRefresh();
+      if (tab === "diff") loadDiffPreview(operationRunId, operationSquash);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("inspector.errorMerge"));
+      if (activeRunIdRef.current === operationRunId) {
+        setError(err instanceof Error ? err.message : t("inspector.errorMerge"));
+      }
     } finally {
-      setBusy(false);
+      if (activeRunIdRef.current === operationRunId) {
+        setBusy(false);
+      }
     }
   }
 
   async function handleDiscard() {
+    const operationRunId = current.id;
     setBusy(true);
     setNotice(null);
     setError(null);
     try {
-      const res = await api.discardRun(current.id);
-      setDetail((prev) => (prev ? { ...prev, worktree_path: null } : prev));
+      const res = await api.discardRun(operationRunId);
+      onRefresh();
+      if (activeRunIdRef.current !== operationRunId) return;
+      setDetail((prev) => (prev?.id === operationRunId ? { ...prev, worktree_path: null } : prev));
       setDiffPreview(null);
       lastCompletedTsRef.current = 0;
-      fetchRunDetailSingleFlight(current.id, true);
+      fetchRunDetailSingleFlight(operationRunId, true);
       setConfirmAction(null);
       const backupNote = res.backup_ref ? t("inspector.rescueRefNote", { ref: res.backup_ref }) : "";
       setNotice(t("inspector.noticeDiscarded", { backup: backupNote }));
-      onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("inspector.errorDiscard"));
+      if (activeRunIdRef.current === operationRunId) {
+        setError(err instanceof Error ? err.message : t("inspector.errorDiscard"));
+      }
     } finally {
-      setBusy(false);
+      if (activeRunIdRef.current === operationRunId) {
+        setBusy(false);
+      }
     }
   }
 

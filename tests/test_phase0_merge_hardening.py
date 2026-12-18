@@ -731,3 +731,205 @@ def test_r2_preview_unicode_filename_not_duplicated_and_staged_visible_without_b
     discard_worktree(repo, wt.worktree_path, wt.branch_name)
 
 
+def test_r3_squash_cleanup_preserves_staged_history_via_source_backup_ref(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "squash_src_backup_repo")
+    (repo / "doc.py").write_text("V = 'A'\n", encoding="utf-8")
+    subprocess.run(["git", "add", "doc.py"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "vA"], cwd=repo, check=True, capture_output=True)
+
+    wt = create_worktree(repo, run_id="run_sqb01", role_name="backend")
+    (wt.worktree_path / "doc.py").write_text("V = 'B'\n", encoding="utf-8")
+    subprocess.run(["git", "add", "doc.py"], cwd=wt.worktree_path, check=True)
+    (wt.worktree_path / "doc.py").write_text("V = 'C'\n", encoding="utf-8")
+
+    res = merge_agent_branch(
+        repo,
+        branch_name=wt.branch_name,
+        target_branch="main",
+        worktree_path=wt.worktree_path,
+        base_commit=wt.base_commit,
+        run_id="run_sqb01",
+        squash=True,
+        cleanup=True,
+    )
+    assert res["status"] == "merged"
+    assert res["worktree_cleaned"] is True
+    assert res["branch_deleted"] is True
+    assert "V = 'C'" in (repo / "doc.py").read_text(encoding="utf-8")
+    src_ref = res.get("source_backup_ref")
+    assert src_ref and src_ref.startswith("refs/kadvora-backups/pre-squash-")
+    # Intermediate staged version B MUST remain durably reachable via source_backup_ref~1!
+    staged_b = subprocess.run(
+        ["git", "show", f"{src_ref}~1:doc.py"], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout
+    assert "V = 'B'" in staged_b
+
+
+def test_r3_agent_worktree_pending_git_op_and_missing_branch_discard_blocked(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "wt_op_repo")
+    subprocess.run(["git", "checkout", "-b", "side"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "--allow-empty", "-m", "side"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "checkout", "main"], cwd=repo, check=True, capture_output=True)
+
+    wt = create_worktree(repo, run_id="run_wtop01", role_name="backend")
+    # R3-003: discard_worktree MUST refuse to delete an existing worktree without a valid agents/* branch
+    with pytest.raises(WorktreeError, match="rama de agente válida"):
+        discard_worktree(repo, wt.worktree_path, None)
+    assert wt.worktree_path.exists()
+
+    # R3-002: Start an unfinished merge inside the AGENT worktree (primary checkout stays 100% clean)
+    subprocess.run(["git", "commit", "--allow-empty", "-m", "agent commit"], cwd=wt.worktree_path, check=True, capture_output=True)
+    subprocess.run(["git", "merge", "--no-ff", "--no-commit", "side"], cwd=wt.worktree_path, check=True, capture_output=True)
+
+    prev = preview_worktree_diff(
+        repo, worktree_path=wt.worktree_path, branch_name=wt.branch_name, target_branch="main", base_commit=wt.base_commit
+    )
+    assert prev["can_merge"] is False
+    assert any("MERGE_HEAD" in str(w) for w in prev["warnings"])
+
+    with pytest.raises(WorktreeError, match="MERGE_HEAD"):
+        merge_agent_branch(
+            repo,
+            branch_name=wt.branch_name,
+            target_branch="main",
+            worktree_path=wt.worktree_path,
+            base_commit=wt.base_commit,
+        )
+    with pytest.raises(WorktreeError, match="MERGE_HEAD"):
+        discard_worktree(repo, wt.worktree_path, wt.branch_name)
+    assert wt.worktree_path.exists()
+
+    subprocess.run(["git", "merge", "--abort"], cwd=wt.worktree_path, check=True, capture_output=True)
+    discard_worktree(repo, wt.worktree_path, wt.branch_name)
+
+
+def test_r3_backup_pruning_protects_new_ref_under_clock_rollback(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "clock_skew_repo")
+    head_sha = get_head_commit(repo)
+    assert head_sha
+    # Seed 40 backup refs with far-future timestamps (simulating NTP clock rollback!)
+    for i in range(40):
+        subprocess.run(
+            ["git", "update-ref", f"refs/kadvora-backups/pre-merge-main-future{i:02d}-{9_999_999_999_000 + i}", head_sha],
+            cwd=repo,
+            check=True,
+        )
+    wt = create_worktree(repo, run_id="run_skew01", role_name="backend")
+    (wt.worktree_path / "s.py").write_text("S = 1\n", encoding="utf-8")
+    disc = discard_worktree(repo, wt.worktree_path, wt.branch_name)
+    new_ref = disc["backup_ref"]
+    assert new_ref
+    # Newly created ref MUST survive pruning despite having a smaller timestamp than the 40 future refs!
+    assert subprocess.run(["git", "rev-parse", "--verify", new_ref], cwd=repo, capture_output=True).returncode == 0
+    refs = subprocess.run(
+        ["git", "for-each-ref", "--format=%(refname)", "refs/kadvora-backups/"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert len(refs) == 40
+    assert new_ref in refs
+
+
+def test_r3_missing_base_uses_merge_base_historical_preview_keeps_new_files_and_truncation_badges(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("KADVORA_PM_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("KADVORA_PM_DATA_DIR", str(tmp_path / "data"))
+
+    # R3-005: Committed file on clean worktree with base_commit=None MUST appear via merge-base
+    repo = _init_repo(tmp_path / "r3_preview_repo")
+    wt_mb = create_worktree(repo, run_id="run_mb01", role_name="backend")
+    (wt_mb.worktree_path / "committed_feat.py").write_text("FEAT = True\n", encoding="utf-8")
+    subprocess.run(["git", "add", "committed_feat.py"], cwd=wt_mb.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "committed feature"], cwd=wt_mb.worktree_path, check=True, capture_output=True)
+    prev_mb = preview_worktree_diff(
+        repo,
+        worktree_path=wt_mb.worktree_path,
+        branch_name=wt_mb.branch_name,
+        target_branch="main",
+        base_commit=None,
+    )
+    assert prev_mb["total_files"] == 1
+    assert prev_mb["files"][0]["path"] == "committed_feat.py"
+    discard_worktree(repo, wt_mb.worktree_path, wt_mb.branch_name)
+
+    # R3-007: Untracked-only new file MUST remain visible in historical diff-preview AFTER merge cleanup!
+    db = HubDB(tmp_path / "data" / "hub.db")
+    proj = db.upsert_project(repo, name="r3-preview-repo")
+    wt_new = create_worktree(repo, run_id="run_untr01", role_name="backend")
+    (wt_new.worktree_path / "brand_new.py").write_text("NEW = 1\n", encoding="utf-8")
+    db.create_run(
+        {
+            "id": "run_untr01",
+            "project_id": proj["id"],
+            "provider": "agy",
+            "role_name": "backend",
+            "task_title": "Create brand_new.py",
+            "prompt": "create brand_new.py",
+            "status": "done",
+            "isolation": "worktree",
+            "base_branch": wt_new.base_branch,
+            "base_commit": wt_new.base_commit,
+            "worktree_path": str(wt_new.worktree_path),
+            "branch_name": wt_new.branch_name,
+            "git_diff_stat": "Untracked:\n?? brand_new.py",
+            "git_diff": "",
+        }
+    )
+    app = create_app(db=db)
+    client = TestClient(app, headers={"X-Kadvora-Token": app.state.auth_token})
+    mres = client.post("/api/runs/run_untr01/merge", json={"squash": False, "cleanup": True})
+    assert mres.status_code == 200
+    assert not wt_new.worktree_path.exists()
+    hist_prev = client.get("/api/runs/run_untr01/diff-preview").json()
+    assert hist_prev["already_merged"] is True
+    assert hist_prev["total_files"] == 1
+    assert hist_prev["files"][0]["path"] == "brand_new.py"
+
+    # R3-008 & R3-009: Untracked 7KB single-line + 125-line file + global 80KB cut partial block badges
+    wt_tr = create_worktree(repo, run_id="run_trunc01", role_name="backend")
+    (wt_tr.worktree_path / "wide_untracked.txt").write_text("w" * 7000 + "\n", encoding="utf-8")
+    prev_wide = preview_worktree_diff(
+        repo,
+        worktree_path=wt_tr.worktree_path,
+        branch_name=wt_tr.branch_name,
+        target_branch="main",
+        base_commit=wt_tr.base_commit,
+    )
+    assert prev_wide["diff_truncated"] is True
+    assert next(f for f in prev_wide["files"] if f["path"] == "wide_untracked.txt")["truncated"] is True
+    (wt_tr.worktree_path / "wide_untracked.txt").unlink()
+
+    (wt_tr.worktree_path / "tall_untracked.txt").write_text("\n".join(f"line {i}" for i in range(125)) + "\n", encoding="utf-8")
+    prev_tall = preview_worktree_diff(
+        repo,
+        worktree_path=wt_tr.worktree_path,
+        branch_name=wt_tr.branch_name,
+        target_branch="main",
+        base_commit=wt_tr.base_commit,
+    )
+    assert prev_tall["diff_truncated"] is True
+    assert next(f for f in prev_tall["files"] if f["path"] == "tall_untracked.txt")["truncated"] is True
+    (wt_tr.worktree_path / "tall_untracked.txt").unlink()
+
+    # Global 80KB cut inside final <18KB file MUST still mark that file truncated=True!
+    (wt_tr.worktree_path / "a_75kb.txt").write_text(("a" * 99 + "\n") * 750, encoding="utf-8")
+    (wt_tr.worktree_path / "b_10kb.txt").write_text(("b" * 99 + "\n") * 100, encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=wt_tr.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "75kb + 10kb"], cwd=wt_tr.worktree_path, check=True, capture_output=True)
+    prev_cut = preview_worktree_diff(
+        repo,
+        worktree_path=wt_tr.worktree_path,
+        branch_name=wt_tr.branch_name,
+        target_branch="main",
+        base_commit=wt_tr.base_commit,
+    )
+    assert prev_cut["diff_truncated"] is True
+    b_entry = next(f for f in prev_cut["files"] if f["path"] == "b_10kb.txt")
+    assert b_entry["truncated"] is True
+    discard_worktree(repo, wt_tr.worktree_path, wt_tr.branch_name)
+
+
+

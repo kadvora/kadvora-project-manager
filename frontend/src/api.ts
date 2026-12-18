@@ -259,6 +259,7 @@ const httpApi = {
       source_branch: string;
       target_branch: string;
       pre_merge_backup_ref?: string;
+      source_backup_ref?: string;
       worktree_cleaned?: boolean;
       branch_deleted?: boolean;
       cleanup_error?: string;

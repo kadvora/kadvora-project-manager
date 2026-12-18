@@ -298,8 +298,9 @@ def test_concurrent_prepare_delegation_inplace_serialized_and_starting_guards(tm
             "base_branch": "main",
         }
     )
+    assert db.get_run(ok_runs[0])["status"] == "queued"
     projs = db.list_projects()
-    assert projs[0]["active_runs"] == 2  # 1 running + 1 starting
+    assert projs[0]["active_runs"] == 1  # 1 starting (ok_runs[0] waits in queued until slot acquired)
 
     with pytest.raises(ValueError):
         db.validate_run_discardable(starting_run["id"])

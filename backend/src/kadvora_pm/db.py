@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -84,7 +85,9 @@ CREATE TABLE IF NOT EXISTS runs (
     retry_count INTEGER NOT NULL DEFAULT 0,
     resumed_from_run_id TEXT,
     merged_at TEXT,
-    last_activity_at TEXT NOT NULL DEFAULT ''
+    last_activity_at TEXT NOT NULL DEFAULT '',
+    owner_pid INTEGER,
+    owner_starttime TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_project ON runs(project_id, started_at DESC);
@@ -355,6 +358,10 @@ ACTIVE_RUN_STATUSES_SET = frozenset(ACTIVE_RUN_STATUSES)
 EXECUTIVE_ROLE_NAMES = {"director", "orchestrator", "pm", "lead", "manager"}
 
 
+class AdmissionConflictError(ValueError):
+    """Raised when atomic `BEGIN IMMEDIATE` run admission detects a guardrail/duplicate/resume conflict."""
+
+
 def normalize_task_title_for_matching(title: str) -> str:
     """Normalize a task title for conservative duplicate/retry matching."""
     clean = (title or "").strip().lower()
@@ -438,7 +445,7 @@ _RUN_LIGHT_SELECT = """
     r.origin, r.autonomy_profile, r.supersedes_run_id, r.superseded_by_run_id,
     r.resolution_status, r.resolution_note, r.auto_postmortem_done,
     r.auto_triage_json, r.retry_count, r.resumed_from_run_id,
-    r.merged_at, r.last_activity_at,
+    r.merged_at, r.last_activity_at, r.owner_pid, r.owner_starttime,
     p.name AS project_name, p.root_path AS project_root_path
 """
 
@@ -486,6 +493,10 @@ class HubDB:
         """Return the current cross-process monotonic Hub revision."""
         with self.connect() as conn:
             return self._read_revision(conn)
+
+    def get_db_id(self) -> str:
+        """Return a stable 16-hex fingerprint of this SQLite database file path (prevents cross-DB dispatch leaks)."""
+        return hashlib.sha256(str(self.db_path.resolve()).encode("utf-8")).hexdigest()[:16]
 
     @staticmethod
     def _read_revision(conn: sqlite3.Connection) -> int:
@@ -556,10 +567,16 @@ class HubDB:
             if "last_activity_at" not in run_cols:
                 conn.execute("ALTER TABLE runs ADD COLUMN last_activity_at TEXT NOT NULL DEFAULT ''")
                 conn.execute("UPDATE runs SET last_activity_at = COALESCE(updated_at, started_at) WHERE last_activity_at = ''")
+            if "owner_pid" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN owner_pid INTEGER")
+            if "owner_starttime" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN owner_starttime TEXT")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_updated ON runs(updated_at)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_supersedes ON runs(supersedes_run_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_resolution ON runs(resolution_status)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_worktree ON runs(worktree_path)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(provider_session_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_resumed_from ON runs(resumed_from_run_id)")
             # Migrate legacy failed/killed runs that were previously parked in `done` before `resolve_failed_run` existed
             conn.execute(
                 """
@@ -846,6 +863,8 @@ class HubDB:
             "resumed_from_run_id": data.get("resumed_from_run_id"),
             "merged_at": data.get("merged_at"),
             "last_activity_at": str(data.get("last_activity_at") or now),
+            "owner_pid": data.get("owner_pid"),
+            "owner_starttime": data.get("owner_starttime"),
         }
         cols = ", ".join(fields.keys())
         placeholders = ", ".join("?" for _ in fields)
@@ -901,6 +920,8 @@ class HubDB:
             "resumed_from_run_id",
             "merged_at",
             "last_activity_at",
+            "owner_pid",
+            "owner_starttime",
         }
         clean = {k: v for k, v in updates.items() if k in allowed}
         if not clean:
@@ -1349,32 +1370,576 @@ class HubDB:
             ).fetchall()
         return [self._hydrate_run(r) for r in rows]
 
-    def find_merged_run_in_lineage(self, run_id: str) -> dict[str, Any] | None:
-        """Return the first already-merged run anywhere in `run_id`'s superseding chain (cycle-safe)."""
+    def _find_merged_run_in_lineage_in_conn(
+        self, conn: sqlite3.Connection, run_id: str
+    ) -> dict[str, Any] | None:
         visited: set[str] = set()
         queue: list[str] = [run_id]
-        with self.connect() as conn:
-            while queue:
-                cid = queue.pop(0)
-                if cid in visited:
-                    continue
-                visited.add(cid)
-                row = conn.execute("SELECT * FROM runs WHERE id = ?", (cid,)).fetchone()
-                if not row:
-                    continue
-                if row["merged_at"]:
-                    return self._hydrate_run(row)
-                if row["supersedes_run_id"] and row["supersedes_run_id"] not in visited:
-                    queue.append(str(row["supersedes_run_id"]))
-                if row["superseded_by_run_id"] and row["superseded_by_run_id"] not in visited:
-                    queue.append(str(row["superseded_by_run_id"]))
-                for child in conn.execute(
-                    "SELECT id FROM runs WHERE supersedes_run_id = ? OR resumed_from_run_id = ?",
-                    (cid, cid),
-                ).fetchall():
-                    if child["id"] not in visited:
-                        queue.append(str(child["id"]))
+        while queue:
+            cid = queue.pop(0)
+            if cid in visited:
+                continue
+            visited.add(cid)
+            row = conn.execute("SELECT * FROM runs WHERE id = ?", (cid,)).fetchone()
+            if not row:
+                continue
+            if row["merged_at"]:
+                return self._hydrate_run(row)
+            if row["supersedes_run_id"] and row["supersedes_run_id"] not in visited:
+                queue.append(str(row["supersedes_run_id"]))
+            if row["superseded_by_run_id"] and row["superseded_by_run_id"] not in visited:
+                queue.append(str(row["superseded_by_run_id"]))
+            if row["resumed_from_run_id"] and row["resumed_from_run_id"] not in visited:
+                queue.append(str(row["resumed_from_run_id"]))
+            for child in conn.execute(
+                "SELECT id FROM runs WHERE supersedes_run_id = ? OR resumed_from_run_id = ?",
+                (cid, cid),
+            ).fetchall():
+                if child["id"] not in visited:
+                    queue.append(str(child["id"]))
         return None
+
+    def find_merged_run_in_lineage(self, run_id: str) -> dict[str, Any] | None:
+        """Return the first already-merged run anywhere in `run_id`'s superseding/resume chain (cycle-safe)."""
+        with self.connect() as conn:
+            return self._find_merged_run_in_lineage_in_conn(conn, run_id)
+
+    def clear_worktree_path(
+        self,
+        worktree_path: str | None,
+        *,
+        fallback_run_id: str | None = None,
+    ) -> int:
+        """Clear `worktree_path = NULL` across ALL sibling turns sharing a discarded worktree."""
+        clean_path = (worktree_path or "").strip()
+        now_iso = utc_now()
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if clean_path:
+                cur = conn.execute(
+                    "UPDATE runs SET worktree_path = NULL, updated_at = ? WHERE worktree_path = ?",
+                    (now_iso, clean_path),
+                )
+                affected = cur.rowcount
+            elif fallback_run_id:
+                cur = conn.execute(
+                    "UPDATE runs SET worktree_path = NULL, updated_at = ? WHERE id = ?",
+                    (now_iso, fallback_run_id),
+                )
+                affected = cur.rowcount
+            else:
+                return 0
+            if affected > 0:
+                self._bump_revision(conn)
+            return affected
+
+    def admit_delegated_run(
+        self,
+        data: dict[str, Any],
+        *,
+        max_runs_per_tree: int,
+        exclude_run_id: str | None = None,
+        resume_run_id: str | None = None,
+        resume_session_id: str | None = None,
+        supersedes_run_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Atomically validate all concurrent guardrails & insert the new run inside `BEGIN IMMEDIATE`.
+
+        Guarantees zero TOCTOU across threads and processes for:
+        - `max_runs_per_tree`
+        - active duplicate `(project_id, role_name, normalized task_title)`
+        - concurrent `inplace` edits on the same project
+        - double-resume by `provider_session_id`, `resumed_from_run_id`, or `worktree_path`
+        - post-merge or discarded worktree resume rejection
+        - successor insertion BEFORE claiming/killing a superseded run
+        """
+        run_id = data.get("id") or short_id("run_")
+        root_run_id = data.get("root_run_id") or run_id
+        now = data.get("started_at") or utc_now()
+        project_id = str(data["project_id"])
+        role_low = str(data.get("role_name") or "worker").strip().lower()
+        norm_title = normalize_task_title_for_matching(str(data.get("task_title") or ""))
+        isolation = str(data.get("isolation") or "readonly")
+
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+
+            # 1. Tree size cap
+            cnt_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM runs WHERE root_run_id = ?",
+                (root_run_id,),
+            ).fetchone()
+            tree_cnt = int(cnt_row["cnt"]) if cnt_row else 0
+            if tree_cnt >= max_runs_per_tree:
+                raise AdmissionConflictError(
+                    f"Límite anti-bucle: la misión {root_run_id} ya alcanzó max_runs_per_tree={max_runs_per_tree}."
+                )
+
+            # 2. Anti-duplicate active task check
+            if len(norm_title) >= 6 and role_low:
+                dup_params: list[Any] = [project_id, role_low]
+                dup_extra = ""
+                if exclude_run_id:
+                    dup_extra = " AND id != ?"
+                    dup_params.append(exclude_run_id)
+                for drow in conn.execute(
+                    f"""
+                    SELECT id, task_title FROM runs
+                    WHERE project_id = ?
+                      AND status IN ('queued', 'starting', 'running')
+                      AND LOWER(TRIM(role_name)) = ?
+                      AND origin = 'delegated'
+                      {dup_extra}
+                    ORDER BY started_at DESC
+                    """,
+                    dup_params,
+                ).fetchall():
+                    if normalize_task_title_for_matching(str(drow["task_title"] or "")) == norm_title:
+                        raise AdmissionConflictError(
+                            f"Ya existe un run activo ({drow['id']}) ejecutando esta misma tarea "
+                            f"({data.get('role_name', 'worker')} · '{drow['task_title']}'). Si está atascado, relanza con "
+                            f"`--supersedes {drow['id']}` para detenerlo y sustituirlo automáticamente sin duplicar trabajo."
+                        )
+
+            # 3. Concurrent `inplace` protection
+            if isolation == "inplace":
+                inp_params: list[Any] = [project_id]
+                inp_extra = ""
+                if exclude_run_id:
+                    inp_extra = " AND id != ?"
+                    inp_params.append(exclude_run_id)
+                inp_row = conn.execute(
+                    f"""
+                    SELECT id FROM runs
+                    WHERE project_id = ?
+                      AND status IN ('queued', 'starting', 'running')
+                      AND isolation = 'inplace'
+                      {inp_extra}
+                    LIMIT 1
+                    """,
+                    inp_params,
+                ).fetchone()
+                if inp_row:
+                    raise AdmissionConflictError(
+                        f"Ya hay un agente activo ({inp_row['id']}) editando en modo `inplace` en este proyecto. "
+                        f"Usa `--isolation worktree` o sustitúyelo con `--supersedes {inp_row['id']}`."
+                    )
+
+            # 4. Multi-turn resume safety (covers readonly, inplace, and worktree atomically)
+            if resume_run_id:
+                prev = conn.execute("SELECT * FROM runs WHERE id = ?", (resume_run_id,)).fetchone()
+                if not prev:
+                    raise ValueError(f"No existe el run '{resume_run_id}' para reanudar.")
+                if prev["status"] in ACTIVE_RUN_STATUSES_SET:
+                    raise AdmissionConflictError(
+                        f"El run '{resume_run_id}' sigue activo ({prev['status']}). "
+                        "Detenlo primero o sustitúyelo con `--supersedes` en lugar de reanudarlo en paralelo."
+                    )
+                if prev["resolution_status"] in FINAL_RESOLUTION_STATUSES:
+                    sub_id = prev["superseded_by_run_id"]
+                    hint = f" Continúa desde el run sustituto '{sub_id}'." if sub_id else ""
+                    raise AdmissionConflictError(
+                        f"No se puede reanudar el run '{resume_run_id}' porque ya fue cerrado como "
+                        f"'{prev['resolution_status']}'. Reanudarlo ejecutaría trabajo duplicado.{hint}"
+                    )
+                if prev["superseded_by_run_id"]:
+                    sub_row = conn.execute(
+                        "SELECT status FROM runs WHERE id = ?",
+                        (prev["superseded_by_run_id"],),
+                    ).fetchone()
+                    if sub_row and sub_row["status"] in (ACTIVE_RUN_STATUSES_SET | {"done"}):
+                        raise AdmissionConflictError(
+                            f"No se puede reanudar '{resume_run_id}': ya existe un sustituto "
+                            f"'{prev['superseded_by_run_id']}' en estado '{sub_row['status']}'."
+                        )
+                # Prevent double-resume AND illegal multi-turn thread forking (only tip turn can be resumed!)
+                existing_child = conn.execute(
+                    """
+                    SELECT id, status, superseded_by_run_id FROM runs
+                    WHERE resumed_from_run_id = ?
+                      AND (
+                          status IN ('queued', 'starting', 'running', 'done')
+                          OR (
+                              status IN ('failed', 'killed')
+                              AND COALESCE(resolution_status, '') != 'dismissed'
+                          )
+                      )
+                    ORDER BY started_at DESC
+                    LIMIT 1
+                    """,
+                    (resume_run_id,),
+                ).fetchone()
+                if existing_child:
+                    if existing_child["status"] in ACTIVE_RUN_STATUSES_SET:
+                        raise AdmissionConflictError(
+                            f"No se puede reanudar '{resume_run_id}': ya existe una continuación activa ({existing_child['id']})."
+                        )
+                    tip_hint = existing_child["superseded_by_run_id"] or existing_child["id"]
+                    raise AdmissionConflictError(
+                        f"No se puede reanudar '{resume_run_id}': este turno ya fue continuado en '{existing_child['id']}' "
+                        f"(estado '{existing_child['status']}'). Reanuda desde el último turno del hilo ('{tip_hint}')."
+                    )
+                if resume_session_id:
+                    active_sess = conn.execute(
+                        """
+                        SELECT id FROM runs
+                        WHERE provider_session_id = ?
+                          AND status IN ('queued', 'starting', 'running')
+                        LIMIT 1
+                        """,
+                        (resume_session_id,),
+                    ).fetchone()
+                    if active_sess:
+                        raise AdmissionConflictError(
+                            f"No se puede reanudar '{resume_run_id}': la sesión '{resume_session_id}' ya está "
+                            f"en uso por el run activo {active_sess['id']}."
+                        )
+                if prev["isolation"] == "worktree":
+                    merged_peer = self._find_merged_run_in_lineage_in_conn(conn, resume_run_id)
+                    if merged_peer:
+                        raise AdmissionConflictError(
+                            f"No se puede reanudar el worktree de '{resume_run_id}': el trabajo de este hilo ya fue "
+                            f"mergeado en {merged_peer['id']}. Lanza una tarea nueva desde la rama base actualizada."
+                        )
+                    prev_wt = str(prev["worktree_path"] or "").strip()
+                    if not prev_wt or not Path(prev_wt).exists():
+                        raise AdmissionConflictError(
+                            f"No se puede reanudar '{resume_run_id}': su worktree original ya fue descartado o no existe en disco. "
+                            "Lanza una tarea nueva desde la rama base."
+                        )
+                    wt_active = conn.execute(
+                        """
+                        SELECT id FROM runs
+                        WHERE worktree_path = ?
+                          AND status IN ('queued', 'starting', 'running')
+                          AND id != ?
+                        LIMIT 1
+                        """,
+                        (prev_wt, resume_run_id),
+                    ).fetchone()
+                    if wt_active:
+                        raise AdmissionConflictError(
+                            f"No se puede reanudar '{resume_run_id}': otro run activo ({wt_active['id']}) "
+                            "está escribiendo en ese mismo worktree."
+                        )
+
+            # 5. Supersede target check
+            target_sup_row = None
+            if supersedes_run_id:
+                target_sup_row = conn.execute(
+                    "SELECT * FROM runs WHERE id = ?",
+                    (supersedes_run_id,),
+                ).fetchone()
+                if not target_sup_row:
+                    raise ValueError(f"No existe el run '{supersedes_run_id}' para sustituir.")
+                if target_sup_row["project_id"] != project_id:
+                    raise ValueError(
+                        f"El run '{supersedes_run_id}' pertenece a otro proyecto y no puede ser sustituido aquí."
+                    )
+                if target_sup_row["status"] == "done":
+                    raise AdmissionConflictError(
+                        f"El run '{supersedes_run_id}' ya terminó en 'done'; no es necesario sustituirlo."
+                    )
+                if target_sup_row["resolution_status"] in FINAL_RESOLUTION_STATUSES:
+                    sub_id = target_sup_row["superseded_by_run_id"]
+                    hint = f" (sustituto: {sub_id})" if sub_id else ""
+                    raise AdmissionConflictError(
+                        f"El run '{supersedes_run_id}' ya fue cerrado como '{target_sup_row['resolution_status']}'{hint}."
+                    )
+                existing_sub = target_sup_row["superseded_by_run_id"]
+                if existing_sub and existing_sub != run_id:
+                    es_row = conn.execute("SELECT status FROM runs WHERE id = ?", (existing_sub,)).fetchone()
+                    if es_row and es_row["status"] in (ACTIVE_RUN_STATUSES_SET | {"done"}):
+                        raise AdmissionConflictError(
+                            f"Ya existe un sustituto '{existing_sub}' ({es_row['status']}) para '{supersedes_run_id}'."
+                        )
+                concurrent_sub = conn.execute(
+                    """
+                    SELECT id, status FROM runs
+                    WHERE supersedes_run_id = ?
+                      AND id != ?
+                      AND status IN ('queued', 'starting', 'running', 'done')
+                    LIMIT 1
+                    """,
+                    (supersedes_run_id, run_id),
+                ).fetchone()
+                if concurrent_sub:
+                    raise AdmissionConflictError(
+                        f"Ya existe un sustituto '{concurrent_sub['id']}' ({concurrent_sub['status']}) para '{supersedes_run_id}'."
+                    )
+
+            # 6. Insert successor run row FIRST (atomic with supersede claim when target is already failed/killed)
+            fields = {
+                "id": run_id,
+                "project_id": project_id,
+                "root_run_id": root_run_id,
+                "parent_run_id": data.get("parent_run_id"),
+                "depth": int(data.get("depth", 0)),
+                "call_chain": str(data.get("call_chain", "")),
+                "caller_label": str(data.get("caller_label", "Usuario")),
+                "role_name": str(data.get("role_name", "worker")),
+                "provider": str(data["provider"]),
+                "model": str(data.get("model", "")),
+                "effort": str(data.get("effort", "medium")),
+                "mode": str(data.get("mode", "accept-edits")),
+                "isolation": isolation,
+                "billing_type": str(data.get("billing_type", "subscription")),
+                "provider_session_id": data.get("provider_session_id"),
+                "task_title": str(data["task_title"]),
+                "prompt": str(data["prompt"]),
+                "command_preview": str(data.get("command_preview", "")),
+                "status": str(data.get("status", "queued")),
+                "base_branch": data.get("base_branch"),
+                "base_commit": data.get("base_commit"),
+                "worktree_path": data.get("worktree_path"),
+                "branch_name": data.get("branch_name"),
+                "pid": data.get("pid"),
+                "pid_starttime": data.get("pid_starttime"),
+                "exit_code": data.get("exit_code"),
+                "input_tokens": int(data.get("input_tokens", 0)),
+                "output_tokens": int(data.get("output_tokens", 0)),
+                "cached_tokens": int(data.get("cached_tokens", 0)),
+                "cost_usd": float(data.get("cost_usd", 0.0)),
+                "estimated_equivalent_usd": float(data.get("estimated_equivalent_usd", 0.0)),
+                "cost_source": str(data.get("cost_source", "unknown")),
+                "duration_ms": int(data.get("duration_ms", 0)),
+                "started_at": now,
+                "finished_at": data.get("finished_at"),
+                "summary": str(data.get("summary", "")),
+                "git_diff_stat": str(data.get("git_diff_stat", "")),
+                "git_diff": str(data.get("git_diff", "")),
+                "error_message": str(data.get("error_message", "")),
+                "kanban_column": data.get("kanban_column"),
+                "archived_from_office": int(bool(data.get("archived_from_office", False))),
+                "updated_at": now,
+                "max_budget_usd": (
+                    float(data["max_budget_usd"])
+                    if data.get("max_budget_usd") is not None
+                    else None
+                ),
+                "origin": (
+                    str(data.get("origin") or "delegated")
+                    if str(data.get("origin") or "delegated") in ALLOWED_RUN_ORIGINS
+                    else "delegated"
+                ),
+                "autonomy_profile": (
+                    str(data.get("autonomy_profile") or "project_autonomous")
+                    if str(data.get("autonomy_profile") or "project_autonomous") in ALLOWED_AUTONOMY_PROFILES
+                    else "project_autonomous"
+                ),
+                "supersedes_run_id": supersedes_run_id,
+                "superseded_by_run_id": None,
+                "resolution_status": None,
+                "resolution_note": str(data.get("resolution_note", "")),
+                "auto_postmortem_done": int(bool(data.get("auto_postmortem_done", False))),
+                "auto_triage_json": str(data.get("auto_triage_json", "")),
+                "retry_count": max(0, int(data.get("retry_count", 0))),
+                "resumed_from_run_id": resume_run_id,
+                "merged_at": data.get("merged_at"),
+                "last_activity_at": str(data.get("last_activity_at") or now),
+                "owner_pid": data.get("owner_pid"),
+                "owner_starttime": data.get("owner_starttime"),
+            }
+            cols = ", ".join(fields.keys())
+            placeholders = ", ".join("?" for _ in fields)
+            conn.execute(f"INSERT INTO runs ({cols}) VALUES ({placeholders})", tuple(fields.values()))
+
+            if target_sup_row is not None:
+                target_status = str(target_sup_row["status"] or "")
+                note = f"Reintento en curso: {run_id}"
+                if target_status in ACTIVE_RUN_STATUSES_SET:
+                    kill_reason = f"Detenido automáticamente al ser sustituido por {run_id}"
+                    cur = conn.execute(
+                        """
+                        UPDATE runs
+                        SET status = 'killed',
+                            finished_at = COALESCE(finished_at, ?),
+                            error_message = ?,
+                            resolution_status = 'retried',
+                            superseded_by_run_id = ?,
+                            resolution_note = ?,
+                            updated_at = ?,
+                            last_activity_at = ?
+                        WHERE id = ?
+                          AND status IN ('queued', 'starting', 'running')
+                          AND (superseded_by_run_id IS NULL OR superseded_by_run_id = ?)
+                        """,
+                        (now, kill_reason, run_id, note, now, now, supersedes_run_id, run_id),
+                    )
+                    if cur.rowcount == 0:
+                        raise AdmissionConflictError(
+                            f"No se pudo reclamar el run activo '{supersedes_run_id}' para sustitución (estado cambió concurrentemente)."
+                        )
+                elif target_status in {"failed", "killed"}:
+                    conn.execute(
+                        """
+                        UPDATE runs
+                        SET resolution_status = 'retried',
+                            superseded_by_run_id = ?,
+                            resolution_note = ?,
+                            updated_at = ?
+                        WHERE id = ?
+                          AND status IN ('failed', 'killed')
+                          AND (resolution_status IS NULL OR resolution_status = 'retried')
+                        """,
+                        (run_id, note, now, supersedes_run_id),
+                    )
+
+            self._bump_revision(conn)
+            return self._hydrate_run(fields)
+
+    def try_acquire_run_slot(
+        self,
+        run_id: str,
+        *,
+        max_global: int,
+        max_per_provider: int,
+        owner_pid: int,
+        owner_starttime: str | None,
+    ) -> tuple[bool, str]:
+        """Atomically acquire a global + per-provider concurrency slot (`queued -> starting`) in SQLite.
+
+        Performs a lock-free read-only pre-check first so queued waiters never cause SQLite write-lock contention.
+        """
+        eff_global = max(1, max_global)
+        eff_provider = max(1, max_per_provider)
+
+        def _check_availability(conn: sqlite3.Connection) -> tuple[bool, str]:
+            row = conn.execute(
+                "SELECT id, status, provider FROM runs WHERE id = ?",
+                (run_id,),
+            ).fetchone()
+            if not row:
+                return False, "missing"
+            curr_status = str(row["status"] or "")
+            if curr_status != "queued":
+                return False, f"status:{curr_status}"
+
+            provider = str(row["provider"] or "")
+            active_global_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM runs WHERE status IN ('starting', 'running') AND origin = 'delegated'"
+            ).fetchone()
+            active_global = int(active_global_row["cnt"]) if active_global_row else 0
+            if active_global >= eff_global:
+                return False, "global_full"
+
+            active_prov_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM runs
+                WHERE status IN ('starting', 'running')
+                  AND origin = 'delegated'
+                  AND provider = ?
+                """,
+                (provider,),
+            ).fetchone()
+            active_prov = int(active_prov_row["cnt"]) if active_prov_row else 0
+            if active_prov >= eff_provider:
+                return False, "provider_full"
+
+            # Enforce FIFO fairness among queued runs with live owners for the same provider
+            oldest_same_prov = conn.execute(
+                """
+                SELECT id FROM runs
+                WHERE status = 'queued'
+                  AND origin = 'delegated'
+                  AND provider = ?
+                  AND owner_pid IS NOT NULL
+                ORDER BY started_at ASC, rowid ASC
+                LIMIT 1
+                """,
+                (provider,),
+            ).fetchone()
+            if oldest_same_prov and oldest_same_prov["id"] != run_id:
+                return False, "behind_in_fifo"
+            return True, "ok"
+
+        with self.connect() as conn:
+            # 1. Fast read-only pre-check (zero write lock held when slots are busy)
+            can_try, pre_reason = _check_availability(conn)
+            if not can_try:
+                return False, pre_reason
+
+            # 2. Re-verify atomically inside BEGIN IMMEDIATE before claiming the slot
+            conn.execute("BEGIN IMMEDIATE")
+            can_claim, claim_reason = _check_availability(conn)
+            if not can_claim:
+                return False, claim_reason
+
+            now_iso = utc_now()
+            cur = conn.execute(
+                """
+                UPDATE runs
+                SET status = 'starting',
+                    owner_pid = ?,
+                    owner_starttime = ?,
+                    updated_at = ?,
+                    last_activity_at = ?
+                WHERE id = ? AND status = 'queued'
+                """,
+                (owner_pid, owner_starttime, now_iso, now_iso, run_id),
+            )
+            if cur.rowcount == 0:
+                return False, "race"
+            self._bump_revision(conn)
+            return True, "acquired"
+
+    def transition_starting_to_running(
+        self,
+        run_id: str,
+        *,
+        updates: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically move `starting -> running` (returns None if killed/cancelled during provisioning)."""
+        allowed = {
+            "worktree_path",
+            "branch_name",
+            "base_branch",
+            "base_commit",
+            "command_preview",
+        }
+        clean = {k: v for k, v in (updates or {}).items() if k in allowed}
+        now_iso = utc_now()
+        clean["status"] = "running"
+        clean["updated_at"] = now_iso
+        clean["last_activity_at"] = now_iso
+        assignments = ", ".join(f"{k} = ?" for k in clean)
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                f"UPDATE runs SET {assignments} WHERE id = ? AND status = 'starting'",
+                (*clean.values(), run_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            self._bump_revision(conn)
+            row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            return self._hydrate_run(row) if row else None
+
+    def iter_active_delegated_runs(self, batch_size: int = 200) -> Iterator[dict[str, Any]]:
+        """Paginated keyset iteration over ALL active delegated runs (`queued`/`starting`/`running`), no 200-row cap."""
+        last_rowid = 0
+        while True:
+            with self.connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT r.rowid AS _rowid, r.*, p.name AS project_name, p.root_path AS project_root_path
+                    FROM runs r
+                    JOIN projects p ON p.id = r.project_id
+                    WHERE r.rowid > ?
+                      AND r.status IN ('queued', 'starting', 'running')
+                      AND r.origin = 'delegated'
+                    ORDER BY r.rowid ASC
+                    LIMIT ?
+                    """,
+                    (last_rowid, batch_size),
+                ).fetchall()
+            if not rows:
+                break
+            for row in rows:
+                last_rowid = int(row["_rowid"])
+                d = dict(row)
+                d.pop("_rowid", None)
+                yield self._hydrate_run(d)
 
     def validate_run_mergeable(self, run_id: str) -> dict[str, Any]:
         """Authoritative safety gate before merging a worktree branch (used by REST API and CLI)."""

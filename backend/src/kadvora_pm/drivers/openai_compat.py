@@ -14,6 +14,10 @@ from .base import BaseDriver, ParsedEvent, RunSpec, extract_usage_fields
 
 class OpenAICompatDriver(BaseDriver):
     is_api_driver = True
+    supports_resume = False
+    supports_readonly = True
+    supports_streaming = True
+    supports_parallel_sessions = True
 
     def __init__(
         self,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Any
 
@@ -12,9 +13,11 @@ from .db import HubDB
 from .runner import (
     DelegateRequest,
     GuardrailError,
+    dispatch_async_via_daemon,
     execute_delegation,
     generate_postmortem,
     kill_run,
+    resume_async_via_daemon,
 )
 
 mcp = MCPServer("kadvora-pm")
@@ -50,8 +53,9 @@ async def delegate_task(
     stall_timeout_seconds: int | None = None,
     autonomy_profile: str | None = None,
     auto_retry_on_recoverable_failure: bool | None = None,
+    wait: bool = True,
 ) -> dict[str, Any]:
-    """Delegate a task to a specific local CLI or isolated API provider (e.g. agy, codex, claude, opencode, openrouter, lutheos, openuncensored, or custom). Always call list_available_providers first to pick the exact provider ID and model. Set role_name accurately so the agent routes to the right office department: 'security'/'auditor' (Security SOC, use isolation='readonly'), 'qa'/'tester'/'release' (QA & Releases), 'frontend'/'backend'/'architect'/'infra'/'devops'/'reviewer'/'worker' (Development — Infra sits beside the Development server rack), 'director' (Director's Office, orchestration only). When retrying a previously failed, killed, or stuck running worker, ALWAYS pass `supersedes_run_id` — if still active it is cancelled automatically before starting the substitute so duplicate work can never overwrite results. In worktree isolation, the project's autonomy_profile (default 'project_autonomous') auto-grants workspace-scoped terminal commands while keeping irreversible guardrails blocked."""
+    """Delegate a task to a specific local CLI or isolated API provider (e.g. agy, codex, claude, opencode, openrouter, lutheos, openuncensored, or custom). Always call list_available_providers first to pick the exact provider ID and model. Set role_name accurately so the agent routes to the right office department: 'security'/'auditor' (Security SOC, use isolation='readonly'), 'qa'/'tester'/'release' (QA & Releases), 'frontend'/'backend'/'architect'/'infra'/'devops'/'reviewer'/'worker' (Development — Infra sits beside the Development server rack), 'director' (Director's Office, orchestration only). Set `wait=False` to enqueue the task non-blockingly on the local Hub daemon (returns after admission without waiting for execution, respecting global `max_concurrent_runs` and `max_concurrent_per_provider` FIFO queue so the Director can launch multiple independent worktree tasks in parallel and poll via `get_run_status`). When retrying a previously failed, killed, or stuck running worker, ALWAYS pass `supersedes_run_id`."""
     req = DelegateRequest(
         provider=provider,
         task_title=task_title,
@@ -70,6 +74,11 @@ async def delegate_task(
         autonomy_profile=autonomy_profile,
         auto_retry_on_recoverable_failure=auto_retry_on_recoverable_failure,
     )
+    if not wait:
+        try:
+            return await asyncio.to_thread(dispatch_async_via_daemon, req)
+        except (GuardrailError, ValueError, RuntimeError) as exc:
+            return {"error": str(exc)}
     try:
         run = await execute_delegation(req)
     except (GuardrailError, ValueError, RuntimeError) as exc:
@@ -103,8 +112,19 @@ async def resume_task(
     prompt: str,
     project_path: str = ".",
     caller_label: str = "MCP Director",
+    wait: bool = True,
 ) -> dict[str, Any]:
-    """Continue a previous delegated agent session by run_id without losing its conversation context."""
+    """Continue a previous delegated agent session by run_id without losing its conversation context. Pass `wait=False` to enqueue asynchronously on the local Hub daemon."""
+    if not wait:
+        try:
+            return await asyncio.to_thread(
+                resume_async_via_daemon,
+                run_id,
+                prompt,
+                caller_label=caller_label,
+            )
+        except (GuardrailError, ValueError, RuntimeError) as exc:
+            return {"error": str(exc)}
     db = HubDB()
     prev = db.get_run(run_id)
     if not prev:

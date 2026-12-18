@@ -19,6 +19,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 _REPO_MERGE_LOCKS_GUARD = threading.Lock()
 _REPO_MERGE_LOCKS: dict[str, threading.Lock] = {}
@@ -55,28 +56,56 @@ SENSITIVE_SAFE_ENV_NAMES = {".env.example", ".env.sample", ".env.template", ".en
 SENSITIVE_EXTENSIONS = (".pem", ".key", ".p12", ".pfx")
 
 
+def _is_sensitive_path(rel_path: str) -> bool:
+    name = Path(rel_path).name.lower()
+    if name in SENSITIVE_SAFE_ENV_NAMES:
+        return False
+    return (
+        name in SENSITIVE_BASENAME_EXACT
+        or name.startswith(".env.")
+        or name.startswith("id_rsa")
+        or name.startswith("id_ed25519")
+        or name.endswith(SENSITIVE_EXTENSIONS)
+    )
+
+
+def _parse_porcelain_z(raw_stdout: str) -> list[tuple[str, str, str | None]]:
+    """Parse `git status --porcelain=v1 -z -uall` into `(xy, path, orig_path)` tuples safely."""
+    tokens = raw_stdout.split("\0")
+    entries: list[tuple[str, str, str | None]] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if len(tok) < 4:
+            i += 1
+            continue
+        xy = tok[:2]
+        path1 = tok[3:]
+        orig_path: str | None = None
+        if "R" in xy or "C" in xy:
+            if i + 1 < len(tokens):
+                orig_path = tokens[i + 1]
+                i += 1
+        entries.append((xy, path1, orig_path))
+        i += 1
+    return entries
+
+
 def _find_sensitive_worktree_files(worktree_path: Path) -> list[str]:
-    """Detect untracked or modified secret files before staging inside an agent worktree."""
-    st = _git(["status", "--porcelain", "-uall"], cwd=worktree_path)
+    """Detect untracked, modified, or renamed secret files before staging inside an agent worktree."""
+    st = _git(["status", "--porcelain=v1", "-z", "-uall"], cwd=worktree_path)
     flagged: list[str] = []
-    for raw in st.stdout.splitlines():
-        if len(raw) < 4:
-            continue
-        rel_path = raw[3:].strip()
-        if " -> " in rel_path:
-            rel_path = rel_path.split(" -> ", 1)[1].strip()
-        rel_path = rel_path.strip('"')
-        name = Path(rel_path).name.lower()
-        if name in SENSITIVE_SAFE_ENV_NAMES:
-            continue
-        if (
-            name in SENSITIVE_BASENAME_EXACT
-            or name.startswith(".env.")
-            or name.startswith("id_rsa")
-            or name.startswith("id_ed25519")
-            or name.endswith(SENSITIVE_EXTENSIONS)
-        ):
-            flagged.append(rel_path)
+    seen: set[str] = set()
+    for _xy, path1, orig_path in _parse_porcelain_z(st.stdout):
+        is_sens_dest = _is_sensitive_path(path1)
+        is_sens_orig = bool(orig_path and _is_sensitive_path(orig_path))
+        if is_sens_dest or is_sens_orig:
+            if path1 and path1 not in seen:
+                flagged.append(path1)
+                seen.add(path1)
+            if is_sens_orig and orig_path and orig_path not in seen:
+                flagged.append(orig_path)
+                seen.add(orig_path)
     return flagged
 
 
@@ -93,10 +122,16 @@ class WorktreeInfo:
     branch_name: str
 
 
-def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+def _git(
+    args: list[str],
+    cwd: Path,
+    *,
+    input_text: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],
         cwd=str(cwd),
+        input=input_text,
         capture_output=True,
         text=True,
         check=False,
@@ -369,9 +404,83 @@ def discard_worktree(
     repo_root: Path,
     worktree_path: Path | None,
     branch_name: str | None,
-) -> dict[str, str]:
-    """Remove an isolated worktree directory and delete its temporary agent branch after creating a backup ref."""
+) -> dict[str, Any]:
+    """Remove an isolated worktree directory and delete its temporary agent branch after creating a backup ref.
+
+    Snapshots ONLY safe (non-sensitive) uncommitted/untracked changes inside the worktree into a temporary
+    no-verify/no-gpgsign commit BEFORE writing `refs/kadvora-backups/...` so discarded work remains recoverable
+    without ever hashing sensitive secret files into `.git/objects`.
+    """
     backup_ref = ""
+    snapshotted_uncommitted = False
+    if worktree_path and worktree_path.exists() and branch_name and branch_name.startswith("agents/"):
+        wt_status = _git(["status", "--porcelain=v1", "-z", "-uall"], cwd=worktree_path)
+        entries = _parse_porcelain_z(wt_status.stdout)
+        if entries:
+            safe_paths: list[str] = []
+            safe_seen: set[str] = set()
+            sensitive_paths: list[str] = []
+            sensitive_seen: set[str] = set()
+            for _xy, path1, orig_path in entries:
+                is_sens = _is_sensitive_path(path1) or bool(orig_path and _is_sensitive_path(orig_path))
+                if is_sens:
+                    for p in (path1, orig_path):
+                        if p and p not in sensitive_seen:
+                            sensitive_paths.append(p)
+                            sensitive_seen.add(p)
+                else:
+                    for p in (path1, orig_path):
+                        if p and p not in safe_seen:
+                            safe_paths.append(p)
+                            safe_seen.add(p)
+
+            skip_snapshot = False
+            # Unstage any sensitive files that might ALREADY have been staged before discard
+            pre_staged = _git(["diff", "--cached", "--name-only", "-z"], cwd=worktree_path)
+            pre_staged_sens = [
+                p for p in pre_staged.stdout.split("\0") if p and (p in sensitive_seen or _is_sensitive_path(p))
+            ]
+            if pre_staged_sens:
+                reset_proc = _git(
+                    ["--literal-pathspecs", "reset", "-q", "HEAD", "--", *pre_staged_sens],
+                    cwd=worktree_path,
+                )
+                if reset_proc.returncode != 0:
+                    skip_snapshot = True
+
+            # Stage ONLY explicitly vetted safe paths via NUL pathspec (sensitive files NEVER enter `.git/objects`)
+            if not skip_snapshot and safe_paths:
+                add_proc = _git(
+                    ["--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                    cwd=worktree_path,
+                    input_text="\0".join(safe_paths) + "\0",
+                )
+                if add_proc.returncode != 0:
+                    skip_snapshot = True
+
+            if not skip_snapshot:
+                staged = _git(["diff", "--cached", "--name-only", "-z"], cwd=worktree_path)
+                staged_files = [p for p in staged.stdout.split("\0") if p]
+                has_staged_secret = any(p in sensitive_seen or _is_sensitive_path(p) for p in staged_files)
+                if staged_files and not has_staged_secret:
+                    snap = _git(
+                        [
+                            "-c",
+                            "commit.gpgsign=false",
+                            "-c",
+                            "user.name=Kadvora Hub",
+                            "-c",
+                            "user.email=hub@kadvora.local",
+                            "commit",
+                            "--no-verify",
+                            "-m",
+                            f"chore(kadvora): pre-discard backup snapshot for {branch_name}",
+                        ],
+                        cwd=worktree_path,
+                    )
+                    if snap.returncode == 0:
+                        snapshotted_uncommitted = True
+
     if branch_name and branch_name.startswith("agents/"):
         rev = _git(["rev-parse", "--verify", f"refs/heads/{branch_name}"], cwd=repo_root)
         if rev.returncode == 0 and rev.stdout.strip():
@@ -395,6 +504,7 @@ def discard_worktree(
         "worktree_path": str(worktree_path) if worktree_path else "",
         "branch_name": branch_name or "",
         "backup_ref": backup_ref,
+        "snapshotted_uncommitted": bool(snapshotted_uncommitted),
     }
 
 

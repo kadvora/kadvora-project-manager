@@ -26,6 +26,7 @@ from .runner import (
     DelegateRequest,
     GuardrailError,
     WorktreeError,
+    abandon_prepared_run,
     generate_postmortem,
     kill_run,
     prepare_delegation,
@@ -56,7 +57,8 @@ class CreateRunPayload(BaseModel):
     model: str | None = None
     effort: str | None = None
     mode: str | None = None
-    isolation: str = "worktree"
+    isolation: str | None = None
+    sandbox: bool = True
     role_name: str = "worker"
     caller_label: str = "Panel Web"
     root_run_id: str | None = None
@@ -127,6 +129,8 @@ class CompleteExternalRunPayload(BaseModel):
 class ResumeRunPayload(BaseModel):
     prompt: str = Field(min_length=1)
     caller_label: str = "Panel Web"
+    parent_run_id: str | None = None
+    root_run_id: str | None = None
 
 
 class KillRunPayload(BaseModel):
@@ -253,7 +257,19 @@ def create_app(
             await asyncio.to_thread(reconcile_orphan_runs, hub_db)
         except Exception:
             logger.exception("Error reconciliando runs huérfanos al arrancar")
-        yield
+        try:
+            yield
+        finally:
+            pending = [t for t in list(_BACKGROUND_TASKS) if not t.done()]
+            if pending:
+                for t in pending:
+                    t.cancel()
+                _done, still_pending = await asyncio.wait(pending, timeout=2.2)
+                if still_pending:
+                    logger.warning(
+                        "Algunas tareas en segundo plano (%d) no terminaron en 2.2s durante el apagado.",
+                        len(still_pending),
+                    )
 
     app = FastAPI(title="Kadvora Project Manager", version=__version__, lifespan=_lifespan)
     app.state.auth_token = resolved_token
@@ -309,7 +325,7 @@ def create_app(
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
-        return {"status": "ok", "version": __version__}
+        return {"status": "ok", "version": __version__, "db_id": get_db().get_db_id()}
 
     @app.post("/api/auth/sse-ticket")
     def create_sse_ticket() -> dict[str, Any]:
@@ -525,6 +541,7 @@ def create_app(
             effort=payload.effort,
             mode=payload.mode,
             isolation=payload.isolation,
+            sandbox=payload.sandbox,
             role_name=payload.role_name,
             caller_label=payload.caller_label,
             root_run_id=payload.root_run_id,
@@ -563,10 +580,15 @@ def create_app(
                     hub_db.append_event, prepared.run_id, "error", str(exc)[:160], {"exception": repr(exc)}
                 )
 
-        task = asyncio.create_task(_runner())
-        _track_task(task)
+        try:
+            task = asyncio.create_task(_runner())
+            _track_task(task)
+        except BaseException as exc:
+            await asyncio.to_thread(abandon_prepared_run, prepared, reason=str(exc), db=hub_db)
+            raise
         return {
             "status": "started",
+            "run_status": prepared.run_record.get("status", "queued"),
             "run_id": prepared.run_id,
             "root_run_id": prepared.run_record["root_run_id"],
             "supersedes_run_id": prepared.run_record.get("supersedes_run_id"),
@@ -685,6 +707,8 @@ def create_app(
             project_path=prev.get("project_root_path") or ".",
             role_name=prev.get("role_name", "worker"),
             caller_label=payload.caller_label,
+            parent_run_id=payload.parent_run_id,
+            root_run_id=payload.root_run_id,
             resume_run_id=run_id,
         )
 
@@ -713,8 +737,12 @@ def create_app(
                     hub_db.append_event, prepared.run_id, "error", str(exc)[:160], {"exception": repr(exc)}
                 )
 
-        task = asyncio.create_task(_runner())
-        _track_task(task)
+        try:
+            task = asyncio.create_task(_runner())
+            _track_task(task)
+        except BaseException as exc:
+            await asyncio.to_thread(abandon_prepared_run, prepared, reason=str(exc), db=hub_db)
+            raise
         return {"status": "resuming", "run_id": prepared.run_id, "resumed_from": run_id}
 
     @app.post("/api/runs/{run_id}/kill")
@@ -796,7 +824,7 @@ def create_app(
             worktree_path=Path(run["worktree_path"]) if run.get("worktree_path") else None,
             branch_name=run.get("branch_name"),
         )
-        hub_db.update_run(run_id, {"worktree_path": None})
+        hub_db.clear_worktree_path(run.get("worktree_path"), fallback_run_id=run_id)
         hub_db.append_event(run_id, "status", "Worktree descartado (con backup ref)", res)
         return res
 

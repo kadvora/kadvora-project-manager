@@ -28,6 +28,10 @@ IRREVERSIBLE_COMMAND_DENY_RULES = [
 
 class AgyDriver(BaseDriver):
     provider_id = "agy"
+    supports_resume = True
+    supports_readonly = True
+    supports_streaming = True
+    supports_parallel_sessions = True
 
     def build_command(self, spec: RunSpec) -> list[str]:
         autonomy = (spec.autonomy_profile or "project_autonomous").strip().lower()

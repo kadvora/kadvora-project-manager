@@ -126,10 +126,12 @@ def extract_usage_fields(obj: Any) -> dict[str, Any]:
 READONLY_HEADLESS_GUARDRAIL_MARKER = "[Entorno Kadvora Hub · SOLO LECTURA HEADLESS]"
 READONLY_HEADLESS_GUARDRAIL = (
     f"{READONLY_HEADLESS_GUARDRAIL_MARKER}\n"
-    "Restricción estricta: esta ejecución corre en modo `readonly` no interactivo (headless). "
-    "Tienes PROHIBIDO ejecutar comandos de terminal/shell (`run_command`, Bash, subprocesos externos) "
-    "y modificar archivos; cualquier intento de invocar la terminal será auto-denegado y abortará la sesión. "
-    "Usa únicamente lectura/búsqueda de archivos y entrega tu informe directamente en la respuesta.\n"
+    "Restricción estricta: esta ejecución corre en modo `readonly` no interactivo (headless) de un solo turno. "
+    "Tienes PROHIBIDO ejecutar comandos de terminal/shell (`run_command`, Bash, subprocesos externos), "
+    "modificar archivos o lanzar subagentes/workflows en segundo plano (`invoke_subagent`, `run_workflow`, `swarm`); "
+    "cualquier intento de invocar la terminal será auto-denegado y abortará la sesión, y los subagentes en segundo plano "
+    "finalizan el turno sin tu informe. "
+    "Usa únicamente lectura/búsqueda de archivos y entrega tu informe completo directamente en esta respuesta.\n"
     "---\n"
 )
 
@@ -147,6 +149,19 @@ def apply_readonly_headless_guardrail(spec: RunSpec) -> str:
 class BaseDriver(ABC):
     provider_id: str = ""
     is_api_driver: bool = False
+    supports_resume: bool = False
+    supports_readonly: bool = False
+    supports_streaming: bool = False
+    supports_parallel_sessions: bool = False
+
+    def capabilities(self) -> dict[str, bool]:
+        """Return declarative driver capabilities for orchestration & compatibility checks."""
+        return {
+            "supports_resume": bool(self.supports_resume),
+            "supports_readonly": bool(self.supports_readonly),
+            "supports_streaming": bool(self.supports_streaming),
+            "supports_parallel_sessions": bool(self.supports_parallel_sessions),
+        }
 
     @abstractmethod
     def build_command(self, spec: RunSpec) -> list[str]:

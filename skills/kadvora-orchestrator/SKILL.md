@@ -29,11 +29,12 @@ Usa este protocolo cuando trabajes como agente principal ("Director") en cualqui
 
 ## 3. Cuándo delegar y cuándo NO (ahorro real de cuota)
 - **NO delegues** tareas pequeñas (< 5–10 min, 1–3 archivos, fixes simples): resuélvelas directamente en tu sesión para evitar pagar overhead de arranque en otro CLI.
-- **SÍ delega** con `pm delegate` cuando aporte retorno claro:
+- **SÍ delega** con `pm delegate` (o `delegate_task`) cuando aporte retorno claro:
   - Módulos medianos/grandes en paralelo (p. ej. backend y frontend a la vez en worktrees separados).
+  - **Director Paralelo (no bloqueante, compatible con `agy`, `codex`, `claude` y `opencode`):** cuando el usuario te envíe varias tareas independientes o quieras lanzar un abanico sin quedar bloqueado en un único turno, usa **`delegate_task(..., wait=False)`** (MCP) o **`pm delegate --async ...`** (CLI). El Hub daemon local (`pm start`) encola las tareas en SQLite respetando `max_concurrent_runs` (por defecto `3`) y `max_concurrent_per_provider` (por defecto `2`), crea cada worktree desde `HEAD` fresco al adquirir turno y te devuelve el `run_id` tras la admisión sin esperar a la ejecución para que puedas recibir nuevos prompts del usuario y consultar progreso con `get_run_status` / `list_project_runs`.
   - Separar razonamiento caro (Director: `gpt-6.3-astra`, `carbon`, `opus`) de ejecución mecánica/rápida (`hydrogen`, `deepseek` en OpenRouter/OpenCode).
   - Auditoría o code review con una **familia de modelo distinta** a la que escribió el código.
-  - Continuar un módulo ya abierto por un especialista usando **`pm resume <run_id> "<instrucción>"`** (aprovecha el contexto y *prompt caching* de la sesión previa).
+  - Continuar un módulo ya abierto por un especialista usando **`pm resume <run_id> "<instrucción>"`** (o `pm resume --async` / `resume_task(..., wait=False)`) para aprovechar el contexto y *prompt caching* de la sesión previa. Nota: una vez que un worktree fue mergeado o descartado, `pm` bloquea su reanudación para evitar ramas huérfanas; lanza una tarea nueva desde la rama base actualizada.
 
 ### Mapa obligatorio de roles por despacho (`--role` / `role_name`)
 Asigna siempre el rol correcto para que el agente trabaje en su departamento de la Oficina 2D y quede clasificado en su historial (`role_name` decide el despacho; `origin` solo indica si lo ejecutó el Director directamente, un subagente o un worker delegado):

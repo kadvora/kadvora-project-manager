@@ -19,6 +19,8 @@ DEFAULT_ROSTER: dict[str, Any] = {
     "guardrails": {
         "max_depth": 2,
         "max_runs_per_tree": 8,
+        "max_concurrent_runs": 3,
+        "max_concurrent_per_provider": 2,
         "default_write_isolation": "worktree",
         "default_read_isolation": "readonly",
         "default_timeout_seconds": 900,

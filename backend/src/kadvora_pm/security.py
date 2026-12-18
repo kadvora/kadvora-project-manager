@@ -188,6 +188,8 @@ def validate_roster_payload(roster: dict[str, Any]) -> dict[str, Any]:
         for int_key, lo, hi in (
             ("max_depth", 1, 6),
             ("max_runs_per_tree", 1, 50),
+            ("max_concurrent_runs", 1, 16),
+            ("max_concurrent_per_provider", 1, 16),
             ("default_timeout_seconds", 30, 7200),
             ("default_stall_timeout_seconds", 0, 3600),
         ):

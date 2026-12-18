@@ -16,6 +16,10 @@ from .base import (
 
 class OpenCodeDriver(BaseDriver):
     provider_id = "opencode"
+    supports_resume = True
+    supports_readonly = True
+    supports_streaming = True
+    supports_parallel_sessions = True
 
     def build_command(self, spec: RunSpec) -> list[str]:
         cmd = ["opencode", "run", "--format", "json"]

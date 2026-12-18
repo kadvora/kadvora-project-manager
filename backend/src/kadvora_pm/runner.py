@@ -6,20 +6,32 @@ import asyncio
 import contextlib
 import json
 import os
+import random
 import re
 import shlex
 import signal
 import threading
 import time
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
+
+import httpx
 
 from .config import detect_providers, load_roster
-from .db import ACTIVE_RUN_STATUSES_SET, FINAL_RESOLUTION_STATUSES, HubDB, short_id, utc_now
+from .db import (
+    ACTIVE_RUN_STATUSES_SET,
+    FINAL_RESOLUTION_STATUSES,
+    AdmissionConflictError,
+    HubDB,
+    short_id,
+    utc_now,
+)
 from .drivers import BaseDriver, ParsedEvent, RunSpec, get_driver
 from .pricing import compute_cost
-from .security import build_isolated_child_env
+from .security import build_isolated_child_env, get_or_create_auth_token
 from .worktree import (
     WorktreeError,
     capture_worktree_diff,
@@ -87,13 +99,60 @@ class PreparedDelegation:
     max_budget_usd: float | None = None
     auto_retry_on_recoverable_failure: bool = False
     env_snapshot: dict[str, str] | None = None
+    needs_worktree_creation: bool = False
+    project_dir: Path | None = None
+    expected_base_branch: str | None = None
+    max_concurrent_runs: int = 3
+    max_concurrent_per_provider: int = 2
 
 
 # In-process registries for immediate termination of CLI subprocesses and HTTP API streaming tasks
 _ACTIVE_PROCS: dict[str, asyncio.subprocess.Process] = {}
 _ACTIVE_TASKS: dict[str, asyncio.Task[Any]] = {}
+_ACTIVE_LOCAL_RUNS: set[str] = set()
+# Runs admitted by `prepare_delegation` in this process awaiting `_execute_single_attempt` entry
+_RESERVED_LOCAL_RUNS: set[str] = set()
 # Serializes concurrent `prepare_delegation` calls offloaded to worker threads via `asyncio.to_thread`
 _PREPARE_LOCK = threading.Lock()
+# Cross-loop wakeup notification when any slot frees up or a run is killed
+_SLOT_WAITERS_LOCK = threading.Lock()
+_SLOT_WAITERS: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+# Global throttle for opportunistic orphan reconciliation from waiting queue slots
+_LAST_RECONCILE_LOCK = threading.Lock()
+_LAST_RECONCILE_TS: float = 0.0
+_WAIT_RECONCILE_INTERVAL_S: float = 2.0
+
+
+def abandon_prepared_run(
+    prepared: PreparedDelegation,
+    *,
+    reason: str,
+    db: HubDB | None = None,
+) -> None:
+    """Cleanup helper if a caller fails to start `run_prepared_delegation` after `prepare_delegation` committed."""
+    hub_db = db or HubDB()
+    _RESERVED_LOCAL_RUNS.discard(prepared.run_id)
+    with contextlib.suppress(Exception):
+        hub_db.finalize_run(
+            prepared.run_id,
+            {
+                "status": "failed",
+                "exit_code": 1,
+                "finished_at": utc_now(),
+                "error_message": f"Fallo al iniciar tarea admitida: {reason[:500]}",
+            },
+        )
+    _notify_slot_waiters()
+
+
+def _notify_slot_waiters() -> None:
+    """Wake all coroutines waiting for a concurrency slot (safe from any thread or event loop)."""
+    with _SLOT_WAITERS_LOCK:
+        waiters = list(_SLOT_WAITERS)
+    for loop, ev in waiters:
+        with contextlib.suppress(RuntimeError):
+            if loop.is_running():
+                loop.call_soon_threadsafe(ev.set)
 
 
 def _read_proc_stat_fields(pid: int | None) -> tuple[str, str] | None:
@@ -234,14 +293,18 @@ def check_guardrails(
             )
 
 
-def _compose_mission_context(
+def _compose_mission_context_with_ids(
     db: HubDB,
     root_run_id: str,
     role_name: str,
     run_id: str,
     project_id: str | None = None,
-) -> str:
-    """Inject compact shared agreements + pending inbox messages + custom Kanban columns."""
+) -> tuple[str, list[str]]:
+    """Build compact shared agreements + pending inbox messages + custom Kanban columns.
+
+    Returns `(context_prefix, unread_message_ids)` WITHOUT mutating message read state so
+    messages are only marked read AFTER `admit_delegated_run` commits.
+    """
     board = db.list_board_entries(root_run_id)
     msgs = db.list_messages(root_run_id=root_run_id, to_target=role_name, unread_only=True, limit=10)
     custom_cols = (
@@ -250,7 +313,7 @@ def _compose_mission_context(
         else []
     )
     if not board and not msgs and not custom_cols:
-        return ""
+        return "", []
 
     parts: list[str] = [
         f"[Contexto de proyecto Kadvora Hub | root={root_run_id} | run={run_id} | rol={role_name}]"
@@ -267,13 +330,26 @@ def _compose_mission_context(
         for col in custom_cols[:8]:
             desc = f" — {col['subtitle']}" if col.get("subtitle") else ""
             parts.append(f"- {col['slug']} ({col['title']}){desc}")
+    msg_ids: list[str] = []
     if msgs:
         parts.append("Avisos dirigidos a tu rol:")
         for m in msgs:
             parts.append(f"- De {m['from_label']} ({m['kind']}): {m['body'][:400]}")
-        db.mark_messages_read([m["id"] for m in msgs])
+            msg_ids.append(m["id"])
     parts.append("---\n")
-    return "\n".join(parts)
+    return "\n".join(parts), msg_ids
+
+
+def _compose_mission_context(
+    db: HubDB,
+    root_run_id: str,
+    role_name: str,
+    run_id: str,
+    project_id: str | None = None,
+) -> str:
+    """Compatibility helper returning only the formatted mission context prefix."""
+    prefix, _ = _compose_mission_context_with_ids(db, root_run_id, role_name, run_id, project_id=project_id)
+    return prefix
 
 
 def prepare_delegation(
@@ -321,7 +397,7 @@ def _prepare_delegation_unlocked(
     effort = req.effort if req.effort is not None else (pstatus.default_effort if pstatus else "medium")
     billing_type = pstatus.billing if pstatus else ("api" if driver.is_api_driver else "subscription")
 
-    # Resolve resume target if requested — enforce strict anti-double-execution guards!
+    # Resolve resume target if requested — fast pre-checks (re-verified atomically inside `admit_delegated_run`)
     resume_session_id: str | None = None
     prev_run: dict[str, Any] | None = None
     if req.resume_run_id:
@@ -348,13 +424,6 @@ def _prepare_delegation_unlocked(
                     f"No se puede reanudar '{req.resume_run_id}': ya existe un sustituto '{prev_sub}' "
                     f"en estado '{sub_row['status']}'."
                 )
-        if prev_run.get("worktree_path"):
-            active_wt = hub_db.find_active_runs_by_worktree(prev_run["worktree_path"], exclude_run_id=prev_run["id"])
-            if active_wt:
-                raise GuardrailError(
-                    f"No se puede reanudar '{req.resume_run_id}': otro run activo ({active_wt[0]['id']}) "
-                    "está escribiendo en ese mismo worktree."
-                )
         resume_session_id = prev_run.get("provider_session_id")
         if not resume_session_id:
             raise RuntimeError(
@@ -362,6 +431,8 @@ def _prepare_delegation_unlocked(
             )
         provider_id = prev_run["provider"]
         driver = get_driver(provider_id, roster=roster)
+        if not getattr(driver, "supports_resume", True):
+            raise RuntimeError(f"El proveedor '{provider_id}' no soporta reanudación nativa de sesiones.")
         model = req.model or prev_run["model"]
         effort = req.effort or prev_run["effort"]
 
@@ -418,7 +489,12 @@ def _prepare_delegation_unlocked(
 
     if parent_row is not None:
         root_run_id = parent_row["root_run_id"]
-        depth = int(prev_run["depth"]) if prev_run else int(parent_row["depth"]) + 1
+        if prev_run and parent_row["id"] == prev_run.get("parent_run_id"):
+            depth = int(prev_run["depth"])
+        elif prev_run:
+            depth = max(int(prev_run["depth"]), int(parent_row["depth"]) + 1)
+        else:
+            depth = int(parent_row["depth"]) + 1
         call_chain = str(parent_row.get("call_chain") or "")
     else:
         root_run_id = (
@@ -510,121 +586,125 @@ def _prepare_delegation_unlocked(
         default_stall = int(guardrails.get("default_stall_timeout_seconds", 300))
         stall_s = default_stall if (default_stall > 0 and default_stall < timeout_s) else 0
 
-    # If superseding a run that is STILL running/queued (stuck worker!), terminate it atomically FIRST
-    # so it can never wake up later and overwrite the substitute's work!
-    if effective_supersedes_id and superseded_run and superseded_run["status"] in ACTIVE_RUN_STATUSES_SET:
-        kill_run(
-            effective_supersedes_id,
-            reason=f"Detenido automáticamente al ser sustituido por {run_id}",
-            db=hub_db,
-        )
-
-    # Prepare workspace / Git worktree
+    # Validate Git repo upfront (fast HTTP 400 if non-git), but DEFER `git worktree add` until a slot is acquired (`starting`)
+    # so queued tasks branch off fresh HEAD and cancelled queued tasks never leave orphan worktrees!
     exec_cwd = project_dir
     base_branch: str | None = None
     base_commit: str | None = None
     worktree_path: str | None = None
     branch_name: str | None = None
-    created_new_worktree = False
+    needs_worktree_creation = False
+    expected_base_branch: str | None = None
 
-    if prev_run and prev_run.get("worktree_path") and Path(prev_run["worktree_path"]).exists():
-        exec_cwd = Path(prev_run["worktree_path"])
-        worktree_path = prev_run["worktree_path"]
+    if prev_run and prev_run.get("isolation") == "worktree":
+        prev_wt = str(prev_run.get("worktree_path") or "").strip()
+        if not prev_wt or not Path(prev_wt).exists():
+            raise GuardrailError(
+                f"No se puede reanudar '{prev_run['id']}': su worktree original ya fue descartado o no existe en disco. "
+                "Lanza una tarea nueva desde la rama base."
+            )
+        exec_cwd = Path(prev_wt)
+        worktree_path = prev_wt
         branch_name = prev_run.get("branch_name")
         base_branch = prev_run.get("base_branch")
         base_commit = prev_run.get("base_commit")
     elif isolation == "worktree":
-        wt = create_worktree(project_dir, run_id=run_id, role_name=req.role_name)
-        exec_cwd = wt.worktree_path
-        worktree_path = str(wt.worktree_path)
-        branch_name = wt.branch_name
-        base_branch = wt.base_branch
-        base_commit = wt.base_commit
-        created_new_worktree = True
+        repo_root = find_repo_root(project_dir)
+        if not repo_root:
+            raise WorktreeError(
+                f"'{project_dir}' no es un repositorio Git válido (necesario para --isolation worktree)."
+            )
+        base_branch = get_current_branch(repo_root)
+        base_commit = get_head_commit(repo_root)
+        if not base_commit:
+            raise WorktreeError(
+                f"El repositorio Git en '{repo_root}' aún no tiene ningún commit en HEAD. Haz un commit inicial antes de usar worktrees."
+            )
+        expected_base_branch = base_branch
+        needs_worktree_creation = True
     else:
         repo_root = find_repo_root(project_dir)
         if repo_root:
             base_branch = get_current_branch(repo_root)
             base_commit = get_head_commit(repo_root)
 
+    new_chain_token = f"{provider_id}:{model or 'default'}"
+    child_chain = f"{call_chain}>{new_chain_token}" if call_chain else new_chain_token
+
+    mission_prefix, context_msg_ids = _compose_mission_context_with_ids(
+        hub_db,
+        effective_root,
+        req.role_name,
+        run_id,
+        project_id=project["id"],
+    )
+    effective_prompt = f"{mission_prefix}{req.prompt}" if mission_prefix else req.prompt
+
+    child_env = build_isolated_child_env(
+        provider_id=provider_id,
+        model=model,
+        roster=roster,
+        base_env=proc_env,
+        pm_vars={
+            "PM_ROOT_RUN_ID": effective_root,
+            "PM_PARENT_RUN_ID": run_id,
+            "PM_DEPTH": str(depth),
+            "PM_CALL_CHAIN": child_chain,
+            "PM_CALLER_LABEL": f"{provider_id} · {model or 'default'} ({req.role_name})",
+            "PM_ROLE_NAME": req.role_name,
+        },
+    )
+
+    spec = RunSpec(
+        provider=provider_id,
+        model=model,
+        effort=effort,
+        mode=mode,
+        isolation=isolation,
+        prompt=effective_prompt,
+        cwd=str(exec_cwd),
+        resume_session_id=resume_session_id,
+        sandbox=req.sandbox,
+        autonomy_profile=effective_autonomy,
+        extra_env=child_env,
+        timeout_seconds=timeout_s,
+    )
+
+    argv = driver.build_command(spec)
+    api_endpoint = getattr(driver, "completions_url", "") or provider_id
+    cmd_preview = (
+        shlex.join(argv[:-1] + ["<prompt>"])
+        if argv
+        else f"HTTP POST {provider_id} → {api_endpoint} ({model or 'default'})"
+    )
+
+    effective_budget: float | None = req.max_budget_usd
+    if effective_budget is None and parent_row and parent_row.get("max_budget_usd") is not None:
+        effective_budget = float(parent_row["max_budget_usd"])
+    if effective_budget is None and prev_run and prev_run.get("max_budget_usd") is not None:
+        effective_budget = float(prev_run["max_budget_usd"])
+    if effective_budget is None and root_run_id:
+        root_row = hub_db.get_run(root_run_id)
+        if root_row and root_row.get("max_budget_usd") is not None:
+            effective_budget = float(root_row["max_budget_usd"])
+    if effective_budget is None and guardrails.get("default_max_budget_usd"):
+        effective_budget = float(guardrails["default_max_budget_usd"])
+
+    effective_auto_retry = (
+        bool(req.auto_retry_on_recoverable_failure)
+        if req.auto_retry_on_recoverable_failure is not None
+        else bool(project.get("auto_retry_on_recoverable_failure", False))
+    )
+    effective_retry_count = max(0, int(req.retry_count))
+    max_concurrent_runs = max(1, int(guardrails.get("max_concurrent_runs", 3)))
+    max_concurrent_per_provider = max(1, int(guardrails.get("max_concurrent_per_provider", 2)))
+    owner_pid = os.getpid()
+    owner_starttime = _read_proc_starttime(owner_pid)
+
+    # Atomic SQLite `BEGIN IMMEDIATE` admission: verifies all guardrails/duplicates/double-resume
+    # and inserts the new `queued` run BEFORE killing an active superseded worker!
     try:
-        new_chain_token = f"{provider_id}:{model or 'default'}"
-        child_chain = f"{call_chain}>{new_chain_token}" if call_chain else new_chain_token
-
-        mission_prefix = _compose_mission_context(
-            hub_db,
-            effective_root,
-            req.role_name,
-            run_id,
-            project_id=project["id"],
-        )
-        effective_prompt = f"{mission_prefix}{req.prompt}" if mission_prefix else req.prompt
-
-        child_env = build_isolated_child_env(
-            provider_id=provider_id,
-            model=model,
-            roster=roster,
-            base_env=proc_env,
-            pm_vars={
-                "PM_ROOT_RUN_ID": effective_root,
-                "PM_PARENT_RUN_ID": run_id,
-                "PM_DEPTH": str(depth),
-                "PM_CALL_CHAIN": child_chain,
-                "PM_CALLER_LABEL": f"{provider_id} · {model or 'default'} ({req.role_name})",
-                "PM_ROLE_NAME": req.role_name,
-            },
-        )
-
-        spec = RunSpec(
-            provider=provider_id,
-            model=model,
-            effort=effort,
-            mode=mode,
-            isolation=isolation,
-            prompt=effective_prompt,
-            cwd=str(exec_cwd),
-            resume_session_id=resume_session_id,
-            sandbox=req.sandbox,
-            autonomy_profile=effective_autonomy,
-            extra_env=child_env,
-            timeout_seconds=timeout_s,
-        )
-
-        argv = driver.build_command(spec)
-        api_endpoint = getattr(driver, "completions_url", "") or provider_id
-        cmd_preview = (
-            shlex.join(argv[:-1] + ["<prompt>"])
-            if argv
-            else f"HTTP POST {provider_id} → {api_endpoint} ({model or 'default'})"
-        )
-
-        effective_budget: float | None = req.max_budget_usd
-        if effective_budget is None and parent_row and parent_row.get("max_budget_usd") is not None:
-            effective_budget = float(parent_row["max_budget_usd"])
-        if effective_budget is None and prev_run and prev_run.get("max_budget_usd") is not None:
-            effective_budget = float(prev_run["max_budget_usd"])
-        if effective_budget is None and root_run_id:
-            root_row = hub_db.get_run(root_run_id)
-            if root_row and root_row.get("max_budget_usd") is not None:
-                effective_budget = float(root_row["max_budget_usd"])
-        if effective_budget is None and guardrails.get("default_max_budget_usd"):
-            effective_budget = float(guardrails["default_max_budget_usd"])
-
-        effective_auto_retry = (
-            bool(req.auto_retry_on_recoverable_failure)
-            if req.auto_retry_on_recoverable_failure is not None
-            else bool(project.get("auto_retry_on_recoverable_failure", False))
-        )
-        effective_retry_count = max(0, int(req.retry_count))
-
-        # Atomically claim supersedes target BEFORE inserting the new run so two concurrent retries never both win!
-        if effective_supersedes_id:
-            try:
-                hub_db.claim_run_supersede(effective_supersedes_id, run_id, strict=True)
-            except (ValueError, KeyError) as exc:
-                raise GuardrailError(str(exc)) from exc
-
-        run_record = hub_db.create_run(
+        run_record = hub_db.admit_delegated_run(
             {
                 "id": run_id,
                 "project_id": project["id"],
@@ -644,7 +724,7 @@ def _prepare_delegation_unlocked(
                 "task_title": req.task_title,
                 "prompt": req.prompt,
                 "command_preview": cmd_preview,
-                "status": "running",
+                "status": "queued",
                 "base_branch": base_branch,
                 "base_commit": base_commit,
                 "worktree_path": worktree_path,
@@ -655,68 +735,126 @@ def _prepare_delegation_unlocked(
                 "supersedes_run_id": effective_supersedes_id,
                 "resumed_from_run_id": req.resume_run_id,
                 "retry_count": effective_retry_count,
-            }
+                "owner_pid": owner_pid,
+                "owner_starttime": owner_starttime,
+            },
+            max_runs_per_tree=max_runs,
+            exclude_run_id=effective_supersedes_id,
+            resume_run_id=req.resume_run_id,
+            resume_session_id=resume_session_id,
+            supersedes_run_id=effective_supersedes_id,
         )
-    except Exception:
-        if created_new_worktree and worktree_path:
-            with contextlib.suppress(Exception):
-                discard_worktree(
-                    project_dir,
-                    worktree_path=Path(worktree_path),
-                    branch_name=branch_name,
+    except AdmissionConflictError as exc:
+        raise GuardrailError(str(exc)) from exc
+
+    # Reserve locally BEFORE any post-admission side effects; if anything raises after commit, finalize as `failed`.
+    _RESERVED_LOCAL_RUNS.add(run_id)
+    try:
+        if context_msg_ids:
+            hub_db.mark_messages_read(context_msg_ids)
+
+        # ONLY AFTER the successor run is safely committed in SQLite (and any active target was atomically
+        # transitioned to `killed` + `superseded_by_run_id=run_id` inside `admit_delegated_run`),
+        # terminate the target's OS process / async task and capture partial diff!
+        if effective_supersedes_id and superseded_run:
+            refreshed_sup = hub_db.get_run(effective_supersedes_id)
+            killed_by_us = bool(
+                refreshed_sup
+                and refreshed_sup["status"] == "killed"
+                and f"sustituido por {run_id}" in str(refreshed_sup.get("error_message") or "")
+            )
+            if killed_by_us:
+                with contextlib.suppress(ValueError):
+                    kill_run(
+                        effective_supersedes_id,
+                        reason=f"Detenido automáticamente al ser sustituido por {run_id}",
+                        db=hub_db,
+                    )
+                hub_db.append_event(
+                    effective_supersedes_id,
+                    "error",
+                    f"Agente detenido automáticamente al ser sustituido por {run_id}",
+                    {"retry_run_id": run_id, "resolution_status": "retried"},
                 )
-        raise
+            else:
+                hub_db.append_event(
+                    effective_supersedes_id,
+                    "status",
+                    f"Reintento lanzado ({run_id})",
+                    {"retry_run_id": run_id, "resolution_status": "retried"},
+                )
 
-    hub_db.append_event(
-        run_id,
-        "status",
-        f"Iniciado ({provider_id} · {model or 'default'} · {isolation})",
-        {
-            "provider": provider_id,
-            "model": model,
-            "effort": effort,
-            "isolation": isolation,
-            "branch_name": branch_name,
-            "base_branch": base_branch,
-            "resumed_from": req.resume_run_id,
-            "supersedes_run_id": effective_supersedes_id,
-            "retry_count": effective_retry_count,
-            "stall_timeout_seconds": stall_s,
-        },
-    )
-
-    if parent_run_id or caller_label:
-        hub_db.create_message(
-            root_run_id=effective_root,
-            project_id=project["id"],
-            from_run_id=parent_run_id,
-            from_label=caller_label,
-            to_target=req.role_name,
-            kind="handoff",
-            body=f"Tarea asignada ({provider_id}/{model or 'default'}): {req.task_title}",
+        hub_db.append_event(
+            run_id,
+            "status",
+            f"Encolado ({provider_id} · {model or 'default'} · {isolation})",
+            {
+                "provider": provider_id,
+                "model": model,
+                "effort": effort,
+                "isolation": isolation,
+                "branch_name": branch_name,
+                "base_branch": base_branch,
+                "resumed_from": req.resume_run_id,
+                "supersedes_run_id": effective_supersedes_id,
+                "retry_count": effective_retry_count,
+                "stall_timeout_seconds": stall_s,
+                "max_concurrent_runs": max_concurrent_runs,
+                "max_concurrent_per_provider": max_concurrent_per_provider,
+            },
         )
 
-    return PreparedDelegation(
-        run_id=run_id,
-        run_record=run_record,
-        provider_id=provider_id,
-        driver=driver,
-        model=model,
-        billing_type=billing_type,
-        spec=spec,
-        argv=argv,
-        exec_cwd=exec_cwd,
-        worktree_path=worktree_path,
-        base_commit=base_commit,
-        timeout_s=timeout_s,
-        stall_timeout_s=stall_s,
-        roster=roster,
-        resume_session_id=resume_session_id,
-        request=req,
-        max_budget_usd=effective_budget,
-        auto_retry_on_recoverable_failure=effective_auto_retry,
-        env_snapshot=dict(env) if env is not None else None,
-    )
+        if parent_run_id or caller_label:
+            hub_db.create_message(
+                root_run_id=effective_root,
+                project_id=project["id"],
+                from_run_id=parent_run_id,
+                from_label=caller_label,
+                to_target=req.role_name,
+                kind="handoff",
+                body=f"Tarea asignada ({provider_id}/{model or 'default'}): {req.task_title}",
+            )
+
+        return PreparedDelegation(
+            run_id=run_id,
+            run_record=run_record,
+            provider_id=provider_id,
+            driver=driver,
+            model=model,
+            billing_type=billing_type,
+            spec=spec,
+            argv=argv,
+            exec_cwd=exec_cwd,
+            worktree_path=worktree_path,
+            base_commit=base_commit,
+            timeout_s=timeout_s,
+            stall_timeout_s=stall_s,
+            roster=roster,
+            resume_session_id=resume_session_id,
+            request=req,
+            max_budget_usd=effective_budget,
+            auto_retry_on_recoverable_failure=effective_auto_retry,
+            env_snapshot=dict(env) if env is not None else None,
+            needs_worktree_creation=needs_worktree_creation,
+            project_dir=project_dir,
+            expected_base_branch=expected_base_branch,
+            max_concurrent_runs=max_concurrent_runs,
+            max_concurrent_per_provider=max_concurrent_per_provider,
+        )
+    except BaseException as exc:
+        _RESERVED_LOCAL_RUNS.discard(run_id)
+        with contextlib.suppress(Exception):
+            hub_db.finalize_run(
+                run_id,
+                {
+                    "status": "failed",
+                    "exit_code": 1,
+                    "finished_at": utc_now(),
+                    "error_message": f"Fallo tras admisión en SQLite: {str(exc)[:500]}",
+                },
+            )
+        _notify_slot_waiters()
+        raise
 
 
 LIVE_METRICS_FLUSH_INTERVAL_S = 1.5
@@ -727,27 +865,360 @@ async def run_prepared_delegation(
     *,
     db: HubDB | None = None,
 ) -> dict[str, Any]:
-    """Stream an already-prepared delegation to completion and persist atomic telemetry."""
+    """Execute a prepared delegation (and any 1/1 auto-retry iteratively — ZERO recursion, ZERO slot deadlock)."""
     hub_db = db or HubDB()
+    current: PreparedDelegation | None = prepared
+    last_result = prepared.run_record
+    while current is not None:
+        last_result, next_retry = await _execute_single_attempt(current, db=hub_db)
+        current = next_retry
+    return last_result
+
+
+def _maybe_reconcile_orphans_throttled(db: HubDB) -> int:
+    """Run orphan reconciliation at most once every `_WAIT_RECONCILE_INTERVAL_S` across waiting tasks."""
+    global _LAST_RECONCILE_TS
+    now = time.monotonic()
+    with _LAST_RECONCILE_LOCK:
+        if (now - _LAST_RECONCILE_TS) < _WAIT_RECONCILE_INTERVAL_S:
+            return 0
+        _LAST_RECONCILE_TS = now
+    return reconcile_orphan_runs(db=db)
+
+
+async def _wait_for_slot(
+    prepared: PreparedDelegation,
+    *,
+    db: HubDB,
+) -> tuple[bool, str]:
+    """Wait until this `queued` run acquires a global + per-provider SQLite slot (`queued -> starting`), or is killed.
+
+    Uses adaptive backoff with jitter (reset immediately on cross-loop wakeup) AND triggers throttled
+    dead-owner orphan reconciliation so a SIGKILL'd external CLI can never head-of-line deadlock the FIFO queue.
+    """
+    run_id = prepared.run_id
+    owner_pid = os.getpid()
+    owner_starttime = _read_proc_starttime(owner_pid)
+    loop = asyncio.get_running_loop()
+    wake_ev = asyncio.Event()
+    waiter_entry = (loop, wake_ev)
+    with _SLOT_WAITERS_LOCK:
+        _SLOT_WAITERS.append(waiter_entry)
+    wait_started = time.monotonic()
+    backoff = 0.15
+    try:
+        while True:
+            wake_ev.clear()
+            acquired, reason = await asyncio.to_thread(
+                db.try_acquire_run_slot,
+                run_id,
+                max_global=prepared.max_concurrent_runs,
+                max_per_provider=prepared.max_concurrent_per_provider,
+                owner_pid=owner_pid,
+                owner_starttime=owner_starttime,
+            )
+            if acquired:
+                return True, "acquired"
+            if reason == "missing" or reason.startswith("status:"):
+                return False, reason
+
+            # If blocked behind another run in FIFO or full slots for >= 2s, opportunistically reap dead owners!
+            if (
+                reason in {"behind_in_fifo", "global_full", "provider_full"}
+                and (time.monotonic() - wait_started) >= _WAIT_RECONCILE_INTERVAL_S
+            ):
+                reaped = await asyncio.to_thread(_maybe_reconcile_orphans_throttled, db)
+                if reaped > 0:
+                    backoff = 0.15
+                    continue
+
+            wait_s = backoff * random.uniform(0.85, 1.15)
+            woke = False
+            try:
+                await asyncio.wait_for(wake_ev.wait(), timeout=wait_s)
+                woke = True
+            except TimeoutError:
+                pass
+            if woke:
+                backoff = 0.15
+            else:
+                backoff = min(0.60, backoff * 1.35)
+    finally:
+        with _SLOT_WAITERS_LOCK:
+            with contextlib.suppress(ValueError):
+                _SLOT_WAITERS.remove(waiter_entry)
+
+
+async def _execute_single_attempt(
+    prepared: PreparedDelegation,
+    *,
+    db: HubDB,
+) -> tuple[dict[str, Any], PreparedDelegation | None]:
+    """Acquire concurrency slot, provision deferred worktree in `starting`, stream to completion, release slot."""
+    hub_db = db
     run_id = prepared.run_id
     run_record = prepared.run_record
     provider_id = prepared.provider_id
     driver = prepared.driver
     model = prepared.model
-    billing_type = prepared.billing_type
     spec = prepared.spec
     argv = prepared.argv
     exec_cwd = prepared.exec_cwd
     worktree_path = prepared.worktree_path
     base_commit = prepared.base_commit
     timeout_s = prepared.timeout_s
+    roster = prepared.roster
+    child_env = spec.extra_env
+    root_run_id = str(run_record.get("root_run_id") or run_id)
+    custom_pricing = roster.get("custom_pricing_per_mtok", {})
+
+    created_wt_info: Any = None
+    running_transitioned = False
+
+    _ACTIVE_LOCAL_RUNS.add(run_id)
+    _RESERVED_LOCAL_RUNS.discard(run_id)
+    try:
+        # 1. Acquire global + per-provider concurrency slot (`queued -> starting`)
+        if run_record.get("status") == "queued":
+            acquired, reason = await _wait_for_slot(prepared, db=hub_db)
+            if not acquired:
+                latest = await asyncio.to_thread(hub_db.get_run, run_id)
+                return (latest or run_record), None
+
+        # 2. Provision deferred worktree during `starting`, verifying cancellation & branch consistency
+        if prepared.needs_worktree_creation and prepared.project_dir is not None:
+            pre_prov = await asyncio.to_thread(hub_db.get_run, run_id)
+            if not pre_prov or pre_prov["status"] != "starting":
+                return (pre_prov or run_record), None
+
+            def _provision_worktree_sync() -> tuple[Any, str | None]:
+                repo_root = find_repo_root(prepared.project_dir or Path("."))
+                if not repo_root:
+                    raise WorktreeError(
+                        f"'{prepared.project_dir}' ya no es un repositorio Git válido al aprovisionar el worktree."
+                    )
+                curr_branch = get_current_branch(repo_root)
+                if (
+                    prepared.expected_base_branch
+                    and prepared.expected_base_branch != "HEAD"
+                    and curr_branch
+                    and curr_branch != prepared.expected_base_branch
+                ):
+                    raise WorktreeError(
+                        f"La rama activa cambió de '{prepared.expected_base_branch}' a '{curr_branch}' mientras la tarea "
+                        "esperaba en cola. Relanza la tarea sobre la rama actual para evitar mezclar cambios."
+                    )
+                wt_info = create_worktree(
+                    prepared.project_dir or Path("."),
+                    run_id=run_id,
+                    role_name=prepared.request.role_name,
+                )
+                return wt_info, curr_branch
+
+            prov_fut = asyncio.ensure_future(asyncio.to_thread(_provision_worktree_sync))
+            try:
+                wt, _ = await prov_fut
+                created_wt_info = wt
+            except asyncio.CancelledError:
+                # Shield in-flight `git worktree add` to completion so we can clean it up without leaving orphans!
+                with contextlib.suppress(BaseException):
+                    wt_done, _ = await asyncio.shield(prov_fut)
+                    if wt_done is not None:
+                        await asyncio.to_thread(
+                            discard_worktree,
+                            prepared.project_dir,
+                            worktree_path=wt_done.worktree_path,
+                            branch_name=wt_done.branch_name,
+                        )
+                raise
+            except Exception as exc:
+                err_msg = str(exc)[:600]
+                await asyncio.to_thread(
+                    hub_db.finalize_run,
+                    run_id,
+                    {
+                        "status": "failed",
+                        "exit_code": 1,
+                        "finished_at": utc_now(),
+                        "error_message": err_msg,
+                    },
+                )
+                await asyncio.to_thread(hub_db.append_event, run_id, "error", err_msg[:160], {"stage": "starting"})
+                await asyncio.to_thread(auto_triage_failed_run, run_id, timeout_s=timeout_s, db=hub_db, notify_director=True)
+                return ((await asyncio.to_thread(hub_db.get_run, run_id)) or run_record), None
+
+            exec_cwd = wt.worktree_path
+            worktree_path = str(wt.worktree_path)
+            base_commit = wt.base_commit
+            spec = replace(spec, cwd=worktree_path)
+            argv = driver.build_command(spec)
+            api_endpoint = getattr(driver, "completions_url", "") or provider_id
+            cmd_preview = (
+                shlex.join(argv[:-1] + ["<prompt>"])
+                if argv
+                else f"HTTP POST {provider_id} → {api_endpoint} ({model or 'default'})"
+            )
+            transitioned = await asyncio.to_thread(
+                hub_db.transition_starting_to_running,
+                run_id,
+                updates={
+                    "worktree_path": worktree_path,
+                    "branch_name": wt.branch_name,
+                    "base_branch": wt.base_branch,
+                    "base_commit": wt.base_commit,
+                    "command_preview": cmd_preview,
+                },
+            )
+            if transitioned is None:
+                # Killed during `git worktree add`: perform compensatory cleanup so zero orphan worktree remains on disk!
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(
+                        discard_worktree,
+                        prepared.project_dir,
+                        worktree_path=wt.worktree_path,
+                        branch_name=wt.branch_name,
+                    )
+                await asyncio.to_thread(hub_db.clear_worktree_path, worktree_path, fallback_run_id=run_id)
+                latest_k = await asyncio.to_thread(hub_db.get_run, run_id)
+                return (latest_k or run_record), None
+            running_transitioned = True
+            run_record = transitioned
+            await asyncio.to_thread(
+                hub_db.append_event,
+                run_id,
+                "status",
+                f"Iniciado en worktree ({wt.branch_name} desde {wt.base_branch})",
+                {"branch_name": wt.branch_name, "base_branch": wt.base_branch, "base_commit": wt.base_commit},
+            )
+        else:
+            if worktree_path and not Path(worktree_path).exists():
+                err_msg = f"El worktree '{worktree_path}' fue eliminado antes de iniciar la ejecución."
+                await asyncio.to_thread(
+                    hub_db.finalize_run,
+                    run_id,
+                    {"status": "failed", "exit_code": 1, "finished_at": utc_now(), "error_message": err_msg},
+                )
+                await asyncio.to_thread(hub_db.append_event, run_id, "error", err_msg[:160], {"stage": "starting"})
+                return ((await asyncio.to_thread(hub_db.get_run, run_id)) or run_record), None
+
+            transitioned = await asyncio.to_thread(hub_db.transition_starting_to_running, run_id)
+            if transitioned is None:
+                latest_k = await asyncio.to_thread(hub_db.get_run, run_id)
+                return (latest_k or run_record), None
+            running_transitioned = True
+            run_record = transitioned
+            await asyncio.to_thread(
+                hub_db.append_event,
+                run_id,
+                "status",
+                f"Iniciado ({provider_id} · {model or 'default'} · {spec.isolation})",
+                {"provider": provider_id, "model": model, "isolation": spec.isolation},
+            )
+
+        prepared = replace(
+            prepared,
+            run_record=run_record,
+            spec=spec,
+            argv=argv,
+            exec_cwd=exec_cwd,
+            worktree_path=worktree_path,
+            base_commit=base_commit,
+            needs_worktree_creation=False,
+        )
+        return await _stream_running_attempt(
+            prepared=prepared,
+            hub_db=hub_db,
+            run_record=run_record,
+            spec=spec,
+            argv=argv,
+            exec_cwd=exec_cwd,
+            worktree_path=worktree_path,
+            base_commit=base_commit,
+            child_env=child_env,
+            root_run_id=root_run_id,
+            custom_pricing=custom_pricing,
+        )
+    except asyncio.CancelledError:
+        if created_wt_info is not None and not running_transitioned and prepared.project_dir is not None:
+            with contextlib.suppress(BaseException):
+                await asyncio.to_thread(
+                    discard_worktree,
+                    prepared.project_dir,
+                    worktree_path=created_wt_info.worktree_path,
+                    branch_name=created_wt_info.branch_name,
+                )
+                await asyncio.to_thread(hub_db.clear_worktree_path, str(created_wt_info.worktree_path), fallback_run_id=run_id)
+        latest_c = await asyncio.to_thread(hub_db.get_run, run_id)
+        if latest_c and latest_c["status"] in ACTIVE_RUN_STATUSES_SET:
+            await asyncio.to_thread(
+                hub_db.finalize_run,
+                run_id,
+                {
+                    "status": "killed",
+                    "exit_code": -15,
+                    "finished_at": utc_now(),
+                    "error_message": "Ejecución cancelada (cliente o servidor interrumpido).",
+                },
+            )
+            await asyncio.to_thread(hub_db.append_event, run_id, "error", "Ejecución cancelada", {"cancelled": True})
+        raise
+    except Exception as exc:
+        if created_wt_info is not None and not running_transitioned and prepared.project_dir is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(
+                    discard_worktree,
+                    prepared.project_dir,
+                    worktree_path=created_wt_info.worktree_path,
+                    branch_name=created_wt_info.branch_name,
+                )
+                await asyncio.to_thread(hub_db.clear_worktree_path, str(created_wt_info.worktree_path), fallback_run_id=run_id)
+        err_msg = str(exc)[:600]
+        latest_e = await asyncio.to_thread(hub_db.get_run, run_id)
+        if latest_e and latest_e["status"] in ACTIVE_RUN_STATUSES_SET:
+            await asyncio.to_thread(
+                hub_db.finalize_run,
+                run_id,
+                {
+                    "status": "failed",
+                    "exit_code": 1,
+                    "finished_at": utc_now(),
+                    "error_message": err_msg,
+                },
+            )
+            await asyncio.to_thread(hub_db.append_event, run_id, "error", err_msg[:160], {"exception": repr(exc)})
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(auto_triage_failed_run, run_id, timeout_s=timeout_s, db=hub_db, notify_director=True)
+        return ((await asyncio.to_thread(hub_db.get_run, run_id)) or run_record), None
+    finally:
+        _ACTIVE_LOCAL_RUNS.discard(run_id)
+        _RESERVED_LOCAL_RUNS.discard(run_id)
+        _notify_slot_waiters()
+
+
+async def _stream_running_attempt(
+    *,
+    prepared: PreparedDelegation,
+    hub_db: HubDB,
+    run_record: dict[str, Any],
+    spec: RunSpec,
+    argv: list[str],
+    exec_cwd: Path,
+    worktree_path: str | None,
+    base_commit: str | None,
+    child_env: dict[str, str],
+    root_run_id: str,
+    custom_pricing: dict[str, Any],
+) -> tuple[dict[str, Any], PreparedDelegation | None]:
+    run_id = prepared.run_id
+    provider_id = prepared.provider_id
+    driver = prepared.driver
+    model = prepared.model
+    billing_type = prepared.billing_type
+    timeout_s = prepared.timeout_s
     stall_s = prepared.stall_timeout_s
     roster = prepared.roster
     resume_session_id = prepared.resume_session_id
     max_budget_usd = prepared.max_budget_usd
-    child_env = spec.extra_env
-    root_run_id = str(run_record.get("root_run_id") or run_id)
-    custom_pricing = roster.get("custom_pricing_per_mtok", {})
     prior_tree_spend = (
         (await asyncio.to_thread(hub_db.get_tree_budget_status, root_run_id, exclude_run_id=run_id))["spent_usd"]
         if max_budget_usd and max_budget_usd > 0
@@ -765,6 +1236,7 @@ async def run_prepared_delegation(
     budget_exceeded_msg = ""
     stalled_triggered = False
     saw_terminal_error = False
+    last_event_was_error = False
     last_activity_ts = time.monotonic()
 
     t0 = time.monotonic()
@@ -898,7 +1370,7 @@ async def run_prepared_delegation(
     async def _apply_parsed(ev: ParsedEvent) -> None:
         nonlocal input_tokens, output_tokens, cached_tokens, reported_cost
         nonlocal captured_session_id, final_summary, final_status
-        nonlocal last_activity_ts, saw_terminal_error
+        nonlocal last_activity_ts, saw_terminal_error, last_event_was_error
         last_activity_ts = time.monotonic()
         if ev.session_id:
             captured_session_id = ev.session_id
@@ -915,10 +1387,16 @@ async def run_prepared_delegation(
         if ev.final_summary:
             final_summary = ev.final_summary
         if ev.is_error:
+            last_event_was_error = True
             error_lines.append(ev.title)
+            payload_err = (ev.payload or {}).get("error")
+            if isinstance(payload_err, str) and payload_err.strip() and payload_err.strip() != ev.title:
+                error_lines.append(payload_err.strip())
             ev_status = str((ev.payload or {}).get("status") or "").upper()
             if ev.kind == "error" and (ev_status in {"ERROR", "FAILED", "CANCELLED"} or ev.final_summary is not None):
                 saw_terminal_error = True
+        elif ev.kind in {"text", "done"}:
+            last_event_was_error = False
 
         # Buffer small streaming text deltas so API/CLI Stream tab shows readable real lines without flooding SQLite
         if ev.kind == "text":
@@ -935,7 +1413,7 @@ async def run_prepared_delegation(
 
     pre_state = await _db_call(hub_db.get_run, run_id)
     if pre_state and pre_state["status"] == "killed":
-        return pre_state
+        return pre_state, None
 
     try:
         if driver.is_api_driver:
@@ -1163,25 +1641,31 @@ async def run_prepared_delegation(
     if len(summary_text) > 12_000:
         summary_text = summary_text[:12_000] + "\n... [resumen truncado]"
 
-    # Catch headless `agy` silent exit 0 when a tool requested interactive command permission
+    # Catch headless `agy` silent exit 0 when a tool requested interactive permission and aborted
+    # (catches partial intro text < 250 chars or error-ending turns, while preserving substantive recovered reports!)
+    has_cmd_perm_error = any(
+        'required the "command" permission' in ln.lower()
+        or 'required the "shell" permission' in ln.lower()
+        or 'required the "write" permission' in ln.lower()
+        or "not allowed in plan mode" in ln.lower()
+        for ln in error_lines
+    )
+    has_no_output_error = not summary_text and any("no output produced" in ln.lower() for ln in error_lines)
+    aborted_on_perm = has_cmd_perm_error and (len(summary_text) < 250 or last_event_was_error)
     if (
         final_status == "done"
         and provider_id == "agy"
         and exit_code == 0
-        and not summary_text
-        and any(
-            "no output produced" in ln.lower() or 'required the "command" permission' in ln.lower()
-            for ln in error_lines
-        )
+        and (aborted_on_perm or has_no_output_error)
     ):
         final_status = "failed"
         msg = (
-            "Antigravity headless salió sin producir respuesta porque una herramienta pidió permiso "
+            "Antigravity headless abortó la tarea porque una herramienta pidió permiso "
             "interactivo de comandos. Cambia el perfil del proyecto a `project_autonomous` (para worktrees) "
             "o restringe la tarea a lectura de archivos si es `readonly`."
         )
         error_lines.append(msg)
-        await asyncio.to_thread(hub_db.append_event, run_id, "error", msg[:160], {"stderr_tail": error_lines[-4:]})
+        await _db_call(hub_db.append_event, run_id, "error", msg[:160], {"stderr_tail": error_lines[-4:]})
 
     error_summary = "\n".join(error_lines[-12:]) if final_status in {"failed", "killed"} else ""
 
@@ -1238,7 +1722,7 @@ async def run_prepared_delegation(
                 f"Auto-resueltas {len(resolved_ids)} tarjeta(s) fallida(s): {', '.join(resolved_ids)}",
                 {"auto_resolved_run_ids": resolved_ids},
             )
-        return (await asyncio.to_thread(hub_db.get_run, run_id)) or updated or run_record
+        return ((await asyncio.to_thread(hub_db.get_run, run_id)) or updated or run_record), None
 
     if effective_status == "failed":
         latest_after = await asyncio.to_thread(hub_db.get_run, run_id)
@@ -1255,7 +1739,7 @@ async def run_prepared_delegation(
                     note=f"Superado automáticamente por {existing_sub_id} (ya completado).",
                     actor_label="Runner",
                 )
-                return (await asyncio.to_thread(hub_db.get_run, run_id)) or updated or run_record
+                return ((await asyncio.to_thread(hub_db.get_run, run_id)) or updated or run_record), None
 
         triage = await asyncio.to_thread(
             auto_triage_failed_run,
@@ -1328,9 +1812,10 @@ async def run_prepared_delegation(
                         f"timeout={retry_timeout}s)."
                     ),
                 )
-                return await run_prepared_delegation(retry_prepared, db=hub_db)
+                # Return `retry_prepared` iteratively so this attempt exits cleanly and releases its slot FIRST!
+                return ((await asyncio.to_thread(hub_db.get_run, run_id)) or updated or run_record), retry_prepared
 
-    return (await asyncio.to_thread(hub_db.get_run, run_id)) or updated or run_record
+    return ((await asyncio.to_thread(hub_db.get_run, run_id)) or updated or run_record), None
 
 
 async def execute_delegation(
@@ -1377,12 +1862,26 @@ async def _terminate_pid_group_async(
             return False
 
     if sent and wait_kill:
-        for _ in range(8):
-            if not _pgroup_has_live_members(
+        try:
+            for _ in range(8):
+                if not _pgroup_has_live_members(
+                    pid, expected_starttime=expected_starttime, expected_provider=expected_provider
+                ):
+                    return True
+                await asyncio.sleep(0.05)
+        except asyncio.CancelledError:
+            # Escalate immediately to SIGKILL on cancellation so zero subprocesses leak on shutdown!
+            if _pgroup_has_live_members(
                 pid, expected_starttime=expected_starttime, expected_provider=expected_provider
             ):
-                return True
-            await asyncio.sleep(0.05)
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except PermissionError:
+                    with contextlib.suppress(OSError):
+                        os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            raise
         if _pgroup_has_live_members(
             pid, expected_starttime=expected_starttime, expected_provider=expected_provider
         ):
@@ -1446,17 +1945,278 @@ def _terminate_pid_group(
     return sent
 
 
-def reconcile_orphan_runs(db: HubDB | None = None) -> int:
-    """Mark stale `running`/`starting` delegated runs whose subprocess is dead after a server restart as `failed`."""
+def _resolve_daemon_url(hub_url: str | None = None) -> str:
+    if hub_url and hub_url.strip():
+        candidate = hub_url.strip().rstrip("/")
+    else:
+        env_url = os.environ.get("KADVORA_PM_URL", "").strip()
+        if env_url:
+            candidate = env_url.rstrip("/")
+        else:
+            host = os.environ.get("KADVORA_PM_HOST", "127.0.0.1").strip() or "127.0.0.1"
+            port = os.environ.get("KADVORA_PM_PORT", "4310").strip() or "4310"
+            candidate = f"http://{host}:{port}"
+
+    parsed = urlparse(candidate)
+    host_low = (parsed.hostname or "").strip().lower()
+    try:
+        port_num = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Puerto inválido en URL de Hub daemon ('{candidate}').") from exc
+    if (
+        parsed.scheme != "http"
+        or host_low not in {"127.0.0.1", "localhost", "::1"}
+        or parsed.username is not None
+        or parsed.password is not None
+        or (port_num is not None and not (1 <= port_num <= 65535))
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(
+            f"URL de Hub daemon rechazada por seguridad ('{candidate}'): "
+            "solo se permite http://127.0.0.1:<puerto>, http://localhost:<puerto> o http://[::1]:<puerto>."
+        )
+    return candidate
+
+
+def _verify_daemon_db_identity(base_url: str, *, db: HubDB) -> None:
+    """Verify the target Hub daemon is healthy AND connected to the exact same `db_id` (prevents test leaks)."""
+    expected_db_id = db.get_db_id()
+    try:
+        resp = httpx.get(f"{base_url}/api/health", timeout=2.0)
+        resp.raise_for_status()
+        health = resp.json()
+    except Exception as exc:
+        raise RuntimeError(
+            f"No hay un Hub daemon activo en {base_url} para ejecutar tareas en paralelo (`--async` / `wait=False`). "
+            "Arranca el servidor local con `pm start` y vuelve a intentarlo."
+        ) from exc
+    remote_db_id = str(health.get("db_id") or "")
+    if remote_db_id != expected_db_id:
+        raise RuntimeError(
+            f"El Hub daemon en {base_url} usa otra base de datos (db_id={remote_db_id or 'desconocido'} != {expected_db_id}). "
+            "Ejecuta `pm restart` o usa `wait=True` para evitar mezclar instancias."
+        )
+
+
+def dispatch_async_via_daemon(
+    req: DelegateRequest,
+    *,
+    db: HubDB | None = None,
+    hub_url: str | None = None,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Enqueue a delegated task on the local Hub daemon (`wait=False` / `--async`) and return after admission.
+
+    Verifies loopback URL + `db_id` on `/api/health`, authenticates with `X-Kadvora-Token`, and explicitly forwards
+    `PM_PARENT_RUN_ID` / `PM_ROOT_RUN_ID` so child-depth & anti-cycle guardrails remain intact over HTTP.
+    """
+    hub_db = db or HubDB()
+    base_url = _resolve_daemon_url(hub_url)
+    _verify_daemon_db_identity(base_url, db=hub_db)
+
+    proc_env = dict(os.environ if env is None else env)
+    parent_run_id = req.parent_run_id or proc_env.get("PM_PARENT_RUN_ID") or None
+    root_run_id = req.root_run_id or proc_env.get("PM_ROOT_RUN_ID") or None
+    caller_label = req.caller_label or proc_env.get("PM_CALLER_LABEL") or "Director Async"
+
+    payload: dict[str, Any] = {
+        "provider": req.provider,
+        "task_title": req.task_title,
+        "prompt": req.prompt,
+        "project_path": str(Path(req.project_path).expanduser().resolve()),
+        "model": req.model,
+        "effort": req.effort,
+        "mode": req.mode,
+        "isolation": req.isolation,
+        "sandbox": req.sandbox,
+        "role_name": req.role_name,
+        "caller_label": caller_label,
+        "root_run_id": root_run_id,
+        "parent_run_id": parent_run_id,
+        "supersedes_run_id": req.supersedes_run_id,
+        "timeout_seconds": req.timeout_seconds,
+        "stall_timeout_seconds": req.stall_timeout_seconds,
+        "max_budget_usd": req.max_budget_usd,
+        "autonomy_profile": req.autonomy_profile,
+        "auto_retry_on_recoverable_failure": req.auto_retry_on_recoverable_failure,
+    }
+    token = get_or_create_auth_token()
+    try:
+        resp = httpx.post(
+            f"{base_url}/api/delegate",
+            json=payload,
+            headers={"X-Kadvora-Token": token},
+            timeout=15.0,
+        )
+    except httpx.HTTPError as exc:
+        raise RuntimeError(
+            f"Error de conexión despachando tarea asíncrona en {base_url}: {exc}"
+        ) from exc
+    if resp.status_code == 409:
+        detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type", "").startswith("application/json") else resp.text
+        raise GuardrailError(str(detail))
+    if resp.status_code == 400:
+        detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type", "").startswith("application/json") else resp.text
+        raise ValueError(str(detail))
+    if not resp.is_success:
+        raise RuntimeError(f"Error despachando tarea asíncrona en {base_url} (HTTP {resp.status_code}): {resp.text[:300]}")
+    body = resp.json()
+    body["async"] = True
+    return body
+
+
+def resume_async_via_daemon(
+    run_id: str,
+    prompt: str,
+    *,
+    caller_label: str = "Director Async",
+    parent_run_id: str | None = None,
+    root_run_id: str | None = None,
+    db: HubDB | None = None,
+    hub_url: str | None = None,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Enqueue a multi-turn resume on the local Hub daemon (`wait=False` / `--async`) and return after admission."""
+    hub_db = db or HubDB()
+    base_url = _resolve_daemon_url(hub_url)
+    _verify_daemon_db_identity(base_url, db=hub_db)
+
+    proc_env = dict(os.environ if env is None else env)
+    eff_parent = parent_run_id or proc_env.get("PM_PARENT_RUN_ID") or None
+    eff_root = root_run_id or proc_env.get("PM_ROOT_RUN_ID") or None
+    eff_caller = caller_label or proc_env.get("PM_CALLER_LABEL") or "Director Async"
+
+    token = get_or_create_auth_token()
+    try:
+        resp = httpx.post(
+            f"{base_url}/api/runs/{run_id}/resume",
+            json={
+                "prompt": prompt,
+                "caller_label": eff_caller,
+                "parent_run_id": eff_parent,
+                "root_run_id": eff_root,
+            },
+            headers={"X-Kadvora-Token": token},
+            timeout=15.0,
+        )
+    except httpx.HTTPError as exc:
+        raise RuntimeError(
+            f"Error de conexión reanudando tarea asíncrona en {base_url}: {exc}"
+        ) from exc
+    if resp.status_code == 409:
+        detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type", "").startswith("application/json") else resp.text
+        raise GuardrailError(str(detail))
+    if resp.status_code in (400, 404):
+        detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type", "").startswith("application/json") else resp.text
+        raise ValueError(str(detail))
+    if not resp.is_success:
+        raise RuntimeError(f"Error reanudando tarea asíncrona en {base_url} (HTTP {resp.status_code}): {resp.text[:300]}")
+    body = resp.json()
+    body["async"] = True
+    return body
+
+
+def _cleanup_orphaned_starting_worktree(run: dict[str, Any]) -> None:
+    """Clean any deterministic `.pm-worktrees/<run_id>` directory left behind by a crash mid-`starting`."""
+    if run.get("isolation") != "worktree":
+        return
+    proj_root_raw = str(run.get("project_root_path") or "").strip()
+    if not proj_root_raw:
+        return
+    repo_root = find_repo_root(Path(proj_root_raw))
+    if not repo_root:
+        return
+    candidate_wt = repo_root / ".pm-worktrees" / str(run["id"])
+    if not candidate_wt.exists():
+        return
+    branch_name = run.get("branch_name")
+    if not branch_name:
+        detected = get_current_branch(candidate_wt)
+        if detected and detected.startswith("agents/"):
+            branch_name = detected
+    with contextlib.suppress(Exception):
+        discard_worktree(repo_root, worktree_path=candidate_wt, branch_name=branch_name)
+
+
+def reconcile_orphan_runs(
+    db: HubDB | None = None,
+    *,
+    self_orphan_grace_seconds: float = 5.0,
+) -> int:
+    """Paginated reconciliation of stale `queued`/`starting`/`running` delegated runs whose owner process died."""
     hub_db = db or HubDB()
     reconciled = 0
-    candidates = hub_db.list_runs(status="running", limit=200) + hub_db.list_runs(status="starting", limit=200)
-    for run in candidates:
+    my_pid = os.getpid()
+    my_st = _read_proc_starttime(my_pid)
+    now_dt = datetime.now(UTC)
+
+    for run in hub_db.iter_active_delegated_runs(batch_size=200):
         run_id = run["id"]
-        if run_id in _ACTIVE_PROCS or run_id in _ACTIVE_TASKS:
+        if (
+            run_id in _ACTIVE_PROCS
+            or run_id in _ACTIVE_TASKS
+            or run_id in _ACTIVE_LOCAL_RUNS
+            or run_id in _RESERVED_LOCAL_RUNS
+        ):
             continue
-        # External Director activities & native subagents have no pm-owned subprocess PID
         if run.get("origin") in {"director", "subagent"} or run.get("isolation") == "external":
+            continue
+
+        status = str(run.get("status") or "")
+        owner_pid = run.get("owner_pid")
+        owner_starttime = run.get("owner_starttime")
+        if owner_pid:
+            owner_alive = _proc_matches_identity(
+                int(owner_pid),
+                expected_starttime=owner_starttime,
+                ignore_zombie=True,
+            )
+            # Detect leaked self-owned runs (e.g. crashed/abandoned task in THIS process outside active/reserved sets)
+            if owner_alive and int(owner_pid) == my_pid and (not owner_starttime or owner_starttime == my_st):
+                ts_raw = str(run.get("updated_at") or run.get("started_at") or "")
+                try:
+                    age_s = (now_dt - datetime.fromisoformat(ts_raw)).total_seconds()
+                except Exception:
+                    age_s = self_orphan_grace_seconds
+                if age_s >= self_orphan_grace_seconds:
+                    owner_alive = False
+            if owner_alive:
+                # Owned by another still-living CLI/MCP process (e.g. standalone `pm delegate`) — never touch!
+                continue
+            # Owner process is confirmed dead (or leaked in this process)! Stop any surviving child session cleanly.
+            child_pid = run.get("pid")
+            child_st = run.get("pid_starttime")
+            if child_pid:
+                _terminate_pid_group(
+                    int(child_pid),
+                    expected_starttime=child_st,
+                    expected_provider=None if child_st else run.get("provider"),
+                    wait_kill=True,
+                )
+            if status == "starting":
+                _cleanup_orphaned_starting_worktree(run)
+            msg = (
+                "Encolado interrumpido (el proceso dueño se detuvo antes de iniciar la tarea)."
+                if status == "queued"
+                else "Proceso interrumpido (el servidor se reinició o cerró mientras el agente seguía activo)."
+            )
+            hub_db.finalize_run(
+                run_id,
+                {
+                    "status": "failed",
+                    "finished_at": utc_now(),
+                    "error_message": msg,
+                },
+            )
+            hub_db.append_event(run_id, "error", msg, {"reconciled": True, "prior_status": status})
+            auto_triage_failed_run(run_id, db=hub_db, notify_director=True)
+            reconciled += 1
+            continue
+
+        # Legacy rows without `owner_pid`: preserve previous subprocess-liveness check
+        if status == "queued":
             continue
         pid = run.get("pid")
         starttime = run.get("pid_starttime")
@@ -1469,6 +2229,8 @@ def reconcile_orphan_runs(db: HubDB | None = None) -> int:
             )
         )
         if not alive:
+            if status == "starting":
+                _cleanup_orphaned_starting_worktree(run)
             msg = "Proceso interrumpido (el servidor se reinició o cerró mientras el agente seguía activo)."
             hub_db.finalize_run(
                 run_id,
@@ -1478,9 +2240,11 @@ def reconcile_orphan_runs(db: HubDB | None = None) -> int:
                     "error_message": msg,
                 },
             )
-            hub_db.append_event(run_id, "error", msg, {"reconciled": True})
+            hub_db.append_event(run_id, "error", msg, {"reconciled": True, "prior_status": status})
             auto_triage_failed_run(run_id, db=hub_db, notify_director=True)
             reconciled += 1
+    if reconciled > 0:
+        _notify_slot_waiters()
     return reconciled
 
 
@@ -1541,6 +2305,7 @@ def kill_run(run_id: str, reason: str = "Detenido por el usuario", *, db: HubDB 
             "git_diff": diff_full,
         },
     )
+    _notify_slot_waiters()
     return updated or claimed
 
 
@@ -1561,6 +2326,8 @@ def _classify_failure(
         token in combined
         for token in (
             'required the "command" permission',
+            'required the "shell" permission',
+            'required the "write" permission',
             "no output produced",
             "permiso interactivo",
             "auto-denied",
@@ -1869,12 +2636,15 @@ __all__ = [
     "MAX_AUTO_RETRIES",
     "PreparedDelegation",
     "WorktreeError",
+    "abandon_prepared_run",
     "auto_triage_failed_run",
     "check_guardrails",
+    "dispatch_async_via_daemon",
     "execute_delegation",
     "generate_postmortem",
     "kill_run",
     "prepare_delegation",
     "reconcile_orphan_runs",
+    "resume_async_via_daemon",
     "run_prepared_delegation",
 ]

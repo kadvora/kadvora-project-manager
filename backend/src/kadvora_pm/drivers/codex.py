@@ -16,6 +16,10 @@ from .base import (
 
 class CodexDriver(BaseDriver):
     provider_id = "codex"
+    supports_resume = True
+    supports_readonly = True
+    supports_streaming = True
+    supports_parallel_sessions = True
 
     def build_command(self, spec: RunSpec) -> list[str]:
         autonomy = (spec.autonomy_profile or "project_autonomous").strip().lower()
@@ -24,9 +28,16 @@ class CodexDriver(BaseDriver):
         effective_prompt = apply_readonly_headless_guardrail(spec)
         if spec.resume_session_id:
             cmd = ["codex", "exec", "resume", spec.resume_session_id, "--json"]
+            if not is_readonly and autonomy == "full_auto":
+                cmd.append("--dangerously-bypass-approvals-and-sandbox")
+            else:
+                # `codex exec resume` rejects `--sandbox` after `resume`; global `-c sandbox_mode=...` applies cleanly
+                cmd.extend(["-c", f'sandbox_mode="{sandbox_mode}"'])
+                if not is_readonly and autonomy == "project_autonomous":
+                    cmd.append("--full-auto")
             if spec.model:
                 cmd.extend(["--model", spec.model])
-            cmd.append(effective_prompt)
+            cmd.extend(["--", effective_prompt])
             return cmd
 
         if not is_readonly and autonomy == "full_auto":
@@ -37,7 +48,7 @@ class CodexDriver(BaseDriver):
                 cmd.append("--full-auto")
         if spec.model:
             cmd.extend(["--model", spec.model])
-        cmd.append(effective_prompt)
+        cmd.extend(["--", effective_prompt])
         return cmd
 
     def parse_line(self, line: str) -> list[ParsedEvent]:

@@ -19,9 +19,11 @@ from .runner import (
     DelegateRequest,
     GuardrailError,
     WorktreeError,
+    dispatch_async_via_daemon,
     execute_delegation,
     generate_postmortem,
     kill_run,
+    resume_async_via_daemon,
 )
 from .server_ctl import (
     DEFAULT_HOST,
@@ -153,6 +155,11 @@ def delegate(
         help="Activar reintento automático único (max_retries=1) ante fallos recuperables.",
     ),
     no_sandbox: bool = typer.Option(False, "--no-sandbox", help="Desactivar --sandbox en CLIs que lo soporten."),
+    async_mode: bool = typer.Option(
+        False,
+        "--async",
+        help="Encolar en el Hub daemon local y volver inmediatamente sin esperar (modo Director paralelo).",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Devolver resultado estructurado en JSON."),
 ) -> None:
     """Delega una tarea a un CLI o API local, registrando telemetría en vivo para el dashboard."""
@@ -174,6 +181,24 @@ def delegate(
         autonomy_profile=autonomy,
         auto_retry_on_recoverable_failure=auto_retry,
     )
+    if async_mode:
+        try:
+            queued = dispatch_async_via_daemon(req)
+        except (GuardrailError, WorktreeError, ValueError, RuntimeError) as exc:
+            if as_json:
+                typer.echo(json.dumps({"status": "blocked", "error": str(exc)}, ensure_ascii=False))
+            else:
+                console.print(f"[bold red]Error:[/bold red] {exc}")
+            raise typer.Exit(code=1) from exc
+        if as_json:
+            typer.echo(json.dumps(queued, ensure_ascii=False, indent=2))
+            return
+        console.print(
+            f"[green]✓ Encolado en Hub daemon:[/green] {queued.get('run_id')} · "
+            f"{queued.get('provider')} · {queued.get('task_title')} "
+            f"([dim]consulta con `pm status {queued.get('run_id')}`[/dim])"
+        )
+        return
     try:
         result = asyncio.run(execute_delegation(req))
     except (GuardrailError, WorktreeError, ValueError, RuntimeError) as exc:
@@ -210,9 +235,32 @@ def resume(
     run_id: str = typer.Argument(..., help="ID del run anterior cuya sesión deseas continuar."),
     prompt: str = typer.Argument(..., help="Mensaje de seguimiento o aclaración."),
     caller: str | None = typer.Option(None, "--caller", help="Etiqueta del Director."),
+    async_mode: bool = typer.Option(
+        False,
+        "--async",
+        help="Encolar la continuación en el Hub daemon local y volver inmediatamente.",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Salida JSON."),
 ) -> None:
     """Reanuda la sesión nativa de un run anterior reutilizando su contexto y caché."""
+    if async_mode:
+        try:
+            queued = resume_async_via_daemon(
+                run_id,
+                prompt,
+                caller_label=caller or "CLI Director",
+            )
+        except Exception as exc:
+            if as_json:
+                typer.echo(json.dumps({"status": "blocked", "error": str(exc)}, ensure_ascii=False))
+            else:
+                console.print(f"[red]No se pudo reanudar:[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+        if as_json:
+            typer.echo(json.dumps(queued, ensure_ascii=False, indent=2))
+            return
+        console.print(f"[green]✓ Continuación encolada:[/green] {queued.get('run_id')} (desde {run_id})")
+        return
     db = HubDB()
     prev = db.get_run(run_id)
     if not prev:
@@ -412,7 +460,7 @@ def discard(
         worktree_path=Path(run["worktree_path"]) if run.get("worktree_path") else None,
         branch_name=run.get("branch_name"),
     )
-    db.update_run(run_id, {"worktree_path": None})
+    db.clear_worktree_path(run.get("worktree_path"), fallback_run_id=run_id)
     console.print(f"[yellow]Descartado:[/yellow] {res['branch_name'] or run_id}")
 
 

@@ -128,10 +128,21 @@ READONLY_HEADLESS_GUARDRAIL = (
     f"{READONLY_HEADLESS_GUARDRAIL_MARKER}\n"
     "Restricción estricta: esta ejecución corre en modo `readonly` no interactivo (headless) de un solo turno. "
     "Tienes PROHIBIDO ejecutar comandos de terminal/shell (`run_command`, Bash, subprocesos externos), "
+    "invocar herramientas MCP externas (`call_mcp_tool`, navegador/Playwright), "
     "modificar archivos o lanzar subagentes/workflows en segundo plano (`invoke_subagent`, `run_workflow`, `swarm`); "
-    "cualquier intento de invocar la terminal será auto-denegado y abortará la sesión, y los subagentes en segundo plano "
+    "cualquier intento de invocar la terminal o MCP será auto-denegado y abortará la sesión, y los subagentes en segundo plano "
     "finalizan el turno sin tu informe. "
     "Usa únicamente lectura/búsqueda de archivos y entrega tu informe completo directamente en esta respuesta.\n"
+    "---\n"
+)
+
+HEADLESS_WORKER_GUARDRAIL_MARKER = "[Entorno Kadvora Hub · WORKER HEADLESS]"
+HEADLESS_WORKER_GUARDRAIL = (
+    f"{HEADLESS_WORKER_GUARDRAIL_MARKER}\n"
+    "Restricción operativa: ejecutas como worker delegado en modo headless no interactivo de un solo turno. "
+    "NO invoques herramientas MCP externas (`call_mcp_tool`, navegador/Playwright) ni lances subagentes en segundo plano "
+    "(`invoke_subagent`, `run_workflow`, `swarm`): los permisos MCP interactivos abortan la sesión headless. "
+    "Valida tus cambios con tests/typecheck/build en terminal, deja la QA visual en navegador al Director y entrega tu resumen final en esta respuesta.\n"
     "---\n"
 )
 
@@ -144,6 +155,15 @@ def apply_readonly_headless_guardrail(spec: RunSpec) -> str:
     if READONLY_HEADLESS_GUARDRAIL_MARKER in spec.prompt:
         return spec.prompt
     return f"{READONLY_HEADLESS_GUARDRAIL}{spec.prompt}"
+
+
+def apply_headless_worker_guardrail(prompt: str, *, is_readonly: bool, is_api_driver: bool) -> str:
+    """Prepend a concise, idempotent no-MCP guardrail for non-readonly headless CLI workers."""
+    if is_readonly or is_api_driver:
+        return prompt
+    if HEADLESS_WORKER_GUARDRAIL_MARKER in prompt or READONLY_HEADLESS_GUARDRAIL_MARKER in prompt:
+        return prompt
+    return f"{HEADLESS_WORKER_GUARDRAIL}{prompt}"
 
 
 class BaseDriver(ABC):

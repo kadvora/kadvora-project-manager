@@ -158,25 +158,122 @@ async def resume_task(
     }
 
 
+def _compact_event_payload(payload: Any) -> Any:
+    """Strip oversized tool schemas and truncate bulky fields from MCP event payloads."""
+    if not isinstance(payload, dict):
+        return payload
+    out: dict[str, Any] = {}
+    for k, v in payload.items():
+        if k == "tools" and isinstance(v, list):
+            out["tools_count"] = len(v)
+            continue
+        if k in {"system_prompt", "raw"} and isinstance(v, str) and len(v) > 300:
+            out[k] = v[:300] + "... [truncated]"
+            continue
+        if isinstance(v, str) and len(v) > 500:
+            out[k] = v[:500] + "... [truncated]"
+        elif isinstance(v, dict):
+            sub: dict[str, Any] = {}
+            for sk, sv in list(v.items())[:16]:
+                if isinstance(sv, str) and len(sv) > 300:
+                    sub[sk] = sv[:300] + "... [truncated]"
+                else:
+                    sub[sk] = sv
+            out[k] = sub
+        elif isinstance(v, list) and len(v) > 12:
+            out[k] = v[:12]
+            out[f"{k}_total"] = len(v)
+        else:
+            out[k] = v
+    return out
+
+
+def _compact_run_for_list(run: dict[str, Any]) -> dict[str, Any]:
+    """Return a token-efficient projection of a run for parallel MCP polling."""
+    summary = str(run.get("summary") or "")
+    prompt = str(run.get("prompt") or "")
+    return {
+        "id": run["id"],
+        "project_id": run.get("project_id"),
+        "project_name": run.get("project_name"),
+        "root_run_id": run.get("root_run_id"),
+        "parent_run_id": run.get("parent_run_id"),
+        "role_name": run.get("role_name"),
+        "origin": run.get("origin"),
+        "provider": run.get("provider"),
+        "model": run.get("model"),
+        "isolation": run.get("isolation"),
+        "task_title": run.get("task_title"),
+        "status": run.get("status"),
+        "kanban_column": run.get("kanban_column"),
+        "branch_name": run.get("branch_name"),
+        "worktree_path": run.get("worktree_path"),
+        "provider_session_id": run.get("provider_session_id"),
+        "input_tokens": run.get("input_tokens", 0),
+        "output_tokens": run.get("output_tokens", 0),
+        "cached_tokens": run.get("cached_tokens", 0),
+        "cost_usd": run.get("cost_usd", 0.0),
+        "estimated_equivalent_usd": run.get("estimated_equivalent_usd", 0.0),
+        "duration_ms": run.get("duration_ms", 0),
+        "queued_duration_ms": run.get("queued_duration_ms", 0),
+        "started_at": run.get("started_at"),
+        "execution_started_at": run.get("execution_started_at"),
+        "finished_at": run.get("finished_at"),
+        "git_diff_stat": run.get("git_diff_stat", ""),
+        "error_message": run.get("error_message", ""),
+        "supersedes_run_id": run.get("supersedes_run_id"),
+        "superseded_by_run_id": run.get("superseded_by_run_id"),
+        "resumed_from_run_id": run.get("resumed_from_run_id"),
+        "resolution_status": run.get("resolution_status"),
+        "merged_at": run.get("merged_at"),
+        "prompt_preview": (prompt[:200] + "…") if len(prompt) > 200 else prompt,
+        "summary_preview": (summary[:400] + "…") if len(summary) > 400 else summary,
+    }
+
+
 @mcp.tool()
-def get_run_status(run_id: str) -> dict[str, Any]:
-    """Inspect a run's live status, recent tool calls, tokens, and diff summary."""
+def get_run_status(run_id: str, verbose: bool = False) -> dict[str, Any]:
+    """Inspect a run's live status, recent tool calls, tokens, and diff summary. Defaults to compact payloads (`verbose=False`, omitting raw `git_diff`, full `prompt`, and huge `init.tools` arrays); pass `verbose=True` for raw fields."""
     db = HubDB()
     run = db.get_run(run_id)
     if not run:
         return {"error": f"Run no encontrado: {run_id}"}
-    events = db.list_events(run_id, limit=40)
-    return {"run": run, "recent_events": events[-20:]}
+    events = db.list_events(run_id, limit=40)[-20:]
+    if verbose:
+        return {"run": run, "recent_events": events}
+
+    compact_run = dict(run)
+    raw_diff = str(compact_run.pop("git_diff", "") or "")
+    compact_run["has_git_diff"] = bool(raw_diff)
+    raw_prompt = str(compact_run.get("prompt") or "")
+    if len(raw_prompt) > 300:
+        compact_run["prompt"] = raw_prompt[:300] + "... [truncated; pass verbose=True for full prompt]"
+        compact_run["prompt_truncated"] = True
+    compact_events = [
+        {
+            **ev,
+            "payload": _compact_event_payload(ev.get("payload")),
+        }
+        for ev in events
+    ]
+    return {"run": compact_run, "recent_events": compact_events}
 
 
 @mcp.tool()
-def list_project_runs(project_path: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
-    """List recent delegated runs globally or filtered by project path."""
+def list_project_runs(
+    project_path: str | None = None,
+    limit: int = 20,
+    light: bool = True,
+) -> list[dict[str, Any]]:
+    """List recent delegated runs globally or filtered by project path. Defaults to compact payloads (`light=True`, no `git_diff` and trimmed previews); pass `light=False` for full DB records."""
     db = HubDB()
     project_id = None
     if project_path:
         proj = db.upsert_project(project_path)
         project_id = proj["id"]
+    if light:
+        runs = db.list_runs_light(project_id=project_id, limit=limit)
+        return [_compact_run_for_list(r) for r in runs]
     return db.list_runs(project_id=project_id, limit=limit)
 
 

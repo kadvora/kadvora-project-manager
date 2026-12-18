@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .config import detect_providers, load_roster
+from .config import detect_providers, get_db_path, load_roster
 from .db import (
     ACTIVE_RUN_STATUSES_SET,
     FINAL_RESOLUTION_STATUSES,
@@ -29,9 +29,16 @@ from .db import (
     short_id,
     utc_now,
 )
-from .drivers import BaseDriver, ParsedEvent, RunSpec, get_driver
+from .drivers import (
+    BaseDriver,
+    ParsedEvent,
+    RunSpec,
+    apply_headless_worker_guardrail,
+    get_driver,
+)
 from .pricing import compute_cost
 from .security import build_isolated_child_env, get_or_create_auth_token
+from .server_ctl import ensure_server_running
 from .worktree import (
     WorktreeError,
     capture_worktree_diff,
@@ -639,6 +646,11 @@ def _prepare_delegation_unlocked(
         project_id=project["id"],
     )
     effective_prompt = f"{mission_prefix}{req.prompt}" if mission_prefix else req.prompt
+    effective_prompt = apply_headless_worker_guardrail(
+        effective_prompt,
+        is_readonly=(isolation == "readonly" or mode == "plan"),
+        is_api_driver=bool(driver.is_api_driver),
+    )
 
     child_env = build_isolated_child_env(
         provider_id=provider_id,
@@ -1237,6 +1249,8 @@ async def _stream_running_attempt(
     stalled_triggered = False
     saw_terminal_error = False
     last_event_was_error = False
+    last_substantive_kind = ""
+    pending_unanswered_tool = ""
     last_activity_ts = time.monotonic()
 
     t0 = time.monotonic()
@@ -1248,7 +1262,7 @@ async def _stream_running_attempt(
     last_live_flush_ts = t0
     last_flushed_session: str | None = resume_session_id
     last_flushed_metrics: tuple[int, int, int, float | None] = (0, 0, 0, None)
-    text_chunks: list[str] = []
+    text_turns: list[list[str]] = [[]]
     stream_text_buf: list[str] = []
     final_summary = ""
     error_lines: list[str] = []
@@ -1371,6 +1385,7 @@ async def _stream_running_attempt(
         nonlocal input_tokens, output_tokens, cached_tokens, reported_cost
         nonlocal captured_session_id, final_summary, final_status
         nonlocal last_activity_ts, saw_terminal_error, last_event_was_error
+        nonlocal last_substantive_kind, pending_unanswered_tool
         last_activity_ts = time.monotonic()
         if ev.session_id:
             captured_session_id = ev.session_id
@@ -1382,12 +1397,29 @@ async def _stream_running_attempt(
             cached_tokens = max(cached_tokens, ev.cached_tokens)
         if ev.cost_usd is not None:
             reported_cost = ev.cost_usd
+        if ev.kind in {"tool_call", "subagent_spawn"}:
+            if text_turns[-1]:
+                text_turns.append([])
+            tool_label = str((ev.payload or {}).get("tool") or ev.title or "tool")
+            pending_unanswered_tool = tool_label
+            last_substantive_kind = ev.kind
+        elif ev.kind == "tool_result":
+            if text_turns[-1]:
+                text_turns.append([])
+            pending_unanswered_tool = ""
+            last_substantive_kind = "tool_result"
         if ev.text_delta:
-            text_chunks.append(ev.text_delta)
+            text_turns[-1].append(ev.text_delta)
+            if ev.text_delta.strip():
+                pending_unanswered_tool = ""
+                last_substantive_kind = "text"
         if ev.final_summary:
             final_summary = ev.final_summary
+            if ev.final_summary.strip():
+                pending_unanswered_tool = ""
         if ev.is_error:
             last_event_was_error = True
+            last_substantive_kind = "error"
             error_lines.append(ev.title)
             payload_err = (ev.payload or {}).get("error")
             if isinstance(payload_err, str) and payload_err.strip() and payload_err.strip() != ev.title:
@@ -1637,12 +1669,28 @@ async def _stream_running_attempt(
             capture_worktree_diff, Path(worktree_path), base_commit=base_commit
         )
 
-    summary_text = final_summary or "".join(text_chunks).strip()
+    if final_summary:
+        summary_text = final_summary.strip()
+    else:
+        non_empty_turns = ["".join(seg).strip() for seg in text_turns if "".join(seg).strip()]
+        if (
+            len(non_empty_turns) >= 2
+            and len(non_empty_turns[-1]) >= 160
+            and all(len(prev) < 280 for prev in non_empty_turns[:-1])
+        ):
+            # Drop brief pre-tool narration (e.g. OpenCode "Una última comprobación:") when final report is substantive
+            summary_text = non_empty_turns[-1]
+        else:
+            summary_text = "\n\n".join(non_empty_turns)
     if len(summary_text) > 12_000:
         summary_text = summary_text[:12_000] + "\n... [resumen truncado]"
 
-    # Catch headless `agy` silent exit 0 when a tool requested interactive permission and aborted
-    # (catches partial intro text < 250 chars or error-ending turns, while preserving substantive recovered reports!)
+    # Catch headless `agy` silent exit 0 when a tool requested interactive permission (command OR mcp) or aborted
+    # immediately after an unanswered tool_call without producing a final response.
+    has_mcp_perm_error = any(
+        'required the "mcp" permission' in ln.lower() or "mcp permission" in ln.lower()
+        for ln in error_lines
+    )
     has_cmd_perm_error = any(
         'required the "command" permission' in ln.lower()
         or 'required the "shell" permission' in ln.lower()
@@ -1651,21 +1699,71 @@ async def _stream_running_attempt(
         for ln in error_lines
     )
     has_no_output_error = not summary_text and any("no output produced" in ln.lower() for ln in error_lines)
-    aborted_on_perm = has_cmd_perm_error and (len(summary_text) < 250 or last_event_was_error)
+    aborted_on_mcp_perm = has_mcp_perm_error and (len(summary_text) < 250 or last_event_was_error)
+    aborted_on_cmd_perm = has_cmd_perm_error and (len(summary_text) < 250 or last_event_was_error)
+    silent_unanswered_tool_abort = bool(
+        not final_summary.strip()
+        and pending_unanswered_tool
+        and last_substantive_kind in {"tool_call", "subagent_spawn"}
+        and len(summary_text) < 250
+    )
     if (
         final_status == "done"
         and provider_id == "agy"
         and exit_code == 0
-        and (aborted_on_perm or has_no_output_error)
+        and (aborted_on_mcp_perm or aborted_on_cmd_perm or has_no_output_error or silent_unanswered_tool_abort)
     ):
         final_status = "failed"
-        msg = (
-            "Antigravity headless abortó la tarea porque una herramienta pidió permiso "
-            "interactivo de comandos. Cambia el perfil del proyecto a `project_autonomous` (para worktrees) "
-            "o restringe la tarea a lectura de archivos si es `readonly`."
+        diff_hint = (
+            " Nota: el worktree conserva cambios en disco; inspecciona el diff antes de relanzar o descartar."
+            if diff_stat
+            else ""
         )
+        if aborted_on_mcp_perm or (silent_unanswered_tool_abort and "mcp" in pending_unanswered_tool.lower()):
+            msg = (
+                "Antigravity headless abortó la tarea porque una herramienta pidió permiso interactivo de MCP "
+                "(`call_mcp_tool`). Los workers headless no deben invocar herramientas MCP/Playwright; "
+                f"reserva la QA visual para el Director o un subagente QA.{diff_hint}"
+            )
+        elif aborted_on_cmd_perm:
+            if spec.isolation == "readonly":
+                msg = (
+                    "Antigravity headless abortó la tarea porque una herramienta pidió permiso interactivo de "
+                    "comandos en modo `readonly`. Restringe la tarea a lectura de archivos o usa `--isolation worktree`."
+                )
+            elif spec.autonomy_profile == "project_autonomous":
+                msg = (
+                    "Antigravity headless abortó la tarea porque una herramienta pidió permiso interactivo de "
+                    f"comandos bloqueado por sandbox/deny en `project_autonomous`.{diff_hint}"
+                )
+            else:
+                msg = (
+                    "Antigravity headless abortó la tarea porque una herramienta pidió permiso interactivo de "
+                    "comandos. Cambia el perfil del proyecto a `project_autonomous` (para worktrees) "
+                    f"o restringe la tarea a lectura de archivos si es `readonly`.{diff_hint}"
+                )
+        elif silent_unanswered_tool_abort:
+            msg = (
+                f"Antigravity headless abortó silenciosamente tras invocar '{pending_unanswered_tool}' "
+                f"sin respuesta ni informe final (posible permiso interactivo denegado en modo `{spec.isolation}`).{diff_hint}"
+            )
+        else:
+            msg = (
+                "Antigravity headless terminó sin producir salida (`no output produced`), "
+                f"habitualmente por un permiso interactivo denegado en modo `{spec.isolation}`.{diff_hint}"
+            )
         error_lines.append(msg)
-        await _db_call(hub_db.append_event, run_id, "error", msg[:160], {"stderr_tail": error_lines[-4:]})
+        await _db_call(
+            hub_db.append_event,
+            run_id,
+            "error",
+            msg[:160],
+            {
+                "stderr_tail": error_lines[-4:],
+                "unanswered_tool": pending_unanswered_tool or None,
+                "has_git_diff": bool(diff_stat),
+            },
+        )
 
     error_summary = "\n".join(error_lines[-12:]) if final_status in {"failed", "killed"} else ""
 
@@ -1771,6 +1869,13 @@ async def _stream_running_attempt(
                     "[Aviso de reintento automático 1/1: el intento anterior falló al solicitar un comando de terminal "
                     "en modo readonly headless. NO invoques comandos shell ni herramientas de terminal; lee archivos "
                     "directamente y entrega tu respuesta.]\n\n"
+                    + retry_prompt
+                )
+            elif triage.get("failure_category") == "headless_mcp_permission_denied":
+                retry_prompt = (
+                    "[Aviso de reintento automático 1/1: el intento anterior falló al invocar una herramienta MCP "
+                    "(`call_mcp_tool` / Playwright) en headless. NO invoques herramientas MCP; completa tu trabajo "
+                    "usando solo herramientas de archivos/terminal y entrega tu respuesta.]\n\n"
                     + retry_prompt
                 )
             retry_timeout = triage.get("suggested_timeout_seconds") or timeout_s
@@ -1980,18 +2085,51 @@ def _resolve_daemon_url(hub_url: str | None = None) -> str:
     return candidate
 
 
-def _verify_daemon_db_identity(base_url: str, *, db: HubDB) -> None:
-    """Verify the target Hub daemon is healthy AND connected to the exact same `db_id` (prevents test leaks)."""
+def _verify_daemon_db_identity(
+    base_url: str,
+    *,
+    db: HubDB,
+    auto_start: bool = True,
+) -> None:
+    """Verify the target Hub daemon is healthy AND connected to the exact same `db_id` (prevents test leaks).
+
+    When `auto_start=True` and the local loopback daemon is unreachable for the current default DB path,
+    attempts a single race-free `ensure_server_running()` boot before retrying `/api/health`.
+    """
     expected_db_id = db.get_db_id()
-    try:
+
+    def _probe_health() -> dict[str, Any]:
         resp = httpx.get(f"{base_url}/api/health", timeout=2.0)
         resp.raise_for_status()
-        health = resp.json()
+        return resp.json()
+
+    try:
+        health = _probe_health()
+    except (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError, OSError) as exc:
+        parsed = urlparse(base_url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 4310
+        same_default_db = db.db_path.resolve() == get_db_path().resolve()
+        can_boot = auto_start and same_default_db and host in {"127.0.0.1", "localhost"}
+        if not can_boot:
+            raise RuntimeError(
+                f"No hay un Hub daemon activo en {base_url} para ejecutar tareas en paralelo (`--async` / `wait=False`). "
+                "Arranca el servidor local con `pm start` y vuelve a intentarlo."
+            ) from exc
+        try:
+            ensure_server_running(host=host, port=port)
+            health = _probe_health()
+        except Exception as boot_exc:
+            raise RuntimeError(
+                f"No hay un Hub daemon activo en {base_url} y el auto-arranque falló ({boot_exc}). "
+                "Arranca el servidor local con `pm start` y vuelve a intentarlo."
+            ) from boot_exc
     except Exception as exc:
         raise RuntimeError(
             f"No hay un Hub daemon activo en {base_url} para ejecutar tareas en paralelo (`--async` / `wait=False`). "
             "Arranca el servidor local con `pm start` y vuelve a intentarlo."
         ) from exc
+
     remote_db_id = str(health.get("db_id") or "")
     if remote_db_id != expected_db_id:
         raise RuntimeError(
@@ -2325,11 +2463,51 @@ def _classify_failure(
     if any(
         token in combined
         for token in (
+            'required the "mcp" permission',
+            "mcp permission",
+            "permiso interactivo de mcp",
+            "call_mcp_tool",
+        )
+    ):
+        has_diff = bool(str(run.get("git_diff_stat") or "").strip())
+        if has_diff:
+            return {
+                "failure_category": "headless_mcp_permission_denied",
+                "recoverable": False,
+                "suggested_timeout_seconds": None,
+                "recommendation": (
+                    "El worker intentó usar una herramienta MCP (ej. Playwright) en headless tras editar archivos. "
+                    "El worktree conserva cambios en disco: revisa y verifica el diff existente en lugar de re-ejecutarlo "
+                    "desde cero, y cierra esta tarjeta con `resolve_failed_run` tras integrar."
+                ),
+                "rule_hint": (
+                    f"- **No invocar herramientas MCP en workers headless ({provider}/{model})**: "
+                    f"los workers delegados deben validar con tests/build en terminal y dejar Playwright/MCP al Director o subagente QA."
+                ),
+            }
+        return {
+            "failure_category": "headless_mcp_permission_denied",
+            "recoverable": True,
+            "suggested_timeout_seconds": None,
+            "recommendation": (
+                f"El worker intentó usar una herramienta MCP interactiva (`call_mcp_tool`) en headless. "
+                f"Relanza con `--supersedes {run_id}` indicando explícitamente que no invoque MCP/Playwright."
+            ),
+            "rule_hint": (
+                f"- **No invocar herramientas MCP en workers headless ({provider}/{model})**: "
+                f"los workers delegados deben evitar `call_mcp_tool`/Playwright en modo headless."
+            ),
+        }
+
+    if any(
+        token in combined
+        for token in (
             'required the "command" permission',
             'required the "shell" permission',
             'required the "write" permission',
             "no output produced",
             "permiso interactivo",
+            "abortó silenciosamente tras invocar",
             "auto-denied",
             "not allowed in plan mode",
         )
@@ -2346,6 +2524,21 @@ def _classify_failure(
                 "rule_hint": (
                     f"- **Evitar comandos de terminal en `--isolation readonly` ({provider}/{model})**: "
                     f"en headless `plan/readonly` los comandos se auto-deniegan; limitar el prompt a lectura de archivos o delegar en `worktree`."
+                ),
+            }
+        autonomy_now = str(run.get("autonomy_profile") or "").strip().lower()
+        if autonomy_now == "project_autonomous":
+            return {
+                "failure_category": "headless_permission_denied",
+                "recoverable": False,
+                "suggested_timeout_seconds": None,
+                "recommendation": (
+                    f"Permiso denegado en headless dentro de `project_autonomous` (regla de sandbox/deny o herramienta no cubierta por `command(*)`). "
+                    f"Revisa la última herramienta ejecutada, el diff parcial si existe y relanza acotando el comando con `--supersedes {run_id}`."
+                ),
+                "rule_hint": (
+                    f"- **Permisos headless en {run.get('role_name') or 'worker'} ({provider}/{model})**: "
+                    f"en `project_autonomous` solo están permitidos comandos seguros en el worktree; evitar herramientas interactivas o comandos denegados."
                 ),
             }
         return {

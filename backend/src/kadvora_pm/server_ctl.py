@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import os
 import re
 import shutil
@@ -288,6 +290,46 @@ def start_server(
         "url": f"http://{host}:{port}",
         "log_path": str(log_file),
     }
+
+
+def ensure_server_running(
+    *,
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+) -> dict[str, Any]:
+    """Ensure a healthy local Hub daemon is listening on `host:port` without racing concurrent callers."""
+    if _health_check(host, port):
+        return {
+            "running": True,
+            "healthy": True,
+            "started_now": False,
+            "url": f"http://{host}:{port}",
+        }
+
+    data_dir = get_data_dir()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = data_dir / f"hub-{port}.start.lock"
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            # Double-check after acquiring lock in case a parallel dispatch already booted the daemon
+            if _health_check(host, port):
+                return {
+                    "running": True,
+                    "healthy": True,
+                    "started_now": False,
+                    "url": f"http://{host}:{port}",
+                }
+            res = start_server(host=host, port=port, build=False, reload=False)
+            if not res.get("healthy"):
+                raise RuntimeError(
+                    f"El Hub daemon arrancó en http://{host}:{port} pero /api/health no respondió a tiempo."
+                )
+            res["started_now"] = True
+            return res
+        finally:
+            with contextlib.suppress(OSError):
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
 def server_status(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> dict[str, Any]:

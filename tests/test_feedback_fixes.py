@@ -45,13 +45,18 @@ def test_driver_autonomy_profiles_for_agy_codex_and_claude() -> None:
     settings_obj = json.loads(cmd_auto[cmd_auto.index("--settings") + 1])
     assert "command(*)" in settings_obj["permissions"]["allow"]
     assert any("git push --force" in rule for rule in settings_obj["permissions"]["deny"])
+    assert "mcp(*)" in settings_obj["permissions"]["deny"]
 
-    # 2. readonly ALWAYS stays strictly --mode plan --sandbox without command(*) allow
+    # 2. readonly ALWAYS stays strictly --mode plan --sandbox with explicit deny (no allow!)
     cmd_ro = agy.build_command(_spec("agy", autonomy_profile="full_auto", isolation="readonly"))
     assert cmd_ro[cmd_ro.index("--mode") + 1] == "plan"
     assert "--sandbox" in cmd_ro
     assert "--dangerously-skip-permissions" not in cmd_ro
-    assert "--settings" not in cmd_ro
+    assert "--settings" in cmd_ro
+    ro_settings = json.loads(cmd_ro[cmd_ro.index("--settings") + 1])
+    assert "allow" not in ro_settings["permissions"]
+    assert "command(*)" in ro_settings["permissions"]["deny"]
+    assert "mcp(*)" in ro_settings["permissions"]["deny"]
 
     # 3. supervised + worktree stays --mode accept-edits --sandbox
     cmd_sup = agy.build_command(_spec("agy", autonomy_profile="supervised", isolation="worktree"))

@@ -25,6 +25,18 @@ IRREVERSIBLE_COMMAND_DENY_RULES = [
     "command(dd if=*)",
 ]
 
+# Explicit deny rules for headless `readonly` runs so disallowed tools return a clean denial instead of aborting
+READONLY_PERMISSION_DENY_RULES = [
+    "command(*)",
+    "mcp(*)",
+]
+
+# Deny interactive MCP tool prompts in default headless worktree/supervised workers
+PROJECT_AUTONOMOUS_DENY_RULES = [
+    *IRREVERSIBLE_COMMAND_DENY_RULES,
+    "mcp(*)",
+]
+
 
 class AgyDriver(BaseDriver):
     provider_id = "agy"
@@ -67,6 +79,15 @@ class AgyDriver(BaseDriver):
         if is_readonly:
             if spec.sandbox:
                 cmd.append("--sandbox")
+            cmd.extend(
+                [
+                    "--settings",
+                    json.dumps(
+                        {"permissions": {"deny": READONLY_PERMISSION_DENY_RULES}},
+                        separators=(",", ":"),
+                    ),
+                ]
+            )
         elif autonomy == "full_auto":
             cmd.append("--dangerously-skip-permissions")
             cmd.extend(
@@ -85,7 +106,7 @@ class AgyDriver(BaseDriver):
                         {
                             "permissions": {
                                 "allow": ["command(*)"],
-                                "deny": IRREVERSIBLE_COMMAND_DENY_RULES,
+                                "deny": PROJECT_AUTONOMOUS_DENY_RULES,
                             }
                         },
                         separators=(",", ":"),
@@ -96,6 +117,12 @@ class AgyDriver(BaseDriver):
             # supervised
             if spec.sandbox:
                 cmd.append("--sandbox")
+            cmd.extend(
+                [
+                    "--settings",
+                    json.dumps({"permissions": {"deny": ["mcp(*)"]}}, separators=(",", ":")),
+                ]
+            )
 
         if spec.resume_session_id:
             cmd.extend(["--conversation", spec.resume_session_id])

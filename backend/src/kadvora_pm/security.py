@@ -390,5 +390,23 @@ def build_isolated_child_env(
     # Never propagate forged PM_MAX_* override vars to child processes
     child_env.pop("PM_MAX_DEPTH", None)
     child_env.pop("PM_MAX_RUNS_PER_TREE", None)
+
+    # Inject common user-local runtime toolchains (fnm Node/npm + ~/.local/bin) when present on disk
+    # so isolated worktree workers never waste turns probing non-interactive shell PATHs.
+    home = Path.home()
+    extra_bins = [
+        home / ".local" / "share" / "fnm" / "aliases" / "default" / "bin",
+        home / ".local" / "bin",
+    ]
+    current_path = child_env.get("PATH", "")
+    path_parts = [p for p in current_path.split(os.pathsep) if p]
+    append_bins: list[str] = []
+    for candidate in extra_bins:
+        cand_str = str(candidate)
+        if candidate.is_dir() and cand_str not in path_parts and cand_str not in append_bins:
+            append_bins.append(cand_str)
+    if append_bins:
+        child_env["PATH"] = os.pathsep.join([*path_parts, *append_bins])
+
     child_env.update(pm_vars)
     return child_env

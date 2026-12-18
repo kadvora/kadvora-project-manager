@@ -7,10 +7,12 @@ from typing import Any
 from ..config import CLI_BINARIES, load_roster
 from .agy import AgyDriver
 from .base import (
+    HEADLESS_WORKER_GUARDRAIL_MARKER,
     READONLY_HEADLESS_GUARDRAIL_MARKER,
     BaseDriver,
     ParsedEvent,
     RunSpec,
+    apply_headless_worker_guardrail,
     apply_readonly_headless_guardrail,
 )
 from .claude import ClaudeDriver
@@ -97,11 +99,13 @@ def get_driver(provider: str, roster: dict[str, Any] | None = None) -> BaseDrive
 __all__ = [
     "BaseDriver",
     "DRIVERS",
+    "HEADLESS_WORKER_GUARDRAIL_MARKER",
     "OpenAICompatDriver",
     "OpenRouterDriver",
     "ParsedEvent",
     "READONLY_HEADLESS_GUARDRAIL_MARKER",
     "RunSpec",
+    "apply_headless_worker_guardrail",
     "apply_readonly_headless_guardrail",
     "get_driver",
 ]

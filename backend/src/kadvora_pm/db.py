@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS runs (
     cost_source TEXT NOT NULL DEFAULT 'unknown',
     duration_ms INTEGER NOT NULL DEFAULT 0,
     started_at TEXT NOT NULL,
+    execution_started_at TEXT,
     finished_at TEXT,
     summary TEXT NOT NULL DEFAULT '',
     git_diff_stat TEXT NOT NULL DEFAULT '',
@@ -438,7 +439,7 @@ _RUN_LIGHT_SELECT = """
     r.worktree_path, r.branch_name, r.pid, r.pid_starttime, r.exit_code,
     r.input_tokens, r.output_tokens, r.cached_tokens,
     r.cost_usd, r.estimated_equivalent_usd, r.cost_source,
-    r.duration_ms, r.started_at, r.finished_at,
+    r.duration_ms, r.started_at, r.execution_started_at, r.finished_at,
     SUBSTR(r.summary, 1, 600) AS summary,
     r.git_diff_stat, '' AS git_diff, r.error_message,
     r.kanban_column, r.archived_from_office, r.updated_at, r.max_budget_usd,
@@ -571,6 +572,8 @@ class HubDB:
                 conn.execute("ALTER TABLE runs ADD COLUMN owner_pid INTEGER")
             if "owner_starttime" not in run_cols:
                 conn.execute("ALTER TABLE runs ADD COLUMN owner_starttime TEXT")
+            if "execution_started_at" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN execution_started_at TEXT")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_updated ON runs(updated_at)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_supersedes ON runs(supersedes_run_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_resolution ON runs(resolution_status)")
@@ -651,6 +654,18 @@ class HubDB:
                 d["auto_triage"] = None
         else:
             d.setdefault("auto_triage", None)
+        d.setdefault("execution_started_at", None)
+        queued_ms = 0
+        started_raw = d.get("started_at")
+        exec_started_raw = d.get("execution_started_at")
+        if isinstance(started_raw, str) and started_raw and isinstance(exec_started_raw, str) and exec_started_raw:
+            try:
+                dt_start = datetime.fromisoformat(started_raw)
+                dt_exec = datetime.fromisoformat(exec_started_raw)
+                queued_ms = max(0, int((dt_exec - dt_start).total_seconds() * 1000))
+            except ValueError:
+                queued_ms = 0
+        d["queued_duration_ms"] = queued_ms
         return d
 
     def upsert_project(self, root_path: str | Path, name: str | None = None) -> dict[str, Any]:
@@ -826,6 +841,7 @@ class HubDB:
             "cost_source": str(data.get("cost_source", "unknown")),
             "duration_ms": int(data.get("duration_ms", 0)),
             "started_at": now,
+            "execution_started_at": data.get("execution_started_at"),
             "finished_at": data.get("finished_at"),
             "summary": str(data.get("summary", "")),
             "git_diff_stat": str(data.get("git_diff_stat", "")),
@@ -897,6 +913,7 @@ class HubDB:
             "estimated_equivalent_usd",
             "cost_source",
             "duration_ms",
+            "execution_started_at",
             "finished_at",
             "summary",
             "git_diff_stat",
@@ -950,6 +967,7 @@ class HubDB:
             "estimated_equivalent_usd",
             "cost_source",
             "duration_ms",
+            "execution_started_at",
             "finished_at",
             "summary",
             "git_diff_stat",
@@ -1704,6 +1722,7 @@ class HubDB:
                 "cost_source": str(data.get("cost_source", "unknown")),
                 "duration_ms": int(data.get("duration_ms", 0)),
                 "started_at": now,
+                "execution_started_at": data.get("execution_started_at"),
                 "finished_at": data.get("finished_at"),
                 "summary": str(data.get("summary", "")),
                 "git_diff_stat": str(data.get("git_diff_stat", "")),
@@ -1900,6 +1919,7 @@ class HubDB:
         clean = {k: v for k, v in (updates or {}).items() if k in allowed}
         now_iso = utc_now()
         clean["status"] = "running"
+        clean["execution_started_at"] = now_iso
         clean["updated_at"] = now_iso
         clean["last_activity_at"] = now_iso
         assignments = ", ".join(f"{k} = ?" for k in clean)
@@ -2817,6 +2837,7 @@ class HubDB:
                 "prompt": prompt.strip() or task_title.strip(),
                 "command_preview": f"[{preview_tag}] {raw_role} · {task_title.strip()[:120]}",
                 "status": "running",
+                "execution_started_at": utc_now(),
                 "branch_name": branch_name,
                 "kanban_column": kanban_column,
                 "origin": clean_origin,

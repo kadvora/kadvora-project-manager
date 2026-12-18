@@ -37,6 +37,7 @@ import {
   formatUsageSummaryLine,
   getProviderTheme,
 } from "../officeData";
+import { isActiveRunStatus } from "../officeLayout";
 import type {
   AgentMessage,
   BoardEntry,
@@ -174,28 +175,26 @@ export function formatFailureCategoryLabel(category?: string, lang: Lang = "es")
   }
 }
 
+const SYSTEM_COLUMN_SLUGS = new Set(["queued", "running", "attention", "done"]);
+
 export function resolveRunColumnSlug(run: RunRecord, validSlugs: Set<string>): string {
   if (isRunResolvedFailure(run)) {
     return "resolved";
   }
   const isFailedOrKilled = run.status === "failed" || run.status === "killed";
-  // Active running tasks must never stay visually trapped in terminal system columns (`done` / `attention`)
-  if (
-    run.status === "running" &&
-    (run.kanban_column === "done" || run.kanban_column === "attention")
-  ) {
-    return "running";
-  }
+  // Unresolved failures/kills must always surface in Error / Review even if previously placed in a custom column
+  if (isFailedOrKilled) return "attention";
+  // Custom user/director columns override placement; system columns are ALWAYS derived from run.status
+  // so runs never remain visually trapped in `queued` or `running` after transitioning states.
   if (
     run.kanban_column &&
     validSlugs.has(run.kanban_column) &&
-    !(isFailedOrKilled && run.kanban_column === "done")
+    !SYSTEM_COLUMN_SLUGS.has(run.kanban_column)
   ) {
     return run.kanban_column;
   }
-  if (run.status === "queued") return "queued";
+  if (run.status === "queued" || run.status === "starting") return "queued";
   if (run.status === "running") return "running";
-  if (isFailedOrKilled) return "attention";
   return "done";
 }
 
@@ -987,14 +986,14 @@ export function MissionControl({
 
                           {/* Move card to any column (disabled for resolved historical cards; failed/killed cannot move to 'done') */}
                           {!isResolvedColumn && !isResolved && (() => {
-                            const isFailedOrKilled = run.status === "failed" || run.status === "killed";
+                            const customTargets = displayColumns.filter(
+                              (c) => !c.is_system && !SYSTEM_COLUMN_SLUGS.has(c.slug),
+                            );
+                            if (customTargets.length === 0) return null;
                             const selectVal =
-                              isFailedOrKilled && run.kanban_column === "done"
-                                ? "auto"
-                                : run.kanban_column || "auto";
-                            const moveTargets = isFailedOrKilled
-                              ? displayColumns.filter((c) => c.slug !== "done")
-                              : displayColumns;
+                              run.kanban_column && !SYSTEM_COLUMN_SLUGS.has(run.kanban_column)
+                                ? run.kanban_column
+                                : "auto";
                             return (
                               <div className="mt-2.5 flex items-center gap-2 border-t border-[var(--ui-border)] pt-2.5">
                                 <ArrowRightLeft className="h-3.5 w-3.5 shrink-0 text-[var(--ui-text-muted)]" />
@@ -1006,7 +1005,7 @@ export function MissionControl({
                                   className="ui-input w-full px-2.5 py-1.5 text-xs"
                                 >
                                   <option value="auto">{t("kanban.moveAuto")}</option>
-                                  {moveTargets.map((targetCol) => (
+                                  {customTargets.map((targetCol) => (
                                     <option key={targetCol.slug} value={targetCol.slug}>
                                       → {localizeKanbanColumn(targetCol, lang).title}
                                     </option>
@@ -1017,7 +1016,7 @@ export function MissionControl({
                           })()}
 
                           {/* Inline quick action per status */}
-                          {run.status === "running" && (
+                          {isActiveRunStatus(run.status) && (
                             <div className="mt-2.5">
                               {!isConfirming ? (
                                 <button
@@ -1058,7 +1057,7 @@ export function MissionControl({
                             const hasLiveRetry = Boolean(
                               run.resolution_status === "retried" &&
                                 subRun &&
-                                (subRun.status === "running" || subRun.status === "queued" || subRun.status === "done"),
+                                (isActiveRunStatus(subRun.status) || subRun.status === "done"),
                             );
                             return (
                               <div className="mt-2.5 space-y-2 border-t border-[var(--ui-border)] pt-2.5">
@@ -1220,7 +1219,7 @@ export function MissionControl({
                           onClick={() => onSelectRun(run)}
                           className="flex flex-1 flex-wrap items-center gap-2.5 text-left text-sm"
                         >
-                          {run.status === "running" ? (
+                          {run.status === "running" || run.status === "starting" ? (
                             <Loader2 className="h-4 w-4 animate-spin text-[var(--sem-info-text)]" />
                           ) : run.status === "done" ? (
                             <CheckCircle2 className="h-4 w-4 text-[var(--sem-ok-text)]" />

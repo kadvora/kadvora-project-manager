@@ -66,6 +66,11 @@ if [[ -x "$ROOT_DIR/.venv/bin/uvicorn" ]]; then
   UVICORN_CMD=("$ROOT_DIR/.venv/bin/uvicorn")
 fi
 
+# Strip any inherited PM_* worker orchestration vars so the Hub daemon starts clean
+for pm_var in $(compgen -e PM_ || true); do
+  unset "$pm_var"
+done
+
 echo "[kadvora-pm] Starting Kadvora Agent Hub on http://${HOST}:${PORT}"
 if [[ -n "$RELOAD_FLAG" ]]; then
   exec "${UVICORN_CMD[@]}" kadvora_pm.api:app \

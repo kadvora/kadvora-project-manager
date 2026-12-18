@@ -227,7 +227,7 @@ export function Office2D({
     const modelId = chosenProvider?.default_model || "gemini-4-neon-high";
     const modelLabel = formatModelName(modelId, providerId);
     const activeWorkers = targetActors.filter(
-      (a) => a.status === "running" || a.status === "meeting",
+      (a) => a.status === "running" || a.status === "starting" || a.status === "meeting",
     ).length;
 
     return {
@@ -413,8 +413,12 @@ export function Office2D({
     return () => window.clearInterval(timer);
   }, [activeCount]);
   const meetingCount = targetActors.filter((a) => a.zone === "meeting").length;
-  const securityActive = targetActors.some((a) => a.zone === "security" && a.status === "running");
-  const qaActive = targetActors.some((a) => a.zone === "qa" && a.status === "running");
+  const securityActive = targetActors.some(
+    (a) => a.zone === "security" && (a.status === "running" || a.status === "starting"),
+  );
+  const qaActive = targetActors.some(
+    (a) => a.zone === "qa" && (a.status === "running" || a.status === "starting"),
+  );
 
   async function handleChangeAutonomy(nextProfile: string) {
     if (!activeProjectObj) return;
@@ -674,7 +678,7 @@ export function Office2D({
                         walking={pos.walking}
                         stepPhase={pos.stepPhase}
                         facing={pos.facing}
-                        working={actor.status === "running" || actor.status === "meeting"}
+                        working={actor.status === "running" || actor.status === "starting" || actor.status === "meeting"}
                         inLounge={actor.zone === "lounge"}
                         isError={actor.status === "failed" || actor.status === "killed"}
                         isMeeting={actor.zone === "meeting"}
@@ -1127,20 +1131,24 @@ export function Office2D({
                             ? "tone-accent"
                             : status === "done"
                               ? "tone-ok"
-                              : "tone-info"
+                              : status === "queued"
+                                ? "tone-neutral"
+                                : "tone-info"
                       }`}
                     >
                       {zone === "meeting"
                         ? t("office.card.meeting")
                         : status === "running"
                           ? t("status.running")
-                          : status === "done"
-                            ? t("status.done")
-                            : status === "failed"
-                              ? t("office.card.blockedReview")
-                              : status === "killed"
-                                ? t("status.killed")
-                                : t("status.queued")}
+                          : status === "starting"
+                            ? t("status.starting")
+                            : status === "done"
+                              ? t("status.done")
+                              : status === "failed"
+                                ? t("office.card.blockedReview")
+                                : status === "killed"
+                                  ? t("status.killed")
+                                  : t("status.queued")}
                     </span>
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-xs">

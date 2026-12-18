@@ -4,6 +4,7 @@ import { api } from "../api";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import { useI18n } from "../i18n";
 import { formatProviderShortLabel, getProviderTheme } from "../officeData";
+import { isActiveRunStatus } from "../officeLayout";
 import type { ProjectRecord, ProviderStatus, RunRecord } from "../types";
 
 export interface HirePreset {
@@ -61,11 +62,13 @@ export function DelegateModal({
   const [supersedesRunId, setSupersedesRunId] = useState<string | null>(null);
   const [autonomyProfile, setAutonomyProfile] = useState<string>("project_autonomous");
   const [busy, setBusy] = useState(false);
+  const [hydratingPrompt, setHydratingPrompt] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const submittingRef = useRef(false);
   const initKeyRef = useRef<string | null>(null);
+  const promptEditedRef = useRef(false);
   const dialogRef = useRef<HTMLFormElement | null>(null);
   useModalFocusTrap(dialogRef, open);
 
@@ -73,6 +76,7 @@ export function DelegateModal({
     abortRef.current?.abort();
     abortRef.current = null;
     submittingRef.current = false;
+    promptEditedRef.current = false;
     setBusy(false);
     setError(null);
     onClose();
@@ -85,6 +89,7 @@ export function DelegateModal({
       submittingRef.current = false;
       initKeyRef.current = null;
       setBusy(false);
+      setHydratingPrompt(false);
       return;
     }
 
@@ -126,7 +131,9 @@ export function DelegateModal({
     initKeyRef.current = nextInitKey;
 
     submittingRef.current = false;
+    promptEditedRef.current = false;
     setBusy(false);
+    setHydratingPrompt(false);
     setError(null);
     setCustomPathMode(false);
     setModelFilter("");
@@ -144,6 +151,7 @@ export function DelegateModal({
         "project_autonomous",
     );
 
+    let active = true;
     if (seedRun) {
       const seedProv = providers.find((p) => p.id === seedRun.provider);
       if (seedProv) {
@@ -154,7 +162,7 @@ export function DelegateModal({
       setTaskTitle(seedRun.task_title);
       setPrompt(seedRun.prompt);
       setRoleName(seedRun.role_name || "worker");
-      const isSeedActive = seedRun.status === "running" || seedRun.status === "queued";
+      const isSeedActive = isActiveRunStatus(seedRun.status);
       // Never inherit `inplace` when replacing an active/stuck run (force safe `worktree` isolation)
       const safeIsolation =
         isSeedActive && seedRun.isolation === "inplace"
@@ -170,8 +178,7 @@ export function DelegateModal({
         !isClosedRes &&
         (seedRun.status === "failed" ||
           seedRun.status === "killed" ||
-          seedRun.status === "running" ||
-          seedRun.status === "queued");
+          isActiveRunStatus(seedRun.status));
       setSupersedesRunId(canSupersedeSeed ? seedRun.id : null);
       const suggestedTimeout = seedRun.auto_triage?.suggested_timeout_seconds;
       setTimeoutInput(
@@ -179,6 +186,27 @@ export function DelegateModal({
           ? String(suggestedTimeout)
           : "",
       );
+
+      // Hydrate full untruncated prompt from detail endpoint when retrying from lightweight SSE run list
+      const mayBeTruncated = (seedRun.prompt || "").length >= 290;
+      if (mayBeTruncated) {
+        setHydratingPrompt(true);
+      }
+      api
+        .getRunDetail(seedRun.id)
+        .then((res) => {
+          if (active && !promptEditedRef.current && res?.run?.prompt) {
+            setPrompt(res.run.prompt);
+          }
+        })
+        .catch((err) => {
+          if (active && mayBeTruncated) {
+            setError(err instanceof Error ? err.message : t("inspector.errorLoadDetail"));
+          }
+        })
+        .finally(() => {
+          if (active) setHydratingPrompt(false);
+        });
     } else if (hirePreset) {
       const preferred =
         providers.find((p) => p.id === hirePreset.provider && p.available) ||
@@ -209,6 +237,9 @@ export function DelegateModal({
       setSupersedesRunId(null);
       setTimeoutInput("");
     }
+    return () => {
+      active = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, seedRunId, hirePresetKey, selectedProjectId]);
 
@@ -359,7 +390,7 @@ export function DelegateModal({
           {supersedesRunId && (
             <div
               className={`rounded-xl px-3.5 py-2.5 text-xs space-y-1.5 ${
-                seedRun && (seedRun.status === "running" || seedRun.status === "queued")
+                seedRun && isActiveRunStatus(seedRun.status)
                   ? "tone-danger"
                   : "tone-accent"
               }`}
@@ -368,7 +399,7 @@ export function DelegateModal({
                 <span className="inline-flex items-center gap-1.5 font-semibold">
                   <Link2 className="h-3.5 w-3.5 shrink-0" />
                   {t("delegate.supersedesPrefix")} <code className="font-mono">{supersedesRunId}</code>
-                  {seedRun && (seedRun.status === "running" || seedRun.status === "queued") && (
+                  {seedRun && isActiveRunStatus(seedRun.status) && (
                     <span>{t("delegate.supersedesActiveHint")}</span>
                   )}
                 </span>
@@ -381,7 +412,7 @@ export function DelegateModal({
                 </button>
               </div>
               <p className="opacity-90 leading-relaxed">
-                {seedRun && (seedRun.status === "running" || seedRun.status === "queued")
+                {seedRun && isActiveRunStatus(seedRun.status)
                   ? t("delegate.supersedesActiveDesc")
                   : t("delegate.supersedesFailedDesc")}
               </p>
@@ -672,9 +703,14 @@ export function DelegateModal({
             <textarea
               required
               rows={4}
+              readOnly={hydratingPrompt}
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder={t("delegate.promptPlaceholder")}
+              onChange={(e) => {
+                if (hydratingPrompt) return;
+                promptEditedRef.current = true;
+                setPrompt(e.target.value);
+              }}
+              placeholder={hydratingPrompt ? t("common.loading") : t("delegate.promptPlaceholder")}
               className="ui-input w-full p-3"
             />
           </label>
@@ -682,7 +718,7 @@ export function DelegateModal({
 
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-[var(--ui-border)] bg-[var(--ui-surface-2)] px-5 py-3.5">
           <span className="text-xs text-[var(--ui-text-muted)]">
-            {t("delegate.footerHint")}
+            {hydratingPrompt ? t("common.loading") : t("delegate.footerHint")}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -694,7 +730,7 @@ export function DelegateModal({
             </button>
             <button
               type="submit"
-              disabled={busy || providerUnavailable}
+              disabled={busy || hydratingPrompt || providerUnavailable}
               className="ui-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm"
             >
               <Play className="h-4 w-4" />

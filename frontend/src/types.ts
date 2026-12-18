@@ -75,7 +75,7 @@ export interface RunRecord {
   task_title: string;
   prompt: string;
   command_preview: string;
-  status: "queued" | "running" | "done" | "failed" | "killed";
+  status: "queued" | "starting" | "running" | "done" | "failed" | "killed";
   base_branch: string | null;
   base_commit: string | null;
   worktree_path: string | null;

@@ -49,7 +49,7 @@ import type {
 import { QuotaCardsGrid } from "./CostsView";
 import type { HirePreset } from "./DelegateModal";
 import { HorizontalScrollRail } from "./HorizontalScrollRail";
-import { classifyRunDepartment } from "../officeLayout";
+import { classifyRunDepartment, getRunStatusTone } from "../officeLayout";
 import { resolveRunColumnSlug } from "./MissionControl";
 
 export type OfficeHotspotKind =
@@ -249,6 +249,8 @@ export function OfficePopupModal({
     switch (r.status) {
       case "running":
         return t("status.running");
+      case "starting":
+        return t("status.starting");
       case "done":
         return t("status.done");
       case "failed":
@@ -621,15 +623,7 @@ export function OfficePopupModal({
                                 </div>
                               </div>
                               <span
-                                className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                                  r.status === "done"
-                                    ? "tone-ok"
-                                    : r.status === "running"
-                                      ? "tone-info"
-                                      : r.resolution_status === "superseded" || r.resolution_status === "dismissed"
-                                        ? "tone-neutral"
-                                        : "tone-danger"
-                                }`}
+                                className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${getRunStatusTone(r)}`}
                               >
                                 {formatPopupRunStatus(r)}
                               </span>
@@ -757,15 +751,7 @@ export function OfficePopupModal({
                                 </div>
                               </div>
                               <span
-                                className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                                  r.status === "done"
-                                    ? "tone-ok"
-                                    : r.status === "running"
-                                      ? "tone-info"
-                                      : r.resolution_status === "superseded" || r.resolution_status === "dismissed"
-                                        ? "tone-neutral"
-                                        : "tone-danger"
-                                }`}
+                                className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${getRunStatusTone(r)}`}
                               >
                                 {formatPopupRunStatus(r)}
                               </span>

@@ -40,10 +40,10 @@ export function getLocalAuthToken(): string {
   return viteEnv?.VITE_KADVORA_TOKEN?.trim() || "";
 }
 
-async function req<T>(
+async function reqWithResponse<T>(
   url: string,
   init?: RequestInit & { timeoutMs?: number },
-): Promise<T> {
+): Promise<{ data: T; response: Response }> {
   const { timeoutMs, signal: externalSignal, ...fetchInit } = init || {};
   const controller = new AbortController();
   let timedOut = false;
@@ -86,7 +86,8 @@ async function req<T>(
       }
       throw new Error(detail);
     }
-    return (await res.json()) as T;
+    const data = (await res.json()) as T;
+    return { data, response: res };
   } catch (err) {
     const dict = getCurrentLang() === "en" ? EN_COMMON : ES_COMMON;
     if (timedOut) {
@@ -100,6 +101,14 @@ async function req<T>(
     if (timer !== null) window.clearTimeout(timer);
     if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
   }
+}
+
+async function req<T>(
+  url: string,
+  init?: RequestInit & { timeoutMs?: number },
+): Promise<T> {
+  const { data } = await reqWithResponse<T>(url, init);
+  return data;
 }
 
 const httpApi = {
@@ -151,9 +160,25 @@ const httpApi = {
       rootRunId ? `/api/board?root_run_id=${encodeURIComponent(rootRunId)}` : "/api/board",
     ),
   getRuns: (projectId?: string) =>
-    req<RunRecord[]>(projectId ? `/api/runs?project_id=${encodeURIComponent(projectId)}` : "/api/runs"),
+    req<RunRecord[]>(
+      projectId
+        ? `/api/runs?light=true&project_id=${encodeURIComponent(projectId)}`
+        : "/api/runs?light=true",
+    ),
+  getRunsWithRevision: async (projectId?: string) => {
+    const url = projectId
+      ? `/api/runs?light=true&project_id=${encodeURIComponent(projectId)}`
+      : "/api/runs?light=true";
+    const { data, response } = await reqWithResponse<RunRecord[]>(url);
+    const revHeader = response.headers.get("X-Hub-Revision");
+    const epochHeader = response.headers.get("X-Hub-Epoch") || "";
+    const parsed = revHeader ? Number.parseInt(revHeader, 10) : 0;
+    return { runs: data, revision: Number.isFinite(parsed) ? parsed : 0, epoch: epochHeader };
+  },
   getRunDetail: (runId: string) =>
-    req<{ run: RunRecord; events: RunEvent[] }>(`/api/runs/${encodeURIComponent(runId)}`),
+    req<{ run: RunRecord; events: RunEvent[] }>(`/api/runs/${encodeURIComponent(runId)}`, {
+      timeoutMs: 10000,
+    }),
   createRun: (
     payload: {
       provider: string;

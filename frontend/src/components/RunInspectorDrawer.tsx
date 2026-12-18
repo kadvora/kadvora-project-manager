@@ -35,6 +35,7 @@ import {
   formatUsageSummaryLine,
   getProviderTheme,
 } from "../officeData";
+import { isActiveRunStatus } from "../officeLayout";
 import type {
   DiffPreviewResponse,
   PostMortemReport,
@@ -86,8 +87,12 @@ export function RunInspectorDrawer({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const loadedRunIdRef = useRef<string | null>(null);
-  const lastPollTsRef = useRef<number>(0);
+  const activeRunIdRef = useRef<string | null>(null);
+  const inFlightRef = useRef<boolean>(false);
+  const dirtyRef = useRef<boolean>(false);
+  const lastCompletedTsRef = useRef<number>(0);
+  const cooldownTimerRef = useRef<number | null>(null);
+  const detailReqSeqRef = useRef<number>(0);
   const diffReqSeqRef = useRef<number>(0);
 
   useModalFocusTrap(dialogRef, Boolean(run));
@@ -101,7 +106,68 @@ export function RunInspectorDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [run, onClose]);
 
+  const fetchRunDetailSingleFlight = (targetRunId: string, immediate = false) => {
+    if (activeRunIdRef.current !== targetRunId) return;
+    if (inFlightRef.current) {
+      dirtyRef.current = true;
+      return;
+    }
+    const elapsed = Date.now() - lastCompletedTsRef.current;
+    const minIntervalMs = 1200;
+    if (!immediate && lastCompletedTsRef.current > 0 && elapsed < minIntervalMs) {
+      if (cooldownTimerRef.current === null) {
+        const waitMs = Math.max(50, minIntervalMs - elapsed);
+        cooldownTimerRef.current = window.setTimeout(() => {
+          cooldownTimerRef.current = null;
+          if (activeRunIdRef.current === targetRunId) {
+            fetchRunDetailSingleFlight(targetRunId, true);
+          }
+        }, waitMs);
+      }
+      return;
+    }
+    if (cooldownTimerRef.current !== null) {
+      window.clearTimeout(cooldownTimerRef.current);
+      cooldownTimerRef.current = null;
+    }
+    inFlightRef.current = true;
+    dirtyRef.current = false;
+    const reqSeq = ++detailReqSeqRef.current;
+    api
+      .getRunDetail(targetRunId)
+      .then((res) => {
+        if (detailReqSeqRef.current !== reqSeq || activeRunIdRef.current !== targetRunId) return;
+        setDetail(res.run);
+        setEvents(res.events);
+        if (res.run.auto_triage?.suggested_rule_snippet) {
+          setRuleDraft((prev) => prev || res.run.auto_triage?.suggested_rule_snippet || "");
+        }
+      })
+      .catch((err) => {
+        if (detailReqSeqRef.current !== reqSeq || activeRunIdRef.current !== targetRunId) return;
+        setError(err instanceof Error ? err.message : t("inspector.errorLoadDetail"));
+      })
+      .finally(() => {
+        if (detailReqSeqRef.current !== reqSeq || activeRunIdRef.current !== targetRunId) return;
+        inFlightRef.current = false;
+        lastCompletedTsRef.current = Date.now();
+        if (dirtyRef.current) {
+          dirtyRef.current = false;
+          fetchRunDetailSingleFlight(targetRunId, false);
+        }
+      });
+  };
+
   useEffect(() => {
+    detailReqSeqRef.current += 1;
+    activeRunIdRef.current = run?.id ?? null;
+    inFlightRef.current = false;
+    dirtyRef.current = false;
+    lastCompletedTsRef.current = 0;
+    if (cooldownTimerRef.current !== null) {
+      window.clearTimeout(cooldownTimerRef.current);
+      cooldownTimerRef.current = null;
+    }
     setDetail(run);
     setTab("stream");
     setResumePrompt("");
@@ -120,9 +186,16 @@ export function RunInspectorDrawer({
     setExpandedDiffFiles(new Set());
     setSquashMerge(false);
     setTreeBudget(null);
-    loadedRunIdRef.current = null;
-    lastPollTsRef.current = 0;
     diffReqSeqRef.current += 1;
+    if (run?.id) {
+      fetchRunDetailSingleFlight(run.id, true);
+    }
+    return () => {
+      if (cooldownTimerRef.current !== null) {
+        window.clearTimeout(cooldownTimerRef.current);
+        cooldownTimerRef.current = null;
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run?.id]);
 
@@ -167,53 +240,33 @@ export function RunInspectorDrawer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run?.id, tab]);
 
+  // Single-flight coalesced refresh on SSE ticks: never cancels an in-flight getRunDetail
+  // for the same run, avoids starvation, and refreshes immediately on terminal/resolution transitions.
   useEffect(() => {
     if (!run) return;
-    const isInitialLoad = loadedRunIdRef.current !== run.id;
-    const isActiveRun = run.status === "running" || detail?.status === "running";
+    const isActiveRun =
+      isActiveRunStatus(run.status) || Boolean(detail && isActiveRunStatus(detail.status));
     const statusChanged = Boolean(detail && detail.id === run.id && detail.status !== run.status);
-    const resolutionChanged =
+    const resolutionChanged = Boolean(
       detail &&
-      detail.id === run.id &&
-      (detail.resolution_status !== run.resolution_status ||
-        detail.superseded_by_run_id !== run.superseded_by_run_id ||
-        detail.auto_postmortem_done !== run.auto_postmortem_done ||
-        detail.merged_at !== run.merged_at);
-    const now = Date.now();
-    // Never skip terminal status transitions or resolution changes due to throttle
-    if (
-      !isInitialLoad &&
-      !statusChanged &&
-      !resolutionChanged &&
-      (!isActiveRun || now - lastPollTsRef.current < 1500)
-    ) {
+        detail.id === run.id &&
+        (detail.resolution_status !== run.resolution_status ||
+          detail.superseded_by_run_id !== run.superseded_by_run_id ||
+          detail.auto_postmortem_done !== run.auto_postmortem_done ||
+          detail.merged_at !== run.merged_at),
+    );
+    const activityChanged = Boolean(
+      detail &&
+        detail.id === run.id &&
+        run.last_activity_at &&
+        detail.last_activity_at !== run.last_activity_at,
+    );
+    if (!isActiveRun && !statusChanged && !resolutionChanged && !activityChanged) {
       return;
     }
-    lastPollTsRef.current = now;
-
-    let active = true;
-    api
-      .getRunDetail(run.id)
-      .then((res) => {
-        if (active) {
-          setDetail(res.run);
-          setEvents(res.events);
-          if (res.run.auto_triage?.suggested_rule_snippet) {
-            setRuleDraft((prev) => prev || res.run.auto_triage?.suggested_rule_snippet || "");
-          }
-          loadedRunIdRef.current = run.id;
-        }
-      })
-      .catch((err) => {
-        if (active) {
-          setError(err instanceof Error ? err.message : t("inspector.errorLoadDetail"));
-        }
-      });
-    return () => {
-      active = false;
-    };
+    fetchRunDetailSingleFlight(run.id, statusChanged || resolutionChanged || (!isActiveRun && activityChanged));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [run?.id, run?.status, run?.resolution_status, run?.superseded_by_run_id, run?.auto_postmortem_done, run?.merged_at, refreshKey]);
+  }, [run?.status, run?.resolution_status, run?.superseded_by_run_id, run?.auto_postmortem_done, run?.merged_at, run?.last_activity_at, refreshKey]);
 
   if (!run) return null;
   const current = detail && detail.id === run.id ? detail : run;
@@ -226,14 +279,12 @@ export function RunInspectorDrawer({
   const hasActiveOrDoneSub = Boolean(
     current.superseded_by_run_id &&
       (!substituteRun ||
-        substituteRun.status === "running" ||
-        substituteRun.status === "queued" ||
+        isActiveRunStatus(substituteRun.status) ||
         substituteRun.status === "done"),
   );
   const canResumeRun =
     Boolean(current.provider_session_id) &&
-    current.status !== "running" &&
-    current.status !== "queued" &&
+    !isActiveRunStatus(current.status) &&
     !isResolvedFailure &&
     !(current.resolution_status === "retried" && hasActiveOrDoneSub);
   const canMergeRun =
@@ -258,7 +309,8 @@ export function RunInspectorDrawer({
         killReason.trim() || t("inspector.killReasonDefault"),
       );
       setDetail(killed);
-      lastPollTsRef.current = 0;
+      lastCompletedTsRef.current = 0;
+      fetchRunDetailSingleFlight(current.id, true);
       setConfirmAction(null);
       setNotice(t("inspector.noticeKilled"));
       onRefresh();
@@ -276,7 +328,8 @@ export function RunInspectorDrawer({
     setError(null);
     try {
       await api.resumeRun(current.id, resumePrompt.trim());
-      lastPollTsRef.current = 0;
+      lastCompletedTsRef.current = 0;
+      fetchRunDetailSingleFlight(current.id, true);
       setResumePrompt("");
       setNotice(t("inspector.noticeResumed"));
       onRefresh();
@@ -366,7 +419,8 @@ export function RunInspectorDrawer({
     try {
       const res = await api.mergeRun(current.id, squashMerge);
       setDetail((prev) => (prev ? { ...prev, merged_at: new Date().toISOString() } : prev));
-      lastPollTsRef.current = 0;
+      lastCompletedTsRef.current = 0;
+      fetchRunDetailSingleFlight(current.id, true);
       setConfirmAction(null);
       const backupNote = res.pre_merge_backup_ref
         ? t("inspector.backupRefNote", { ref: res.pre_merge_backup_ref })
@@ -396,7 +450,8 @@ export function RunInspectorDrawer({
       const res = await api.discardRun(current.id);
       setDetail((prev) => (prev ? { ...prev, worktree_path: null } : prev));
       setDiffPreview(null);
-      lastPollTsRef.current = 0;
+      lastCompletedTsRef.current = 0;
+      fetchRunDetailSingleFlight(current.id, true);
       setConfirmAction(null);
       const backupNote = res.backup_ref ? t("inspector.rescueRefNote", { ref: res.backup_ref }) : "";
       setNotice(t("inspector.noticeDiscarded", { backup: backupNote }));
@@ -462,8 +517,8 @@ export function RunInspectorDrawer({
               </span>
               <span
                 className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                  current.status === "running"
-                    ? "tone-ok"
+                  current.status === "running" || current.status === "starting"
+                    ? "tone-info"
                     : current.status === "done"
                       ? "tone-ok"
                       : current.status === "failed"
@@ -475,13 +530,15 @@ export function RunInspectorDrawer({
               >
                 {current.status === "running"
                   ? t("status.running")
-                  : current.status === "done"
-                    ? t("inspector.statusDone")
-                    : current.status === "failed"
-                      ? t("status.failed")
-                      : current.status === "killed"
-                        ? t("status.killed")
-                        : t("status.queued")}
+                  : current.status === "starting"
+                    ? t("status.starting")
+                    : current.status === "done"
+                      ? t("inspector.statusDone")
+                      : current.status === "failed"
+                        ? t("status.failed")
+                        : current.status === "killed"
+                          ? t("status.killed")
+                          : t("status.queued")}
               </span>
               {current.resolution_status === "superseded" && (
                 <span className="rounded-full tone-info px-2.5 py-0.5 text-xs font-semibold">
@@ -523,7 +580,7 @@ export function RunInspectorDrawer({
 
         {/* Action bar */}
         <div className="flex flex-wrap items-center gap-2 border-b border-[var(--ui-border)] bg-[var(--ui-surface-2)] px-5 py-3 text-sm">
-          {current.status === "running" ? (
+          {isActiveRunStatus(current.status) ? (
             <button
               type="button"
               onClick={() => setConfirmAction("kill")}
@@ -578,7 +635,7 @@ export function RunInspectorDrawer({
               <RotateCcw className="h-3.5 w-3.5" />
               {isFailedOrKilled
                 ? t("inspector.actionRetryReplace")
-                : current.status === "running" || current.status === "queued"
+                : isActiveRunStatus(current.status)
                   ? t("inspector.actionReplaceStuck")
                   : t("inspector.actionRelaunchModel")}
             </button>
@@ -633,7 +690,7 @@ export function RunInspectorDrawer({
                 : t("inspector.reviewAndMerge", { base: current.base_branch || "" })}
             </button>
           )}
-          {current.branch_name && current.worktree_path && current.status !== "running" && current.status !== "queued" && (
+          {current.branch_name && current.worktree_path && !isActiveRunStatus(current.status) && (
             <button
               type="button"
               disabled={busy}
@@ -1062,7 +1119,7 @@ export function RunInspectorDrawer({
                         </div>
                       )}
 
-                      {current.status !== "running" && current.status !== "queued" && (
+                      {!isActiveRunStatus(current.status) && (
                         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ui-border)] pt-2.5">
                           <label className="inline-flex items-center gap-2 text-xs text-[var(--ui-text-secondary)] cursor-pointer">
                             <input
@@ -1235,7 +1292,7 @@ export function RunInspectorDrawer({
                   <p className="font-semibold">
                     {!current.provider_session_id
                       ? t("inspector.resumeNoSession")
-                      : current.status === "running" || current.status === "queued"
+                      : isActiveRunStatus(current.status)
                         ? t("inspector.resumeBlockedActive")
                         : isResolvedFailure
                           ? t("inspector.resumeBlockedClosed", {

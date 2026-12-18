@@ -173,6 +173,14 @@ CREATE TABLE IF NOT EXISTS mission_templates (
     is_builtin INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS hub_meta (
+    key TEXT PRIMARY KEY,
+    int_val INTEGER NOT NULL DEFAULT 0,
+    text_val TEXT NOT NULL DEFAULT ''
+);
+INSERT OR IGNORE INTO hub_meta (key, int_val, text_val) VALUES ('revision', 1, '');
+INSERT OR IGNORE INTO hub_meta (key, int_val, text_val) VALUES ('db_epoch', 0, lower(hex(randomblob(8))));
 """
 
 BUILTIN_MISSION_TEMPLATES: list[dict[str, Any]] = [
@@ -342,6 +350,8 @@ ALLOWED_AUTONOMY_PROFILES = {"supervised", "project_autonomous", "full_auto"}
 ALLOWED_RUN_ORIGINS = {"delegated", "director", "subagent"}
 ALLOWED_RESOLUTION_STATUSES = {"superseded", "retried", "dismissed"}
 FINAL_RESOLUTION_STATUSES = {"superseded", "dismissed"}
+ACTIVE_RUN_STATUSES = ("queued", "starting", "running")
+ACTIVE_RUN_STATUSES_SET = frozenset(ACTIVE_RUN_STATUSES)
 EXECUTIVE_ROLE_NAMES = {"director", "orchestrator", "pm", "lead", "manager"}
 
 
@@ -412,6 +422,27 @@ def short_id(prefix: str = "") -> str:
     return f"{prefix}{token}" if prefix else token
 
 
+_RUN_LIGHT_SELECT = """
+    r.id, r.project_id, r.root_run_id, r.parent_run_id, r.depth, r.call_chain,
+    r.caller_label, r.role_name, r.provider, r.model, r.effort, r.mode,
+    r.isolation, r.billing_type, r.provider_session_id, r.task_title,
+    SUBSTR(r.prompt, 1, 300) AS prompt,
+    r.command_preview, r.status, r.base_branch, r.base_commit,
+    r.worktree_path, r.branch_name, r.pid, r.pid_starttime, r.exit_code,
+    r.input_tokens, r.output_tokens, r.cached_tokens,
+    r.cost_usd, r.estimated_equivalent_usd, r.cost_source,
+    r.duration_ms, r.started_at, r.finished_at,
+    SUBSTR(r.summary, 1, 600) AS summary,
+    r.git_diff_stat, '' AS git_diff, r.error_message,
+    r.kanban_column, r.archived_from_office, r.updated_at, r.max_budget_usd,
+    r.origin, r.autonomy_profile, r.supersedes_run_id, r.superseded_by_run_id,
+    r.resolution_status, r.resolution_note, r.auto_postmortem_done,
+    r.auto_triage_json, r.retry_count, r.resumed_from_run_id,
+    r.merged_at, r.last_activity_at,
+    p.name AS project_name, p.root_path AS project_root_path
+"""
+
+
 class HubDB:
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = db_path or get_db_path()
@@ -421,9 +452,16 @@ class HubDB:
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+        """Open a hardened SQLite connection.
+
+        WAL mode is enabled once in `init_schema()` (avoiding per-connection write-lock churn).
+        `busy_timeout=15000` + `synchronous=NORMAL` support concurrent multi-worker telemetry writes
+        safely across process crashes (durability trade-off applies only to abrupt OS power loss).
+        """
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=15000")
+        conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA foreign_keys=ON")
         try:
             yield conn
@@ -434,9 +472,41 @@ class HubDB:
         finally:
             conn.close()
 
+    def _bump_revision(self, conn: sqlite3.Connection) -> None:
+        """Atomically advance the persistent cross-process monotonic Hub revision inside `conn`."""
+        conn.execute(
+            """
+            INSERT INTO hub_meta (key, int_val, text_val) VALUES ('revision', 1, '')
+            ON CONFLICT(key) DO UPDATE SET int_val = int_val + 1
+            """
+        )
+        self._mutation_seq += 1
+
+    def get_hub_revision(self) -> int:
+        """Return the current cross-process monotonic Hub revision."""
+        with self.connect() as conn:
+            return self._read_revision(conn)
+
+    @staticmethod
+    def _read_revision(conn: sqlite3.Connection) -> int:
+        row = conn.execute("SELECT int_val FROM hub_meta WHERE key = 'revision'").fetchone()
+        return int(row["int_val"]) if row else 1
+
+    @staticmethod
+    def _read_db_epoch(conn: sqlite3.Connection) -> str:
+        row = conn.execute("SELECT text_val FROM hub_meta WHERE key = 'db_epoch'").fetchone()
+        return str(row["text_val"]) if row and row["text_val"] else ""
+
     def init_schema(self) -> None:
         with self.connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA_SQL)
+            conn.execute(
+                "INSERT OR IGNORE INTO hub_meta (key, int_val, text_val) VALUES ('revision', 1, '')"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO hub_meta (key, int_val, text_val) VALUES ('db_epoch', 0, lower(hex(randomblob(8))))"
+            )
             # Idempotent lightweight migrations for existing hub.db databases
             proj_cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)").fetchall()}
             if "autonomy_profile" not in proj_cols:
@@ -571,6 +641,7 @@ class HubDB:
         proj_name = name or Path(resolved).name or resolved
         now = utc_now()
         with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT * FROM projects WHERE root_path = ?",
                 (resolved,),
@@ -580,6 +651,7 @@ class HubDB:
                     "UPDATE projects SET last_seen_at = ?, name = COALESCE(?, name) WHERE id = ?",
                     (now, name, row["id"]),
                 )
+                self._bump_revision(conn)
                 updated = conn.execute(
                     "SELECT * FROM projects WHERE id = ?",
                     (row["id"],),
@@ -595,6 +667,7 @@ class HubDB:
                 (pid, proj_name, resolved, now, now),
             )
             self._seed_default_kanban_columns(conn, pid, now)
+            self._bump_revision(conn)
             return {
                 "id": pid,
                 "name": proj_name,
@@ -647,7 +720,7 @@ class HubDB:
                     f"UPDATE projects SET {assignments} WHERE id = ?",
                     (*updates.values(), project_id),
                 )
-                self._mutation_seq += 1
+                self._bump_revision(conn)
             updated = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
             return self._hydrate_project(updated)
 
@@ -679,7 +752,7 @@ class HubDB:
                 """
                 SELECT p.*,
                        COUNT(r.id) AS total_runs,
-                       SUM(CASE WHEN r.status = 'running' THEN 1 ELSE 0 END) AS active_runs,
+                       SUM(CASE WHEN r.status IN ('running', 'starting') THEN 1 ELSE 0 END) AS active_runs,
                        COALESCE(SUM(r.cost_usd), 0.0) AS total_api_cost_usd,
                        COALESCE(SUM(r.estimated_equivalent_usd), 0.0) AS total_equiv_usd
                 FROM projects p
@@ -781,7 +854,7 @@ class HubDB:
                 f"INSERT INTO runs ({cols}) VALUES ({placeholders})",
                 tuple(fields.values()),
             )
-            self._mutation_seq += 1
+            self._bump_revision(conn)
             return self._hydrate_run(fields)
 
     def update_run(self, run_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
@@ -839,7 +912,7 @@ class HubDB:
                 f"UPDATE runs SET {assignments} WHERE id = ?",
                 (*clean.values(), run_id),
             )
-            self._mutation_seq += 1
+            self._bump_revision(conn)
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return self._hydrate_run(row) if row else None
 
@@ -883,7 +956,7 @@ class HubDB:
             sub_is_active_or_done = False
             if curr_sub:
                 srow = conn.execute("SELECT status FROM runs WHERE id = ?", (curr_sub,)).fetchone()
-                if srow and srow["status"] in {"running", "queued", "done"}:
+                if srow and srow["status"] in {"running", "starting", "queued", "done"}:
                     sub_is_active_or_done = True
 
             # Never let a late-finishing worker flip a killed, already-resolved, or superseded run back to `done`!
@@ -908,14 +981,14 @@ class HubDB:
                 f"UPDATE runs SET {assignments} WHERE id = ?",
                 (*clean.values(), run_id),
             )
-            self._mutation_seq += 1
+            self._bump_revision(conn)
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             if not row:
                 return None
             return self._hydrate_run(row)
 
     def claim_run_kill(self, run_id: str, reason: str) -> tuple[dict[str, Any] | None, bool]:
-        """Atomically transition a `running`/`queued` run to `killed` BEFORE terminating its process.
+        """Atomically transition a `running`/`starting`/`queued` run to `killed` BEFORE terminating its process.
 
         Returns `(run_record, transitioned)`:
         - If already `killed`, returns `(run, False)` idempotently.
@@ -930,7 +1003,7 @@ class HubDB:
             curr_status = str(row["status"] or "")
             if curr_status == "killed":
                 return self._hydrate_run(row), False
-            if curr_status not in {"running", "queued"}:
+            if curr_status not in ACTIVE_RUN_STATUSES_SET:
                 raise ValueError(
                     f"No se puede detener el run {run_id}: ya está en estado terminal '{curr_status}'."
                 )
@@ -942,11 +1015,11 @@ class HubDB:
                     error_message = ?,
                     updated_at = ?,
                     last_activity_at = ?
-                WHERE id = ? AND status IN ('running', 'queued')
+                WHERE id = ? AND status IN ('queued', 'starting', 'running')
                 """,
                 (now_iso, reason, now_iso, now_iso, run_id),
             )
-            self._mutation_seq += 1
+            self._bump_revision(conn)
             updated = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return (self._hydrate_run(updated) if updated else None), True
 
@@ -965,14 +1038,16 @@ class HubDB:
                 return None
             return self._hydrate_run(row)
 
-    def list_runs(
+    def _query_runs(
         self,
+        conn: sqlite3.Connection,
         *,
         project_id: str | None = None,
         status: str | None = None,
         provider: str | None = None,
         root_run_id: str | None = None,
         limit: int = 100,
+        light: bool = False,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -990,19 +1065,85 @@ class HubDB:
             params.append(root_run_id)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(limit)
+        select_cols = _RUN_LIGHT_SELECT if light else "r.*, p.name AS project_name, p.root_path AS project_root_path"
+        rows = conn.execute(
+            f"""
+            SELECT {select_cols}
+            FROM runs r
+            JOIN projects p ON p.id = r.project_id
+            {where}
+            ORDER BY r.started_at DESC
+            LIMIT ?
+            """,
+            params,
+        ).fetchall()
+        return [self._hydrate_run(r) for r in rows]
+
+    def list_runs(
+        self,
+        *,
+        project_id: str | None = None,
+        status: str | None = None,
+        provider: str | None = None,
+        root_run_id: str | None = None,
+        limit: int = 100,
+        light: bool = False,
+    ) -> list[dict[str, Any]]:
         with self.connect() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT r.*, p.name AS project_name, p.root_path AS project_root_path
-                FROM runs r
-                JOIN projects p ON p.id = r.project_id
-                {where}
-                ORDER BY r.started_at DESC
-                LIMIT ?
-                """,
-                params,
-            ).fetchall()
-            return [self._hydrate_run(r) for r in rows]
+            return self._query_runs(
+                conn,
+                project_id=project_id,
+                status=status,
+                provider=provider,
+                root_run_id=root_run_id,
+                limit=limit,
+                light=light,
+            )
+
+    def list_runs_light(
+        self,
+        *,
+        project_id: str | None = None,
+        status: str | None = None,
+        provider: str | None = None,
+        root_run_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Return runs without heavy `git_diff` blobs or long `prompt`/`summary` payloads (for SSE/lists)."""
+        return self.list_runs(
+            project_id=project_id,
+            status=status,
+            provider=provider,
+            root_run_id=root_run_id,
+            limit=limit,
+            light=True,
+        )
+
+    def list_runs_with_revision(
+        self,
+        *,
+        project_id: str | None = None,
+        status: str | None = None,
+        provider: str | None = None,
+        root_run_id: str | None = None,
+        limit: int = 100,
+        light: bool = False,
+    ) -> tuple[list[dict[str, Any]], int, str]:
+        """Return `(runs, hub_revision, db_epoch)` from a single MVCC WAL snapshot (`BEGIN DEFERRED`)."""
+        with self.connect() as conn:
+            conn.execute("BEGIN DEFERRED")
+            rev = self._read_revision(conn)
+            epoch = self._read_db_epoch(conn)
+            runs = self._query_runs(
+                conn,
+                project_id=project_id,
+                status=status,
+                provider=provider,
+                root_run_id=root_run_id,
+                limit=limit,
+                light=light,
+            )
+            return runs, rev, epoch
 
     def count_runs_in_tree(self, root_run_id: str) -> int:
         with self.connect() as conn:
@@ -1090,7 +1231,7 @@ class HubDB:
                               superseded_by_run_id IS NULL
                               OR superseded_by_run_id = ?
                               OR superseded_by_run_id NOT IN (
-                                  SELECT id FROM runs WHERE status IN ('running', 'queued', 'done')
+                                  SELECT id FROM runs WHERE status IN ('queued', 'starting', 'running', 'done')
                               )
                           )
                       )
@@ -1105,7 +1246,7 @@ class HubDB:
                         f"Ya existe un sustituto activo o completado ({existing_sub}) para {target_run_id}."
                     )
                 return self._hydrate_run(row)
-            self._mutation_seq += 1
+            self._bump_revision(conn)
             updated = conn.execute("SELECT * FROM runs WHERE id = ?", (target_run_id,)).fetchone()
         self.append_event(
             target_run_id,
@@ -1130,7 +1271,7 @@ class HubDB:
             return []
         clauses = [
             "r.project_id = ?",
-            "r.status IN ('running', 'queued')",
+            "r.status IN ('queued', 'starting', 'running')",
             "LOWER(TRIM(r.role_name)) = ?",
             "r.origin = 'delegated'",
         ]
@@ -1176,7 +1317,7 @@ class HubDB:
                 f"""
                 SELECT * FROM runs
                 WHERE worktree_path = ?
-                  AND status IN ('running', 'queued')
+                  AND status IN ('queued', 'starting', 'running')
                   {extra}
                 """,
                 params,
@@ -1200,7 +1341,7 @@ class HubDB:
                 f"""
                 SELECT * FROM runs
                 WHERE project_id = ?
-                  AND status IN ('running', 'queued')
+                  AND status IN ('queued', 'starting', 'running')
                   AND isolation = 'inplace'
                   {extra}
                 """,
@@ -1240,7 +1381,7 @@ class HubDB:
         run = self.get_run(run_id)
         if not run:
             raise KeyError(f"Run no encontrado: {run_id}")
-        if run.get("status") in {"running", "queued"}:
+        if run.get("status") in ACTIVE_RUN_STATUSES_SET:
             raise ValueError(
                 "No puedes mergear mientras el agente sigue trabajando. Detenlo primero o espera a que termine."
             )
@@ -1279,7 +1420,7 @@ class HubDB:
         run = self.get_run(run_id)
         if not run:
             raise KeyError(f"Run no encontrado: {run_id}")
-        if run.get("status") in {"running", "queued"}:
+        if run.get("status") in ACTIVE_RUN_STATUSES_SET:
             raise ValueError(
                 "No puedes descartar el worktree mientras el agente sigue trabajando. Detenlo primero."
             )
@@ -1385,7 +1526,7 @@ class HubDB:
                     existing_sub = old_run.get("superseded_by_run_id")
                     if existing_sub and existing_sub != completed_run_id:
                         srow = conn.execute("SELECT status FROM runs WHERE id = ?", (existing_sub,)).fetchone()
-                        if srow and srow["status"] in {"running", "queued"}:
+                        if srow and srow["status"] in ACTIVE_RUN_STATUSES_SET:
                             return
                 cur = conn.execute(
                     """
@@ -1403,7 +1544,7 @@ class HubDB:
                 )
                 if cur.rowcount == 0:
                     return
-                self._mutation_seq += 1
+                self._bump_revision(conn)
             self.append_event(
                 oid,
                 "status",
@@ -1506,7 +1647,7 @@ class HubDB:
                 "UPDATE runs SET last_activity_at = ? WHERE id = ?",
                 (ts, run_id),
             )
-            self._mutation_seq += 1
+            self._bump_revision(conn)
             return {
                 "id": cur.lastrowid,
                 "run_id": run_id,
@@ -1518,12 +1659,13 @@ class HubDB:
             }
 
     def list_events(self, run_id: str, limit: int = 400) -> list[dict[str, Any]]:
+        """Return the latest `limit` events for `run_id` in chronological ascending `seq` order."""
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM run_events WHERE run_id = ? ORDER BY seq ASC LIMIT ?",
+                "SELECT * FROM run_events WHERE run_id = ? ORDER BY seq DESC LIMIT ?",
                 (run_id, limit),
             ).fetchall()
-            return [self._hydrate_event(r) for r in rows]
+            return [self._hydrate_event(r) for r in reversed(rows)]
 
     def list_events_since(self, last_event_id: int, limit: int = 200) -> list[dict[str, Any]]:
         with self.connect() as conn:
@@ -1580,6 +1722,7 @@ class HubDB:
                 """,
                 (msg_id, root_run_id, resolved_proj_id, from_run_id, from_label, to_target, kind, body, now),
             )
+            self._bump_revision(conn)
             return {
                 "id": msg_id,
                 "root_run_id": root_run_id,
@@ -1630,10 +1773,12 @@ class HubDB:
         now = utc_now()
         placeholders = ", ".join("?" for _ in message_ids)
         with self.connect() as conn:
-            conn.execute(
+            cur = conn.execute(
                 f"UPDATE messages SET read_at = ? WHERE id IN ({placeholders}) AND read_at IS NULL",
                 (now, *message_ids),
             )
+            if cur.rowcount > 0:
+                self._bump_revision(conn)
 
     def set_board_entry(
         self,
@@ -1658,6 +1803,7 @@ class HubDB:
                 """,
                 (root_run_id, key, value, updated_by_run_id, updated_by_label, now),
             )
+            self._bump_revision(conn)
             return {
                 "root_run_id": root_run_id,
                 "key": key,
@@ -1719,7 +1865,90 @@ class HubDB:
                 else "0::0:0"
             )
             p_sig = f"{p_agg['cnt']}:{p_agg['last_ts']}" if p_agg else "0:"
-            return f"{self._mutation_seq}|{c_sig}|{r_sig}|{p_sig}"
+            rev = self._read_revision(conn)
+            return f"{rev}|{c_sig}|{r_sig}|{p_sig}"
+
+    def _build_sse_payload_in_conn(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        runs_limit: int = 100,
+    ) -> dict[str, Any]:
+        runs = self._query_runs(conn, limit=runs_limit, light=True)
+        proj_rows = conn.execute(
+            """
+            SELECT p.*,
+                   COUNT(r.id) AS total_runs,
+                   SUM(CASE WHEN r.status IN ('running', 'starting') THEN 1 ELSE 0 END) AS active_runs,
+                   COALESCE(SUM(r.cost_usd), 0.0) AS total_api_cost_usd,
+                   COALESCE(SUM(r.estimated_equivalent_usd), 0.0) AS total_equiv_usd
+            FROM projects p
+            LEFT JOIN runs r ON r.project_id = p.id
+            GROUP BY p.id
+            ORDER BY p.last_seen_at DESC
+            """
+        ).fetchall()
+        msg_rows = conn.execute(
+            "SELECT * FROM messages ORDER BY created_at DESC LIMIT 80"
+        ).fetchall()
+        board_rows = conn.execute(
+            "SELECT * FROM board_entries ORDER BY updated_at DESC LIMIT 120"
+        ).fetchall()
+        kcol_rows = conn.execute(
+            "SELECT * FROM kanban_columns ORDER BY position ASC, created_at ASC"
+        ).fetchall()
+        return {
+            "runs": runs,
+            "projects": [self._hydrate_project(r) for r in proj_rows],
+            "messages": [dict(r) for r in reversed(msg_rows)],
+            "board": [dict(r) for r in board_rows],
+            "kanban_columns": [self._hydrate_kanban_col(r) for r in kcol_rows],
+        }
+
+    def get_sse_snapshot(self, *, runs_limit: int = 100) -> tuple[int, int, dict[str, Any]]:
+        """Read initial SSE snapshot + `(last_event_id, revision)` inside a single MVCC WAL snapshot."""
+        with self.connect() as conn:
+            conn.execute("BEGIN DEFERRED")
+            rev = self._read_revision(conn)
+            epoch = self._read_db_epoch(conn)
+            ev_row = conn.execute("SELECT COALESCE(MAX(id), 0) AS max_id FROM run_events").fetchone()
+            last_id = int(ev_row["max_id"]) if ev_row else 0
+            payload = self._build_sse_payload_in_conn(conn, runs_limit=runs_limit)
+            payload["last_event_id"] = last_id
+            payload["revision"] = rev
+            payload["db_epoch"] = epoch
+            return last_id, rev, payload
+
+    def poll_sse_delta(
+        self,
+        last_event_id: int,
+        last_revision: int,
+        *,
+        runs_limit: int = 100,
+    ) -> tuple[int, int, dict[str, Any] | None]:
+        """O(1) revision/event check in one MVCC snapshot; builds lightweight SSE payload only when changed."""
+        with self.connect() as conn:
+            conn.execute("BEGIN DEFERRED")
+            rev = self._read_revision(conn)
+            epoch = self._read_db_epoch(conn)
+            ev_row = conn.execute("SELECT COALESCE(MAX(id), 0) AS max_id FROM run_events").fetchone()
+            max_ev_id = int(ev_row["max_id"]) if ev_row else 0
+            reset_detected = rev < last_revision or max_ev_id < last_event_id
+            if not reset_detected and rev == last_revision and max_ev_id <= last_event_id:
+                return last_event_id, last_revision, None
+            effective_since = 0 if reset_detected else last_event_id
+            event_rows = conn.execute(
+                "SELECT * FROM run_events WHERE id > ? ORDER BY id ASC LIMIT 100",
+                (effective_since,),
+            ).fetchall()
+            new_events = [self._hydrate_event(r) for r in event_rows]
+            next_id = int(new_events[-1]["id"]) if new_events else (0 if reset_detected else last_event_id)
+            payload = self._build_sse_payload_in_conn(conn, runs_limit=runs_limit)
+            payload["events"] = new_events
+            payload["last_event_id"] = next_id
+            payload["revision"] = rev
+            payload["db_epoch"] = epoch
+            return next_id, rev, payload
 
     # --- Dynamic Kanban Columns & Office Archiving ---
 
@@ -1789,6 +2018,7 @@ class HubDB:
                     """,
                     (clean_title, subtitle.strip(), col_color, existing["id"]),
                 )
+                self._bump_revision(conn)
                 updated = conn.execute(
                     "SELECT * FROM kanban_columns WHERE id = ?",
                     (existing["id"],),
@@ -1821,6 +2051,7 @@ class HubDB:
                 """,
                 (cid, project_id, col_slug, clean_title, subtitle.strip(), col_color, pos, created_by, now),
             )
+            self._bump_revision(conn)
             row = conn.execute("SELECT * FROM kanban_columns WHERE id = ?", (cid,)).fetchone()
             return self._hydrate_kanban_col(row)
 
@@ -1836,7 +2067,7 @@ class HubDB:
                 (utc_now(), row["project_id"], row["slug"]),
             )
             conn.execute("DELETE FROM kanban_columns WHERE id = ?", (column_id,))
-            self._mutation_seq += 1
+            self._bump_revision(conn)
             return self._hydrate_kanban_col(row)
 
     def move_run_kanban_column(self, run_id: str, column_slug: str | None) -> dict[str, Any] | None:
@@ -1877,7 +2108,7 @@ class HubDB:
                 SELECT * FROM runs
                 WHERE project_id = ?
                   AND archived_from_office = 0
-                  AND status IN ('running', 'queued')
+                  AND status IN ('queued', 'starting', 'running')
                   AND COALESCE(kanban_column, '') != 'done'
                   AND LOWER(TRIM(role_name)) IN ({placeholders})
                   {extra_clause}
@@ -1964,7 +2195,7 @@ class HubDB:
                 raise ValueError(f"No existe el run a sustituir: '{clean_supersedes}'.")
             if sup_target["project_id"] != proj["id"]:
                 raise ValueError("No se puede sustituir un run que pertenece a otro proyecto.")
-            if sup_target["status"] in {"running", "queued"}:
+            if sup_target["status"] in ACTIVE_RUN_STATUSES_SET:
                 self.claim_run_kill(clean_supersedes, "Detenido automáticamente al ser sustituido por actividad externa")
             elif sup_target.get("resolution_status") in FINAL_RESOLUTION_STATUSES:
                 raise ValueError(
@@ -2087,7 +2318,7 @@ class HubDB:
             raise ValueError(
                 f"El run {run_id} es un worker delegado (origin={existing.get('origin')}) y no puede cerrarse con complete_external_run."
             )
-        if existing.get("status") not in {"running", "queued"}:
+        if existing.get("status") not in ACTIVE_RUN_STATUSES_SET:
             raise ValueError(
                 f"El run externo {run_id} ya está en estado terminal '{existing.get('status')}'."
             )
@@ -2171,6 +2402,7 @@ class HubDB:
                 """,
                 (lid, project_id, run_id, title, root_cause, rule_snippet, clean_scope, now),
             )
+            self._bump_revision(conn)
             return {
                 "id": lid,
                 "project_id": project_id,
@@ -2244,6 +2476,7 @@ class HubDB:
                 "UPDATE lessons SET applied_to_agents_md = 1 WHERE id = ?",
                 (lesson_id,),
             )
+            self._bump_revision(conn)
 
     def mark_lesson_applied_global(self, lesson_id: str) -> None:
         with self.connect() as conn:
@@ -2251,23 +2484,34 @@ class HubDB:
                 "UPDATE lessons SET scope = 'global', applied_global = 1 WHERE id = ?",
                 (lesson_id,),
             )
+            self._bump_revision(conn)
 
     # --- Mission tree & Usage/Cost analytics ---
 
-    def get_tree_budget_status(self, root_run_id: str) -> dict[str, Any]:
+    def get_tree_budget_status(
+        self,
+        root_run_id: str,
+        *,
+        exclude_run_id: str | None = None,
+    ) -> dict[str, Any]:
         """Compute live spend vs optional max_budget_usd cap for a mission tree."""
+        params: list[Any] = [root_run_id]
+        exclude_clause = ""
+        if exclude_run_id:
+            exclude_clause = " AND id != ?"
+            params.append(exclude_run_id)
         with self.connect() as conn:
             row = conn.execute(
-                """
+                f"""
                 SELECT
                     MIN(CASE WHEN max_budget_usd IS NOT NULL AND max_budget_usd > 0 THEN max_budget_usd END) AS cap,
                     COALESCE(SUM(CASE WHEN billing_type = 'api' THEN cost_usd ELSE 0.0 END), 0.0) AS api_spend,
                     COALESCE(SUM(estimated_equivalent_usd), 0.0) AS equiv_spend,
                     COALESCE(SUM(CASE WHEN billing_type = 'api' THEN cost_usd ELSE estimated_equivalent_usd END), 0.0) AS tracked_spend
                 FROM runs
-                WHERE root_run_id = ?
+                WHERE root_run_id = ?{exclude_clause}
                 """,
-                (root_run_id,),
+                params,
             ).fetchone()
         cap = float(row["cap"]) if row and row["cap"] is not None else None
         api_spend = round(float(row["api_spend"] or 0.0), 6) if row else 0.0
@@ -2388,6 +2632,7 @@ class HubDB:
                     now,
                 ),
             )
+            self._bump_revision(conn)
             row = conn.execute("SELECT * FROM mission_templates WHERE id = ?", (tid,)).fetchone()
             return self._hydrate_template(row)
 
@@ -2399,6 +2644,7 @@ class HubDB:
             if row["is_builtin"]:
                 raise ValueError("Las plantillas integradas del sistema no se pueden eliminar.")
             conn.execute("DELETE FROM mission_templates WHERE id = ?", (template_id,))
+            self._bump_revision(conn)
             return self._hydrate_template(row)
 
     def get_usage_summary(

@@ -191,6 +191,16 @@ def stop_server(port: int = DEFAULT_PORT) -> dict[str, Any]:
     }
 
 
+def strip_pm_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of `env` (or `os.environ`) with all `PM_*` orchestration variables removed.
+
+    Prevents a worker-triggered `pm restart` or `pm ui` from leaking `PM_PARENT_RUN_ID` /
+    `PM_ROOT_RUN_ID` into the detached Hub daemon and attaching unrelated UI runs to that tree.
+    """
+    source = os.environ if env is None else env
+    return {k: v for k, v in source.items() if not k.startswith("PM_")}
+
+
 def start_server(
     *,
     host: str = DEFAULT_HOST,
@@ -212,9 +222,11 @@ def start_server(
     pid_file = get_pid_file(port)
     log_file = get_log_file(port)
 
-    env = os.environ.copy()
+    env = strip_pm_env()
     for env_path in (get_config_dir(create=False) / ".env", repo / ".env"):
         for k, v in parse_dotenv_file(env_path).items():
+            if k.startswith("PM_"):
+                continue
             if v:
                 env.setdefault(k, v)
 

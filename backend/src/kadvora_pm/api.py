@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -37,6 +37,7 @@ from .security import (
     validate_project_path,
     validate_roster_payload,
 )
+from .server_ctl import strip_pm_env
 from .sync import append_global_lesson, sync_all_clis
 from .worktree import discard_worktree, merge_agent_branch, preview_worktree_diff
 
@@ -248,7 +249,8 @@ def create_app(
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         try:
-            reconcile_orphan_runs(get_db())
+            hub_db = await asyncio.to_thread(get_db)
+            await asyncio.to_thread(reconcile_orphan_runs, hub_db)
         except Exception:
             logger.exception("Error reconciliando runs huérfanos al arrancar")
         yield
@@ -298,6 +300,7 @@ def create_app(
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-Kadvora-Token", "Accept"],
+        expose_headers=["X-Hub-Revision", "X-Hub-Epoch"],
     )
     app.add_middleware(
         TrustedHostMiddleware,
@@ -472,19 +475,26 @@ def create_app(
 
     @app.get("/api/runs")
     def list_runs_endpoint(
+        response: Response,
         project_id: str | None = None,
         status: str | None = None,
         provider: str | None = None,
         root_run_id: str | None = None,
         limit: int = Query(default=100, ge=1, le=500),
+        light: bool = False,
     ) -> list[dict[str, Any]]:
-        return get_db().list_runs(
+        runs, rev, epoch = get_db().list_runs_with_revision(
             project_id=project_id,
             status=status,
             provider=provider,
             root_run_id=root_run_id,
             limit=limit,
+            light=light,
         )
+        response.headers["X-Hub-Revision"] = str(rev)
+        if epoch:
+            response.headers["X-Hub-Epoch"] = epoch
+        return runs
 
     @app.get("/api/runs/{run_id}")
     def get_run_endpoint(run_id: str) -> dict[str, Any]:
@@ -497,10 +507,10 @@ def create_app(
 
     async def _spawn_delegated_run(payload: CreateRunPayload) -> dict[str, Any]:
         hub_db = get_db()
-        roster = load_roster()
+        roster = await asyncio.to_thread(load_roster)
 
         try:
-            safe_dir = validate_project_path(payload.project_path, db=hub_db, roster=roster)
+            safe_dir = await asyncio.to_thread(validate_project_path, payload.project_path, db=hub_db, roster=roster)
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
@@ -527,9 +537,9 @@ def create_app(
             auto_retry_on_recoverable_failure=payload.auto_retry_on_recoverable_failure,
         )
 
-        # Prepare synchronously so guardrail, provider, and worktree errors return immediately (never swallowed)
+        # Prepare in worker thread with clean env (no inherited PM_* vars) so errors return immediately without blocking event loop
         try:
-            prepared = prepare_delegation(req, db=hub_db)
+            prepared = await asyncio.to_thread(prepare_delegation, req, db=hub_db, env=strip_pm_env())
         except GuardrailError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (WorktreeError, ValueError, RuntimeError) as exc:
@@ -540,7 +550,8 @@ def create_app(
                 await run_prepared_delegation(prepared, db=hub_db)
             except Exception as exc:
                 logger.exception("Error inesperado ejecutando run %s", prepared.run_id)
-                hub_db.finalize_run(
+                await asyncio.to_thread(
+                    hub_db.finalize_run,
                     prepared.run_id,
                     {
                         "status": "failed",
@@ -548,7 +559,9 @@ def create_app(
                         "error_message": str(exc)[:600],
                     },
                 )
-                hub_db.append_event(prepared.run_id, "error", str(exc)[:160], {"exception": repr(exc)})
+                await asyncio.to_thread(
+                    hub_db.append_event, prepared.run_id, "error", str(exc)[:160], {"exception": repr(exc)}
+                )
 
         task = asyncio.create_task(_runner())
         _track_task(task)
@@ -656,7 +669,7 @@ def create_app(
     @app.post("/api/runs/{run_id}/resume")
     async def resume_run_endpoint(run_id: str, payload: ResumeRunPayload) -> dict[str, Any]:
         hub_db = get_db()
-        prev = hub_db.get_run(run_id)
+        prev = await asyncio.to_thread(hub_db.get_run, run_id)
         if not prev:
             raise HTTPException(status_code=404, detail=f"Run no encontrado: {run_id}")
         if not prev.get("provider_session_id"):
@@ -676,7 +689,7 @@ def create_app(
         )
 
         try:
-            prepared = prepare_delegation(req, db=hub_db)
+            prepared = await asyncio.to_thread(prepare_delegation, req, db=hub_db, env=strip_pm_env())
         except GuardrailError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (WorktreeError, ValueError, RuntimeError) as exc:
@@ -687,7 +700,8 @@ def create_app(
                 await run_prepared_delegation(prepared, db=hub_db)
             except Exception as exc:
                 logger.exception("Error inesperado reanudando run %s", prepared.run_id)
-                hub_db.finalize_run(
+                await asyncio.to_thread(
+                    hub_db.finalize_run,
                     prepared.run_id,
                     {
                         "status": "failed",
@@ -695,7 +709,9 @@ def create_app(
                         "error_message": str(exc)[:600],
                     },
                 )
-                hub_db.append_event(prepared.run_id, "error", str(exc)[:160], {"exception": repr(exc)})
+                await asyncio.to_thread(
+                    hub_db.append_event, prepared.run_id, "error", str(exc)[:160], {"exception": repr(exc)}
+                )
 
         task = asyncio.create_task(_runner())
         _track_task(task)
@@ -995,13 +1011,13 @@ def create_app(
         payload: LaunchTemplatePayload,
     ) -> dict[str, Any]:
         hub_db = get_db()
-        tpl = hub_db.get_template(template_id)
+        tpl = await asyncio.to_thread(hub_db.get_template, template_id)
         if not tpl:
             raise HTTPException(status_code=404, detail=f"Plantilla no encontrada: {template_id}")
 
-        roster = load_roster()
+        roster = await asyncio.to_thread(load_roster)
         try:
-            safe_dir = validate_project_path(payload.project_path, db=hub_db, roster=roster)
+            safe_dir = await asyncio.to_thread(validate_project_path, payload.project_path, db=hub_db, roster=roster)
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
@@ -1011,7 +1027,7 @@ def create_app(
         if not steps:
             raise HTTPException(status_code=400, detail="La plantilla no contiene pasos ejecutables.")
 
-        detected = detect_providers(roster=roster)
+        detected = await asyncio.to_thread(detect_providers, roster=roster)
         available_ids = {p.id for p in detected if p.available}
         fallback_cli = next((p.id for p in detected if p.kind == "cli" and p.available), None)
         fallback_any = fallback_cli or next((p.id for p in detected if p.available), None)
@@ -1021,10 +1037,11 @@ def create_app(
                 detail="No hay ningún proveedor CLI o API disponible hoy. Revisa la pestaña Proveedores.",
             )
 
-        proj = hub_db.upsert_project(safe_dir)
+        proj = await asyncio.to_thread(hub_db.upsert_project, safe_dir)
         for col in tpl.get("kanban_columns") or []:
             if isinstance(col, dict) and col.get("title"):
-                hub_db.create_kanban_column(
+                await asyncio.to_thread(
+                    hub_db.create_kanban_column,
                     project_id=proj["id"],
                     title=str(col["title"]),
                     subtitle=str(col.get("subtitle") or ""),
@@ -1067,13 +1084,14 @@ def create_app(
             wave_map.setdefault(g, []).append(st)
         ordered_waves = [wave_map[k] for k in sorted(wave_map.keys())]
 
-        # Prepare Wave 1 synchronously so any immediate worktree/provider/guardrail error surfaces as 400/409
+        # Prepare Wave 1 off the event loop with clean env so errors return immediately as 400/409
         wave1_prepared = []
         mission_root_id: str | None = None
+        clean_env = strip_pm_env()
         try:
             for step in ordered_waves[0]:
                 req = _build_step_req(step, mission_root_id)
-                prep = prepare_delegation(req, db=hub_db)
+                prep = await asyncio.to_thread(prepare_delegation, req, db=hub_db, env=clean_env)
                 if mission_root_id is None:
                     mission_root_id = prep.run_record["root_run_id"]
                 wave1_prepared.append(prep)
@@ -1085,7 +1103,8 @@ def create_app(
         assert mission_root_id is not None
         for agr in tpl.get("board_agreements") or []:
             if isinstance(agr, dict) and agr.get("key") and agr.get("value"):
-                hub_db.set_board_entry(
+                await asyncio.to_thread(
+                    hub_db.set_board_entry,
                     root_run_id=mission_root_id,
                     key=str(agr["key"]),
                     value=str(agr["value"]).replace("{{goal}}", goal_clean),
@@ -1101,9 +1120,10 @@ def create_app(
                 for wave in ordered_waves[1:]:
                     # Stop pipeline cleanly if budget was exceeded or a prior wave was killed
                     if effective_budget:
-                        b = hub_db.get_tree_budget_status(mission_root_id)
+                        b = await asyncio.to_thread(hub_db.get_tree_budget_status, mission_root_id)
                         if b["status"] == "exceeded":
-                            hub_db.create_message(
+                            await asyncio.to_thread(
+                                hub_db.create_message,
                                 root_run_id=mission_root_id,
                                 from_label="Contabilidad · Presupuesto",
                                 to_target="director",
@@ -1121,10 +1141,16 @@ def create_app(
                     for step in wave:
                         try:
                             next_preps.append(
-                                prepare_delegation(_build_step_req(step, mission_root_id), db=hub_db)
+                                await asyncio.to_thread(
+                                    prepare_delegation,
+                                    _build_step_req(step, mission_root_id),
+                                    db=hub_db,
+                                    env=clean_env,
+                                )
                             )
                         except Exception as exc:
-                            hub_db.create_message(
+                            await asyncio.to_thread(
+                                hub_db.create_message,
                                 root_run_id=mission_root_id,
                                 from_label=f"Plantilla · {tpl['name']}",
                                 to_target="director",
@@ -1156,50 +1182,9 @@ def create_app(
     async def sse_stream(once: bool = False) -> StreamingResponse:
         hub_db = get_db()
 
-        def _read_initial_snapshot() -> tuple[int, tuple[str, str], str, dict[str, Any]]:
-            last_id = hub_db.latest_event_id()
-            comms_wm = hub_db.latest_comms_watermark()
-            kanban_wm = hub_db.latest_kanban_watermark()
-            snapshot = {
-                "runs": hub_db.list_runs(limit=100),
-                "projects": hub_db.list_projects(),
-                "messages": hub_db.list_messages(limit=80),
-                "board": hub_db.list_board_entries(limit=120),
-                "kanban_columns": hub_db.list_kanban_columns(),
-                "last_event_id": last_id,
-            }
-            return last_id, comms_wm, kanban_wm, snapshot
-
-        def _poll_delta(
-            last_id: int,
-            last_msg_wm: str,
-            last_board_wm: str,
-            last_kanban_wm: str,
-        ) -> tuple[int, str, str, str, dict[str, Any] | None]:
-            new_events = hub_db.list_events_since(last_id, limit=100)
-            msg_wm, board_wm = hub_db.latest_comms_watermark()
-            kanban_wm = hub_db.latest_kanban_watermark()
-            if (
-                new_events
-                or msg_wm != last_msg_wm
-                or board_wm != last_board_wm
-                or kanban_wm != last_kanban_wm
-            ):
-                next_id = int(new_events[-1]["id"]) if new_events else last_id
-                update = {
-                    "events": new_events,
-                    "runs": hub_db.list_runs(limit=100),
-                    "projects": hub_db.list_projects(),
-                    "messages": hub_db.list_messages(limit=80),
-                    "board": hub_db.list_board_entries(limit=120),
-                    "kanban_columns": hub_db.list_kanban_columns(),
-                }
-                return next_id, msg_wm, board_wm, kanban_wm, update
-            return last_id, last_msg_wm, last_board_wm, last_kanban_wm, None
-
         async def _generator() -> AsyncIterator[str]:
-            last_id, (last_msg_wm, last_board_wm), last_kanban_wm, snapshot = await asyncio.to_thread(
-                _read_initial_snapshot
+            last_id, last_rev, snapshot = await asyncio.to_thread(
+                hub_db.get_sse_snapshot, runs_limit=100
             )
             yield f"event: snapshot\ndata: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
             if once:
@@ -1209,8 +1194,8 @@ def create_app(
             while True:
                 await asyncio.sleep(0.5)
                 ticks += 1
-                last_id, last_msg_wm, last_board_wm, last_kanban_wm, update = await asyncio.to_thread(
-                    _poll_delta, last_id, last_msg_wm, last_board_wm, last_kanban_wm
+                last_id, last_rev, update = await asyncio.to_thread(
+                    hub_db.poll_sse_delta, last_id, last_rev, runs_limit=100
                 )
                 if update is not None:
                     yield f"event: update\ndata: {json.dumps(update, ensure_ascii=False)}\n\n"

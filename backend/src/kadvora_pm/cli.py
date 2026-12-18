@@ -735,6 +735,8 @@ def ui(
     if daemon:
         start_cmd(host=host, port=port, build=False, reload=reload)
         return
+    for key in [k for k in os.environ if k.startswith("PM_")]:
+        os.environ.pop(key, None)
     uvicorn.run(
         "kadvora_pm.api:app",
         host=host,

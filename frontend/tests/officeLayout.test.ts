@@ -27,6 +27,8 @@ import {
   buildWalkPath,
   classifyRunDepartment,
   createEmptySeatMemory,
+  getRunStatusTone,
+  isActiveRunStatus,
   isHiddenFromOfficeFloor,
   isResolvedFailedRun,
   planOfficeFloor,
@@ -773,5 +775,53 @@ describe("Spatial & personal space invariants across all rooms", () => {
         );
       }
     }
+  });
+
+  it("keeps queued runs from displacing Resident Director or dark coding desks and tones queued cleanly", () => {
+    const runs = [
+      makeRun({
+        id: "run_q_dir",
+        role_name: "director",
+        origin: "director",
+        status: "queued",
+        task_title: "Queued Director plan",
+        started_at: "2026-12-17T11:00:00Z",
+      }),
+      makeRun({
+        id: "run_q_fe",
+        role_name: "frontend",
+        status: "queued",
+        task_title: "Queued Frontend job",
+        started_at: "2026-12-17T11:01:00Z",
+      }),
+      makeRun({
+        id: "run_s_be",
+        role_name: "backend",
+        status: "starting",
+        task_title: "Starting Backend job",
+        started_at: "2026-12-17T11:02:00Z",
+      }),
+    ];
+
+    const plan = planOfficeFloor(runs, [], createEmptySeatMemory("queued_test"));
+    assert.equal(plan.hasActiveDirectorRun, false, "Queued director must NOT displace Resident Director");
+    assert.equal(plan.queuedRunsCount, 2);
+    assert.equal(plan.activeRunningCount, 1);
+    assert.equal(plan.occupiedDeskIndices.length, 1, "Only starting/running run lights a Desarrollo desk");
+    assert.equal(plan.targetActors.length, 1);
+    assert.equal(plan.targetActors[0].id, "run_s_be");
+    assert.equal(plan.cardRuns.length, 3, "Queued runs remain visible in bottom office cards");
+
+    // Status tone & active helpers
+    assert.equal(isActiveRunStatus("queued"), true);
+    assert.equal(isActiveRunStatus("starting"), true);
+    assert.equal(isActiveRunStatus("running"), true);
+    assert.equal(isActiveRunStatus("done"), false);
+    assert.equal(getRunStatusTone({ status: "queued", resolution_status: null }), "tone-neutral");
+    assert.equal(getRunStatusTone({ status: "starting", resolution_status: null }), "tone-info");
+    assert.equal(getRunStatusTone({ status: "running", resolution_status: null }), "tone-info");
+    assert.equal(getRunStatusTone({ status: "done", resolution_status: null }), "tone-ok");
+    assert.equal(getRunStatusTone({ status: "failed", resolution_status: null }), "tone-danger");
+    assert.equal(getRunStatusTone({ status: "failed", resolution_status: "superseded" }), "tone-neutral");
   });
 });

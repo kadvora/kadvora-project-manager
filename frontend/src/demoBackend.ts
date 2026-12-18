@@ -22,11 +22,14 @@ interface DemoSnapshot {
   messages: AgentMessage[];
   board: BoardEntry[];
   kanban_columns: KanbanColumnRecord[];
+  revision: number;
+  db_epoch: string;
 }
 
 type DemoListener = (snapshot: DemoSnapshot) => void;
 
 const listeners = new Set<DemoListener>();
+let demoRevision = 1;
 
 function isoAgo(minutesAgo: number): string {
   return new Date(Date.now() - minutesAgo * 60_000).toISOString();
@@ -908,15 +911,20 @@ function snapshot(): DemoSnapshot {
     projects: state.projects.map((p) => ({
       ...p,
       total_runs: state.runs.filter((r) => r.project_id === p.id).length,
-      active_runs: state.runs.filter((r) => r.project_id === p.id && r.status === "running").length,
+      active_runs: state.runs.filter(
+        (r) => r.project_id === p.id && (r.status === "running" || r.status === "starting"),
+      ).length,
     })),
     messages: state.messages.map((m) => ({ ...m })),
     board: state.board.map((b) => ({ ...b })),
     kanban_columns: state.kanbanColumns.map((c) => ({ ...c })),
+    revision: demoRevision,
+    db_epoch: "demo",
   };
 }
 
 function emitUpdate(): void {
+  demoRevision += 1;
   const snap = snapshot();
   for (const fn of listeners) fn(snap);
 }
@@ -1210,6 +1218,11 @@ export const demoApi = {
     rootRunId ? state.board.filter((b) => b.root_run_id === rootRunId) : [...state.board],
   getRuns: async (projectId?: string) =>
     projectId ? state.runs.filter((r) => r.project_id === projectId) : [...state.runs],
+  getRunsWithRevision: async (projectId?: string) => ({
+    runs: projectId ? state.runs.filter((r) => r.project_id === projectId) : [...state.runs],
+    revision: demoRevision,
+    epoch: "demo",
+  }),
   getRunDetail: async (runId: string) => {
     const run = state.runs.find((r) => r.id === runId);
     if (!run) throw new Error("Run not found");

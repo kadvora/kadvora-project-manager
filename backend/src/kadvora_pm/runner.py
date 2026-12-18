@@ -9,13 +9,14 @@ import os
 import re
 import shlex
 import signal
+import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from .config import detect_providers, load_roster
-from .db import FINAL_RESOLUTION_STATUSES, HubDB, short_id, utc_now
+from .db import ACTIVE_RUN_STATUSES_SET, FINAL_RESOLUTION_STATUSES, HubDB, short_id, utc_now
 from .drivers import BaseDriver, ParsedEvent, RunSpec, get_driver
 from .pricing import compute_cost
 from .security import build_isolated_child_env
@@ -91,10 +92,12 @@ class PreparedDelegation:
 # In-process registries for immediate termination of CLI subprocesses and HTTP API streaming tasks
 _ACTIVE_PROCS: dict[str, asyncio.subprocess.Process] = {}
 _ACTIVE_TASKS: dict[str, asyncio.Task[Any]] = {}
+# Serializes concurrent `prepare_delegation` calls offloaded to worker threads via `asyncio.to_thread`
+_PREPARE_LOCK = threading.Lock()
 
 
-def _read_proc_starttime(pid: int | None) -> str | None:
-    """Read process starttime (field 22) from /proc/<pid>/stat to guard against PID reuse."""
+def _read_proc_stat_fields(pid: int | None) -> tuple[str, str] | None:
+    """Return `(state, starttime)` from `/proc/<pid>/stat` for a PID owned by current UID."""
     if not pid or pid <= 1:
         return None
     proc_dir = Path(f"/proc/{pid}")
@@ -107,24 +110,35 @@ def _read_proc_starttime(pid: int | None) -> str | None:
         if rparen < 0:
             return None
         fields = raw[rparen + 2 :].split()
-        # After '(comm) ', index 19 corresponds to field 22 (starttime in clock ticks since boot)
+        # After '(comm) ', index 0 is state ('R','S','Z',...) and index 19 is field 22 (starttime)
         if len(fields) > 19:
-            return fields[19]
+            return fields[0], fields[19]
     except OSError:
         return None
     return None
+
+
+def _read_proc_starttime(pid: int | None) -> str | None:
+    """Read process starttime (field 22) from /proc/<pid>/stat to guard against PID reuse."""
+    parsed = _read_proc_stat_fields(pid)
+    return parsed[1] if parsed else None
 
 
 def _proc_matches_identity(
     pid: int | None,
     expected_starttime: str | None = None,
     expected_provider: str | None = None,
+    *,
+    ignore_zombie: bool = False,
 ) -> bool:
     """Verify /proc/<pid> belongs to the current user and matches recorded starttime/provider."""
     if not pid or pid <= 1:
         return False
-    actual_st = _read_proc_starttime(pid)
-    if not actual_st:
+    parsed = _read_proc_stat_fields(pid)
+    if not parsed:
+        return False
+    state, actual_st = parsed
+    if ignore_zombie and state == "Z":
         return False
     if expected_starttime:
         return actual_st == expected_starttime
@@ -135,6 +149,38 @@ def _proc_matches_identity(
         except OSError:
             return False
     return True
+
+
+def _pgroup_has_live_members(
+    pid: int,
+    *,
+    expected_starttime: str | None = None,
+    expected_provider: str | None = None,
+) -> bool:
+    """Return True if the verified leader is still non-zombie OR grandchildren remain in process group `pid`."""
+    if _proc_matches_identity(
+        pid,
+        expected_starttime=expected_starttime,
+        expected_provider=expected_provider,
+        ignore_zombie=True,
+    ):
+        return True
+    # If leader was reaped or became a zombie, check if other children still live in its own session/pgroup
+    parsed = _read_proc_stat_fields(pid)
+    leader_reused = bool(
+        parsed
+        and expected_starttime
+        and parsed[1] != expected_starttime
+    )
+    if leader_reused:
+        return False
+    try:
+        os.killpg(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return False
 
 
 def _parse_call_chain_providers(call_chain: str) -> list[str]:
@@ -236,7 +282,17 @@ def prepare_delegation(
     db: HubDB | None = None,
     env: dict[str, str] | None = None,
 ) -> PreparedDelegation:
-    """Validate provider, guardrails, worktree, and persist the initial `running` run synchronously."""
+    """Validate provider, guardrails, worktree, and persist the initial run synchronously (thread-safe)."""
+    with _PREPARE_LOCK:
+        return _prepare_delegation_unlocked(req, db=db, env=env)
+
+
+def _prepare_delegation_unlocked(
+    req: DelegateRequest,
+    *,
+    db: HubDB | None = None,
+    env: dict[str, str] | None = None,
+) -> PreparedDelegation:
     hub_db = db or HubDB()
     roster = load_roster()
     guardrails = roster.get("guardrails", {})
@@ -272,7 +328,7 @@ def prepare_delegation(
         prev_run = hub_db.get_run(req.resume_run_id)
         if not prev_run:
             raise ValueError(f"No existe el run '{req.resume_run_id}' para reanudar.")
-        if prev_run["status"] in {"running", "queued"}:
+        if prev_run["status"] in ACTIVE_RUN_STATUSES_SET:
             raise GuardrailError(
                 f"El run '{req.resume_run_id}' sigue activo ({prev_run['status']}). "
                 "Detenlo primero o sustitúyelo con `--supersedes` en lugar de reanudarlo en paralelo."
@@ -287,7 +343,7 @@ def prepare_delegation(
         prev_sub = prev_run.get("superseded_by_run_id")
         if prev_sub:
             sub_row = hub_db.get_run(prev_sub)
-            if sub_row and sub_row["status"] in {"running", "queued", "done"}:
+            if sub_row and sub_row["status"] in (ACTIVE_RUN_STATUSES_SET | {"done"}):
                 raise GuardrailError(
                     f"No se puede reanudar '{req.resume_run_id}': ya existe un sustituto '{prev_sub}' "
                     f"en estado '{sub_row['status']}'."
@@ -339,7 +395,7 @@ def prepare_delegation(
         existing_sub = superseded_run.get("superseded_by_run_id")
         if existing_sub:
             existing_sub_row = hub_db.get_run(existing_sub)
-            if existing_sub_row and existing_sub_row["status"] in {"running", "queued", "done"}:
+            if existing_sub_row and existing_sub_row["status"] in (ACTIVE_RUN_STATUSES_SET | {"done"}):
                 raise GuardrailError(
                     f"Ya existe un sustituto '{existing_sub}' ({existing_sub_row['status']}) para '{effective_supersedes_id}'."
                 )
@@ -456,7 +512,7 @@ def prepare_delegation(
 
     # If superseding a run that is STILL running/queued (stuck worker!), terminate it atomically FIRST
     # so it can never wake up later and overwrite the substitute's work!
-    if effective_supersedes_id and superseded_run and superseded_run["status"] in {"running", "queued"}:
+    if effective_supersedes_id and superseded_run and superseded_run["status"] in ACTIVE_RUN_STATUSES_SET:
         kill_run(
             effective_supersedes_id,
             reason=f"Detenido automáticamente al ser sustituido por {run_id}",
@@ -663,6 +719,9 @@ def prepare_delegation(
     )
 
 
+LIVE_METRICS_FLUSH_INTERVAL_S = 1.5
+
+
 async def run_prepared_delegation(
     prepared: PreparedDelegation,
     *,
@@ -690,10 +749,17 @@ async def run_prepared_delegation(
     root_run_id = str(run_record.get("root_run_id") or run_id)
     custom_pricing = roster.get("custom_pricing_per_mtok", {})
     prior_tree_spend = (
-        hub_db.get_tree_budget_status(root_run_id)["spent_usd"]
+        (await asyncio.to_thread(hub_db.get_tree_budget_status, root_run_id, exclude_run_id=run_id))["spent_usd"]
         if max_budget_usd and max_budget_usd > 0
         else 0.0
     )
+    # Serializes per-run DB writes offloaded to threads so timeout/cancel finalization never races in-flight writes
+    db_lock = asyncio.Lock()
+
+    async def _db_call(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        async with db_lock:
+            return await asyncio.to_thread(fn, *args, **kwargs)
+
     budget_warned = False
     budget_exceeded = False
     budget_exceeded_msg = ""
@@ -707,6 +773,9 @@ async def run_prepared_delegation(
     cached_tokens = 0
     reported_cost: float | None = None
     captured_session_id: str | None = resume_session_id
+    last_live_flush_ts = t0
+    last_flushed_session: str | None = resume_session_id
+    last_flushed_metrics: tuple[int, int, int, float | None] = (0, 0, 0, None)
     text_chunks: list[str] = []
     stream_text_buf: list[str] = []
     final_summary = ""
@@ -714,7 +783,51 @@ async def run_prepared_delegation(
     exit_code: int | None = 0
     final_status = "done"
 
-    def _check_live_budget() -> bool:
+    async def _maybe_flush_live_metrics(*, force: bool = False) -> None:
+        """Batch live token + live cost persistence (~1.5s) for both CLI and API drivers, and refresh sibling spend."""
+        nonlocal last_live_flush_ts, last_flushed_session, last_flushed_metrics, prior_tree_spend
+        session_changed = bool(captured_session_id and captured_session_id != last_flushed_session)
+        curr_metrics = (input_tokens, output_tokens, cached_tokens, reported_cost)
+        metrics_changed = curr_metrics != last_flushed_metrics and (
+            input_tokens > 0 or output_tokens > 0 or cached_tokens > 0 or reported_cost is not None
+        )
+        now_mono = time.monotonic()
+        interval_elapsed = (now_mono - last_live_flush_ts) >= LIVE_METRICS_FLUSH_INTERVAL_S
+        should_flush_metrics = session_changed or (metrics_changed and (force or interval_elapsed))
+        should_refresh_budget = bool(max_budget_usd and max_budget_usd > 0 and (force or interval_elapsed))
+        if not should_flush_metrics and not should_refresh_budget:
+            return
+        if should_flush_metrics:
+            live_cost = compute_cost(
+                model=model,
+                billing_type=billing_type,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cached_tokens=cached_tokens,
+                reported_cost_usd=reported_cost,
+                custom_pricing=custom_pricing,
+            )
+            await _db_call(
+                hub_db.update_run,
+                run_id,
+                {
+                    "provider_session_id": captured_session_id,
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "cached_tokens": cached_tokens,
+                    "cost_usd": live_cost.cost_usd,
+                    "estimated_equivalent_usd": live_cost.estimated_equivalent_usd,
+                    "cost_source": live_cost.cost_source,
+                },
+            )
+            last_flushed_session = captured_session_id
+            last_flushed_metrics = curr_metrics
+        if should_refresh_budget:
+            tree_stat = await _db_call(hub_db.get_tree_budget_status, root_run_id, exclude_run_id=run_id)
+            prior_tree_spend = tree_stat["spent_usd"]
+        last_live_flush_ts = now_mono
+
+    async def _check_live_budget() -> bool:
         """Check live spend against max_budget_usd; emit 80% warning and return True if >= 100% exceeded."""
         nonlocal budget_warned, budget_exceeded, budget_exceeded_msg, final_status, exit_code
         if not max_budget_usd or max_budget_usd <= 0:
@@ -738,13 +851,15 @@ async def run_prepared_delegation(
                 f"Alerta de presupuesto ({pct:.0f}%): ${total_spend:.4f} / ${max_budget_usd:.2f} USD "
                 f"en la misión {root_run_id}."
             )
-            hub_db.append_event(
+            await _db_call(
+                hub_db.append_event,
                 run_id,
                 "warning",
                 warn_msg[:160],
                 {"spent_usd": total_spend, "max_budget_usd": max_budget_usd, "pct": round(pct, 1)},
             )
-            hub_db.create_message(
+            await _db_call(
+                hub_db.create_message,
                 root_run_id=root_run_id,
                 from_run_id=run_id,
                 from_label="Contabilidad · Presupuesto",
@@ -761,7 +876,8 @@ async def run_prepared_delegation(
             final_status = "killed"
             exit_code = -15
             error_lines.append(budget_exceeded_msg)
-            hub_db.append_event(
+            await _db_call(
+                hub_db.append_event,
                 run_id,
                 "error",
                 budget_exceeded_msg[:160],
@@ -770,16 +886,16 @@ async def run_prepared_delegation(
             return True
         return budget_exceeded
 
-    def _flush_stream_text() -> None:
+    async def _flush_stream_text() -> None:
         if not stream_text_buf:
             return
         combined = "".join(stream_text_buf).strip()
         stream_text_buf.clear()
         if combined:
             preview = combined.splitlines()[0][:140]
-            hub_db.append_event(run_id, "text", preview, {"text": combined[:2000]})
+            await _db_call(hub_db.append_event, run_id, "text", preview, {"text": combined[:2000]})
 
-    def _apply_parsed(ev: ParsedEvent) -> None:
+    async def _apply_parsed(ev: ParsedEvent) -> None:
         nonlocal input_tokens, output_tokens, cached_tokens, reported_cost
         nonlocal captured_session_id, final_summary, final_status
         nonlocal last_activity_ts, saw_terminal_error
@@ -811,13 +927,13 @@ async def run_prepared_delegation(
                 stream_text_buf.append(delta)
                 buf_len = sum(len(x) for x in stream_text_buf)
                 if "\n" in delta or buf_len >= 120:
-                    _flush_stream_text()
+                    await _flush_stream_text()
             return
 
-        _flush_stream_text()
-        hub_db.append_event(run_id, ev.kind, ev.title[:160], ev.payload)
+        await _flush_stream_text()
+        await _db_call(hub_db.append_event, run_id, ev.kind, ev.title[:160], ev.payload)
 
-    pre_state = hub_db.get_run(run_id)
+    pre_state = await _db_call(hub_db.get_run, run_id)
     if pre_state and pre_state["status"] == "killed":
         return pre_state
 
@@ -827,16 +943,17 @@ async def run_prepared_delegation(
                 nonlocal final_status, exit_code
                 ev_counter = 0
                 async for ev in driver.stream_api(spec):
-                    _apply_parsed(ev)
+                    await _apply_parsed(ev)
+                    await _maybe_flush_live_metrics()
                     ev_counter += 1
                     if ev.is_error:
                         final_status = "failed"
                         exit_code = 1
-                    if _check_live_budget():
+                    if await _check_live_budget():
                         break
                     # Periodically check for cross-process `pm kill` so API streaming stops promptly
                     if ev_counter % 8 == 0:
-                        db_row = hub_db.get_run(run_id)
+                        db_row = await _db_call(hub_db.get_run, run_id)
                         if db_row and db_row["status"] == "killed":
                             final_status = "killed"
                             exit_code = -15
@@ -850,9 +967,9 @@ async def run_prepared_delegation(
                 exit_code = -15
                 final_status = "failed"
                 error_lines.append(f"Timeout excedido ({timeout_s}s)")
-                hub_db.append_event(run_id, "error", f"Timeout excedido ({timeout_s}s)", {})
+                await _db_call(hub_db.append_event, run_id, "error", f"Timeout excedido ({timeout_s}s)", {})
             except asyncio.CancelledError:
-                latest_cancel = hub_db.get_run(run_id)
+                latest_cancel = await _db_call(hub_db.get_run, run_id)
                 if api_stream_task.cancelled() and latest_cancel and latest_cancel["status"] == "killed":
                     final_status = "killed"
                     exit_code = -15
@@ -865,8 +982,8 @@ async def run_prepared_delegation(
                         await api_stream_task
                 if _ACTIVE_TASKS.get(run_id) is api_stream_task:
                     _ACTIVE_TASKS.pop(run_id, None)
-                _flush_stream_text()
-            latest_api = hub_db.get_run(run_id)
+                await _flush_stream_text()
+            latest_api = await _db_call(hub_db.get_run, run_id)
             if budget_exceeded or (latest_api and latest_api["status"] == "killed"):
                 final_status = "killed"
         else:
@@ -881,12 +998,12 @@ async def run_prepared_delegation(
             )
             _ACTIVE_PROCS[run_id] = proc
             proc_starttime = _read_proc_starttime(proc.pid)
-            hub_db.update_run(run_id, {"pid": proc.pid, "pid_starttime": proc_starttime})
+            await _db_call(hub_db.update_run, run_id, {"pid": proc.pid, "pid_starttime": proc_starttime})
 
             # Guard against a concurrent `kill_run` that raced between prepare and subprocess spawn
-            post_spawn = hub_db.get_run(run_id)
+            post_spawn = await _db_call(hub_db.get_run, run_id)
             if post_spawn and post_spawn["status"] == "killed":
-                _terminate_pid_group(proc.pid, expected_starttime=proc_starttime, wait_kill=True)
+                await _terminate_pid_group_async(proc.pid, expected_starttime=proc_starttime, wait_kill=True)
 
             async def _read_stdout() -> None:
                 nonlocal last_activity_ts
@@ -898,19 +1015,12 @@ async def run_prepared_delegation(
                     last_activity_ts = time.monotonic()
                     line = raw.decode("utf-8", errors="replace")
                     for ev in driver.parse_line(line):
-                        _apply_parsed(ev)
-                        if captured_session_id or input_tokens or output_tokens:
-                            hub_db.update_run(
-                                run_id,
-                                {
-                                    "provider_session_id": captured_session_id,
-                                    "input_tokens": input_tokens,
-                                    "output_tokens": output_tokens,
-                                    "cached_tokens": cached_tokens,
-                                },
+                        await _apply_parsed(ev)
+                        await _maybe_flush_live_metrics()
+                        if await _check_live_budget():
+                            await _terminate_pid_group_async(
+                                proc.pid, expected_starttime=proc_starttime, wait_kill=True
                             )
-                        if _check_live_budget():
-                            _terminate_pid_group(proc.pid, expected_starttime=proc_starttime, wait_kill=True)
                             return
 
             async def _read_stderr() -> None:
@@ -925,36 +1035,43 @@ async def run_prepared_delegation(
                     if line:
                         error_lines.append(line)
                         if len(error_lines) <= 40:
-                            hub_db.append_event(run_id, "stderr", line[:160], {"line": line})
+                            await _db_call(hub_db.append_event, run_id, "stderr", line[:160], {"line": line})
 
             async def _stall_watchdog() -> None:
                 nonlocal stalled_triggered, exit_code, final_status
-                if stall_s <= 0:
-                    return
-                poll_interval = min(1.0, max(0.05, stall_s / 4.0))
+                poll_interval = min(1.0, max(0.05, stall_s / 4.0)) if stall_s > 0 else 1.5
                 while proc.returncode is None:
                     await asyncio.sleep(poll_interval)
                     if proc.returncode is not None:
                         return
-                    idle = time.monotonic() - last_activity_ts
-                    if idle >= stall_s:
-                        stalled_triggered = True
-                        exit_code = -15
-                        final_status = "failed"
-                        stall_msg = f"Worker atascado sin actividad ({stall_s}s)"
-                        error_lines.append(stall_msg)
-                        hub_db.append_event(
-                            run_id,
-                            "error",
-                            stall_msg,
-                            {"stall_timeout_seconds": stall_s, "idle_seconds": round(idle, 1)},
+                    # Flush any pending live metrics & refresh sibling budget even during silent pauses
+                    await _maybe_flush_live_metrics()
+                    if await _check_live_budget():
+                        await _terminate_pid_group_async(
+                            proc.pid, expected_starttime=proc_starttime, wait_kill=True
                         )
-                        _terminate_pid_group(proc.pid, expected_starttime=proc_starttime, wait_kill=True)
                         return
+                    if stall_s > 0:
+                        idle = time.monotonic() - last_activity_ts
+                        if idle >= stall_s:
+                            stalled_triggered = True
+                            exit_code = -15
+                            final_status = "failed"
+                            stall_msg = f"Worker atascado sin actividad ({stall_s}s)"
+                            error_lines.append(stall_msg)
+                            await _db_call(
+                                hub_db.append_event,
+                                run_id,
+                                "error",
+                                stall_msg,
+                                {"stall_timeout_seconds": stall_s, "idle_seconds": round(idle, 1)},
+                            )
+                            await _terminate_pid_group_async(
+                                proc.pid, expected_starttime=proc_starttime, wait_kill=True
+                            )
+                            return
 
-            watchdog_task: asyncio.Task[None] | None = (
-                asyncio.create_task(_stall_watchdog()) if stall_s > 0 else None
-            )
+            watchdog_task: asyncio.Task[None] | None = asyncio.create_task(_stall_watchdog())
             try:
                 await asyncio.wait_for(
                     asyncio.gather(_read_stdout(), _read_stderr(), proc.wait()),
@@ -963,50 +1080,67 @@ async def run_prepared_delegation(
                 if not stalled_triggered:
                     exit_code = proc.returncode
             except TimeoutError:
-                _terminate_pid_group(proc.pid, expected_starttime=proc_starttime, wait_kill=True)
+                await _terminate_pid_group_async(proc.pid, expected_starttime=proc_starttime, wait_kill=True)
                 exit_code = -15
                 final_status = "failed"
                 error_lines.append(f"Timeout excedido ({timeout_s}s)")
-                hub_db.append_event(run_id, "error", f"Timeout excedido ({timeout_s}s)", {})
+                await _db_call(hub_db.append_event, run_id, "error", f"Timeout excedido ({timeout_s}s)", {})
             finally:
                 if watchdog_task is not None and not watchdog_task.done():
                     watchdog_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await watchdog_task
-                _flush_stream_text()
+                await _flush_stream_text()
                 # Guarantee zero orphan subprocesses on any exception, cancellation, or error
                 if proc.returncode is None:
-                    _terminate_pid_group(proc.pid, expected_starttime=proc_starttime, wait_kill=True)
+                    await _terminate_pid_group_async(proc.pid, expected_starttime=proc_starttime, wait_kill=True)
                     with contextlib.suppress(Exception):
                         await asyncio.wait_for(proc.wait(), timeout=2.0)
                 _ACTIVE_PROCS.pop(run_id, None)
 
             # Check if run was killed externally or stopped by budget cap while running
-            latest = hub_db.get_run(run_id)
+            latest = await _db_call(hub_db.get_run, run_id)
             if budget_exceeded or (latest and latest["status"] == "killed"):
                 final_status = "killed"
             elif stalled_triggered or saw_terminal_error or exit_code != 0:
                 final_status = "failed"
     except asyncio.CancelledError:
-        latest_c = hub_db.get_run(run_id)
-        if latest_c and latest_c["status"] in {"running", "queued"}:
-            hub_db.finalize_run(
+        latest_c = await _db_call(hub_db.get_run, run_id)
+        if latest_c and latest_c["status"] in ACTIVE_RUN_STATUSES_SET:
+            cancel_cost = compute_cost(
+                model=model,
+                billing_type=billing_type,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cached_tokens=cached_tokens,
+                reported_cost_usd=reported_cost,
+                custom_pricing=custom_pricing,
+            )
+            await _db_call(
+                hub_db.finalize_run,
                 run_id,
                 {
                     "status": "killed",
+                    "provider_session_id": captured_session_id,
                     "exit_code": -15,
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "cached_tokens": cached_tokens,
+                    "cost_usd": cancel_cost.cost_usd,
+                    "estimated_equivalent_usd": cancel_cost.estimated_equivalent_usd,
+                    "cost_source": cancel_cost.cost_source,
                     "duration_ms": int((time.monotonic() - t0) * 1000),
                     "finished_at": utc_now(),
                     "error_message": "Ejecución cancelada (cliente o servidor interrumpido).",
                 },
             )
-            hub_db.append_event(run_id, "error", "Ejecución cancelada", {"cancelled": True})
+            await _db_call(hub_db.append_event, run_id, "error", "Ejecución cancelada", {"cancelled": True})
         raise
     except Exception as exc:
         final_status = "failed"
         exit_code = 1
         error_lines.append(str(exc))
-        hub_db.append_event(run_id, "error", str(exc)[:160], {"exception": repr(exc)})
+        await _db_call(hub_db.append_event, run_id, "error", str(exc)[:160], {"exception": repr(exc)})
 
     duration_ms = int((time.monotonic() - t0) * 1000)
     cost = compute_cost(
@@ -1021,7 +1155,9 @@ async def run_prepared_delegation(
 
     diff_stat, diff_full = ("", "")
     if worktree_path:
-        diff_stat, diff_full = capture_worktree_diff(Path(worktree_path), base_commit=base_commit)
+        diff_stat, diff_full = await asyncio.to_thread(
+            capture_worktree_diff, Path(worktree_path), base_commit=base_commit
+        )
 
     summary_text = final_summary or "".join(text_chunks).strip()
     if len(summary_text) > 12_000:
@@ -1045,11 +1181,12 @@ async def run_prepared_delegation(
             "o restringe la tarea a lectura de archivos si es `readonly`."
         )
         error_lines.append(msg)
-        hub_db.append_event(run_id, "error", msg[:160], {"stderr_tail": error_lines[-4:]})
+        await asyncio.to_thread(hub_db.append_event, run_id, "error", msg[:160], {"stderr_tail": error_lines[-4:]})
 
     error_summary = "\n".join(error_lines[-12:]) if final_status in {"failed", "killed"} else ""
 
-    updated = hub_db.finalize_run(
+    updated = await _db_call(
+        hub_db.finalize_run,
         run_id,
         {
             "status": final_status,
@@ -1071,7 +1208,8 @@ async def run_prepared_delegation(
     )
 
     effective_status = updated["status"] if updated else final_status
-    hub_db.append_event(
+    await _db_call(
+        hub_db.append_event,
         run_id,
         "done" if effective_status == "done" else "error",
         f"Estado final: {effective_status} ({duration_ms / 1000:.1f}s)",
@@ -1086,44 +1224,48 @@ async def run_prepared_delegation(
 
     if effective_status == "done":
         allow_matching = bool(roster.get("guardrails", {}).get("auto_resolve_matching_failures", True))
-        resolved_runs = hub_db.auto_resolve_superseded_runs(
+        resolved_runs = await asyncio.to_thread(
+            hub_db.auto_resolve_superseded_runs,
             run_id,
             allow_matching_title_heuristic=allow_matching,
         )
         if resolved_runs:
             resolved_ids = [r["id"] for r in resolved_runs]
-            hub_db.append_event(
+            await asyncio.to_thread(
+                hub_db.append_event,
                 run_id,
                 "status",
                 f"Auto-resueltas {len(resolved_ids)} tarjeta(s) fallida(s): {', '.join(resolved_ids)}",
                 {"auto_resolved_run_ids": resolved_ids},
             )
-        return hub_db.get_run(run_id) or updated or run_record
+        return (await asyncio.to_thread(hub_db.get_run, run_id)) or updated or run_record
 
     if effective_status == "failed":
-        latest_after = hub_db.get_run(run_id)
+        latest_after = await asyncio.to_thread(hub_db.get_run, run_id)
         # If this run was already superseded by a completed substitute while shutting down, auto-resolve silently
         existing_sub_id = latest_after.get("superseded_by_run_id") if latest_after else None
         if existing_sub_id:
-            sub_row = hub_db.get_run(existing_sub_id)
+            sub_row = await asyncio.to_thread(hub_db.get_run, existing_sub_id)
             if sub_row and sub_row["status"] == "done":
-                hub_db.resolve_failed_run(
+                await asyncio.to_thread(
+                    hub_db.resolve_failed_run,
                     run_id,
                     resolution="superseded",
                     superseded_by_run_id=existing_sub_id,
                     note=f"Superado automáticamente por {existing_sub_id} (ya completado).",
                     actor_label="Runner",
                 )
-                return hub_db.get_run(run_id) or updated or run_record
+                return (await asyncio.to_thread(hub_db.get_run, run_id)) or updated or run_record
 
-        triage = auto_triage_failed_run(
+        triage = await asyncio.to_thread(
+            auto_triage_failed_run,
             run_id,
             timeout_s=timeout_s,
             db=hub_db,
             notify_director=True,
         )
         # Re-read fresh DB row before considering auto-retry so a concurrent kill or manual supersede never retries!
-        fresh_row = hub_db.get_run(run_id)
+        fresh_row = await asyncio.to_thread(hub_db.get_run, run_id)
         can_auto_retry = bool(
             fresh_row
             and fresh_row["status"] == "failed"
@@ -1131,7 +1273,7 @@ async def run_prepared_delegation(
             and not fresh_row.get("superseded_by_run_id")
         )
         existing_retry_count = int(run_record.get("retry_count") or 0)
-        chain_depth = hub_db.count_retry_chain_depth(run_id)
+        chain_depth = await asyncio.to_thread(hub_db.count_retry_chain_depth, run_id)
         if (
             can_auto_retry
             and prepared.auto_retry_on_recoverable_failure
@@ -1160,16 +1302,20 @@ async def run_prepared_delegation(
                 retry_count=existing_retry_count + 1,
             )
             try:
-                retry_prepared = prepare_delegation(retry_req, db=hub_db, env=prepared.env_snapshot)
+                retry_prepared = await asyncio.to_thread(
+                    prepare_delegation, retry_req, db=hub_db, env=prepared.env_snapshot
+                )
             except (GuardrailError, WorktreeError, ValueError, RuntimeError) as exc:
-                hub_db.append_event(
+                await asyncio.to_thread(
+                    hub_db.append_event,
                     run_id,
                     "warning",
                     f"Auto-retry bloqueado por guardrail: {str(exc)[:130]}",
                     {"auto_retry_blocked": str(exc)},
                 )
             else:
-                hub_db.create_message(
+                await asyncio.to_thread(
+                    hub_db.create_message,
                     root_run_id=root_run_id,
                     project_id=run_record["project_id"],
                     from_run_id=run_id,
@@ -1184,7 +1330,7 @@ async def run_prepared_delegation(
                 )
                 return await run_prepared_delegation(retry_prepared, db=hub_db)
 
-    return hub_db.get_run(run_id) or updated or run_record
+    return (await asyncio.to_thread(hub_db.get_run, run_id)) or updated or run_record
 
 
 async def execute_delegation(
@@ -1195,8 +1341,59 @@ async def execute_delegation(
 ) -> dict[str, Any]:
     """Execute a delegated CLI or API run, streaming normalized events into SQLite."""
     hub_db = db or HubDB()
-    prepared = prepare_delegation(req, db=hub_db, env=env)
+    prepared = await asyncio.to_thread(prepare_delegation, req, db=hub_db, env=env)
     return await run_prepared_delegation(prepared, db=hub_db)
+
+
+async def _terminate_pid_group_async(
+    pid: int | None,
+    *,
+    expected_starttime: str | None = None,
+    expected_provider: str | None = None,
+    wait_kill: bool = False,
+) -> bool:
+    """Non-blocking async process-group termination (uses `asyncio.sleep`, never stalls the event loop)."""
+    if not pid or pid <= 1:
+        return False
+    if expected_starttime or expected_provider:
+        if not _proc_matches_identity(
+            pid,
+            expected_starttime=expected_starttime,
+            expected_provider=expected_provider,
+        ):
+            return False
+
+    sent = False
+    try:
+        os.killpg(pid, signal.SIGTERM)
+        sent = True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            sent = True
+        except Exception:
+            return False
+
+    if sent and wait_kill:
+        for _ in range(8):
+            if not _pgroup_has_live_members(
+                pid, expected_starttime=expected_starttime, expected_provider=expected_provider
+            ):
+                return True
+            await asyncio.sleep(0.05)
+        if _pgroup_has_live_members(
+            pid, expected_starttime=expected_starttime, expected_provider=expected_provider
+        ):
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except PermissionError:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    return sent
 
 
 def _terminate_pid_group(
@@ -1231,20 +1428,30 @@ def _terminate_pid_group(
 
     if sent and wait_kill:
         for _ in range(8):
-            if not _proc_matches_identity(pid, expected_starttime=expected_starttime):
+            if not _pgroup_has_live_members(
+                pid, expected_starttime=expected_starttime, expected_provider=expected_provider
+            ):
                 return True
             time.sleep(0.05)
-        if _proc_matches_identity(pid, expected_starttime=expected_starttime):
-            with contextlib.suppress(OSError):
+        if _pgroup_has_live_members(
+            pid, expected_starttime=expected_starttime, expected_provider=expected_provider
+        ):
+            try:
                 os.killpg(pid, signal.SIGKILL)
+            except PermissionError:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
     return sent
 
 
 def reconcile_orphan_runs(db: HubDB | None = None) -> int:
-    """Mark stale `running` delegated runs whose subprocess is dead after a server restart as `failed`."""
+    """Mark stale `running`/`starting` delegated runs whose subprocess is dead after a server restart as `failed`."""
     hub_db = db or HubDB()
     reconciled = 0
-    for run in hub_db.list_runs(status="running", limit=200):
+    candidates = hub_db.list_runs(status="running", limit=200) + hub_db.list_runs(status="starting", limit=200)
+    for run in candidates:
         run_id = run["id"]
         if run_id in _ACTIVE_PROCS or run_id in _ACTIVE_TASKS:
             continue
@@ -1302,7 +1509,14 @@ def kill_run(run_id: str, reason: str = "Detenido por el usuario", *, db: HubDB 
 
     active_task = _ACTIVE_TASKS.get(run_id)
     if active_task is not None and not active_task.done():
-        active_task.cancel()
+        try:
+            task_loop = active_task.get_loop()
+            if task_loop.is_running():
+                task_loop.call_soon_threadsafe(active_task.cancel)
+            else:
+                active_task.cancel()
+        except RuntimeError:
+            active_task.cancel()
         terminated = True
 
     diff_stat, diff_full = (claimed.get("git_diff_stat", ""), claimed.get("git_diff", ""))

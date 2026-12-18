@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   Building2,
@@ -61,6 +61,9 @@ export default function App() {
   const [launchNotice, setLaunchNotice] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const lastRevisionRef = useRef(0);
+  const lastEpochRef = useRef("");
+  const sseConnectedRef = useRef(false);
 
   const [selectedRun, setSelectedRun] = useState<RunRecord | null>(null);
   const [delegateOpen, setDelegateOpen] = useState(false);
@@ -86,10 +89,45 @@ export default function App() {
 
   const manualRefresh = useCallback(() => {
     loadRoster();
-    api.getProjects().then(setProjects).catch(() => {});
-    api.getRuns().then(setRuns).catch(() => {});
-    api.getBoard().then(setBoardEntries).catch(() => {});
-    api.getKanbanColumns().then(setKanbanColumns).catch(() => {});
+    // When SSE is connected, avoid triggering 5 parallel HTTP GETs that can race out-of-order;
+    // SSE pushes authoritative snapshots within 0.5s while refreshKey nudges the open Inspector.
+    if (!sseConnectedRef.current) {
+      const reqRev = lastRevisionRef.current;
+      const reqEpoch = lastEpochRef.current;
+      const isStaleFallback = () =>
+        sseConnectedRef.current ||
+        lastEpochRef.current !== reqEpoch ||
+        lastRevisionRef.current > reqRev;
+
+      api
+        .getProjects()
+        .then((list) => {
+          if (!isStaleFallback()) setProjects(list);
+        })
+        .catch(() => {});
+      api
+        .getRunsWithRevision()
+        .then(({ runs: fetchedRuns, revision, epoch }) => {
+          const epochChanged = Boolean(epoch && lastEpochRef.current && epoch !== lastEpochRef.current);
+          if (!epochChanged && revision > 0 && revision < lastRevisionRef.current) return;
+          if (epoch) lastEpochRef.current = epoch;
+          if (revision > 0) lastRevisionRef.current = revision;
+          setRuns(fetchedRuns);
+        })
+        .catch(() => {});
+      api
+        .getBoard()
+        .then((list) => {
+          if (!isStaleFallback()) setBoardEntries(list);
+        })
+        .catch(() => {});
+      api
+        .getKanbanColumns()
+        .then((list) => {
+          if (!isStaleFallback()) setKanbanColumns(list);
+        })
+        .catch(() => {});
+    }
     setRefreshKey((k) => k + 1);
   }, [loadRoster]);
 
@@ -100,8 +138,17 @@ export default function App() {
   // Single root-level authenticated SSE stream (or reactive in-memory demo sandbox when VITE_DEMO_MODE=true)
   useEffect(() => {
     if (demoMode) {
+      sseConnectedRef.current = true;
       setSseConnected(true);
       return subscribeDemoUpdates((data) => {
+        const epochChanged = Boolean(
+          data.db_epoch && lastEpochRef.current && data.db_epoch !== lastEpochRef.current,
+        );
+        if (!epochChanged && typeof data.revision === "number" && data.revision < lastRevisionRef.current) {
+          return;
+        }
+        if (data.db_epoch) lastEpochRef.current = data.db_epoch;
+        if (typeof data.revision === "number") lastRevisionRef.current = data.revision;
         setRuns(data.runs);
         setProjects(data.projects);
         setMessages(data.messages);
@@ -115,9 +162,18 @@ export default function App() {
     let es: EventSource | null = null;
     let reconnectTimer: number | null = null;
 
-    const applyPayload = (evt: MessageEvent) => {
+    const applyPayload = (evt: MessageEvent, isSnapshot: boolean) => {
       try {
         const data = JSON.parse(evt.data);
+        const rev = typeof data.revision === "number" ? data.revision : null;
+        const epoch = typeof data.db_epoch === "string" ? data.db_epoch : "";
+        const epochChanged = Boolean(epoch && lastEpochRef.current && epoch !== lastEpochRef.current);
+        // Always accept authoritative `snapshot` (handles DB reset/recreation cleanly); guard monotonic order on `update`
+        if (!isSnapshot && !epochChanged && rev !== null && rev < lastRevisionRef.current) {
+          return;
+        }
+        if (epoch) lastEpochRef.current = epoch;
+        if (rev !== null) lastRevisionRef.current = rev;
         if (Array.isArray(data.runs)) setRuns(data.runs);
         if (Array.isArray(data.projects)) setProjects(data.projects);
         if (Array.isArray(data.messages)) setMessages(data.messages);
@@ -129,6 +185,9 @@ export default function App() {
       }
     };
 
+    const onSnapshot = (evt: MessageEvent) => applyPayload(evt, true);
+    const onUpdate = (evt: MessageEvent) => applyPayload(evt, false);
+
     const connect = async () => {
       if (cancelled) return;
       try {
@@ -137,10 +196,14 @@ export default function App() {
         const stream = new EventSource(`/api/events/stream?ticket=${encodeURIComponent(ticket)}`);
         es = stream;
         stream.onopen = () => {
-          if (!cancelled) setSseConnected(true);
+          if (!cancelled) {
+            sseConnectedRef.current = true;
+            setSseConnected(true);
+          }
         };
         stream.onerror = () => {
           if (cancelled) return;
+          sseConnectedRef.current = false;
           setSseConnected(false);
           stream.close();
           if (es === stream) es = null;
@@ -151,10 +214,11 @@ export default function App() {
             }, 1500);
           }
         };
-        stream.addEventListener("snapshot", applyPayload);
-        stream.addEventListener("update", applyPayload);
+        stream.addEventListener("snapshot", onSnapshot);
+        stream.addEventListener("update", onUpdate);
       } catch {
         if (cancelled) return;
+        sseConnectedRef.current = false;
         setSseConnected(false);
         if (reconnectTimer === null) {
           reconnectTimer = window.setTimeout(() => {
@@ -169,10 +233,11 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      sseConnectedRef.current = false;
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       if (es) {
-        es.removeEventListener("snapshot", applyPayload);
-        es.removeEventListener("update", applyPayload);
+        es.removeEventListener("snapshot", onSnapshot);
+        es.removeEventListener("update", onUpdate);
         es.close();
       }
     };
@@ -193,7 +258,9 @@ export default function App() {
     ? boardEntries.filter((b) => visibleRootIds.has(b.root_run_id))
     : boardEntries;
 
-  const activeRunningCount = filteredRuns.filter((r) => r.status === "running").length;
+  const activeRunningCount = filteredRuns.filter(
+    (r) => r.status === "running" || r.status === "starting",
+  ).length;
 
   const activeSelectedRun = selectedRun
     ? runs.find((r) => r.id === selectedRun.id) ?? selectedRun

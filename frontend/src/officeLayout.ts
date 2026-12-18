@@ -22,7 +22,7 @@ export interface TargetActor {
   roleLabel: string;
   modelLabel: string;
   taskTitle: string;
-  status: "running" | "meeting" | "done" | "failed" | "killed" | "queued";
+  status: "running" | "starting" | "meeting" | "done" | "failed" | "killed" | "queued";
   zone: ZoneId;
   target: Point;
   isInfra: boolean;
@@ -49,6 +49,28 @@ export interface OfficeFloorPlan {
   hiddenLoungeCount: number;
   hiddenActiveCount: number;
   activeRunningCount: number;
+  queuedRunsCount: number;
+}
+
+export function isActiveRunStatus(status: RunRecord["status"]): boolean {
+  return status === "running" || status === "starting" || status === "queued";
+}
+
+export function isExecutingRunStatus(status: RunRecord["status"]): boolean {
+  return status === "running" || status === "starting";
+}
+
+export function getRunStatusTone(
+  run: Pick<RunRecord, "status" | "resolution_status">,
+): "tone-ok" | "tone-info" | "tone-warn" | "tone-neutral" | "tone-danger" {
+  if (run.status === "done") return "tone-ok";
+  if (run.status === "running" || run.status === "starting") return "tone-info";
+  if (run.status === "queued") return "tone-neutral";
+  if (run.resolution_status === "superseded" || run.resolution_status === "dismissed") {
+    return "tone-neutral";
+  }
+  if (run.status === "killed") return "tone-warn";
+  return "tone-danger";
 }
 
 // Organic 8-room studio layout (4 top + 4 bottom, asymmetric real-company sizing, ZERO blocked doorways):
@@ -423,7 +445,7 @@ export function planOfficeFloor(
 ): OfficeFloorPlan {
   const activelyRetriedIds = new Set<string>();
   for (const r of runs) {
-    if ((r.status === "running" || r.status === "queued") && r.supersedes_run_id) {
+    if (isActiveRunStatus(r.status) && r.supersedes_run_id) {
       activelyRetriedIds.add(r.supersedes_run_id);
     }
   }
@@ -438,15 +460,23 @@ export function planOfficeFloor(
     const doneA = isClosedDone(a);
     const doneB = isClosedDone(b);
     const rank = (r: RunRecord, doneFlag: boolean) =>
-      doneFlag ? 2 : r.status === "running" ? 0 : r.status === "failed" || r.status === "killed" ? 1 : 2;
+      doneFlag
+        ? 3
+        : isExecutingRunStatus(r.status)
+          ? 0
+          : r.status === "failed" || r.status === "killed"
+            ? 1
+            : 2;
     const diff = rank(a, doneA) - rank(b, doneB);
     return diff !== 0 ? diff : b.started_at.localeCompare(a.started_at);
   });
 
-  // Bottom cards show up to 8 recent runs (even if some older completed runs are grouped in Zona Café history)
+  // Bottom cards show up to 8 recent runs (including queued runs and completed runs grouped in Zona Café)
   const cardRuns = sortedAll.slice(0, 8);
 
-  const activeRuns = sortedAll.filter((r) => !isClosedDone(r));
+  const queuedRuns = sortedAll.filter((r) => r.status === "queued");
+  // Queued runs wait for a concurrency slot without displacing the Resident Director or occupying unlit coding desks.
+  const activeRuns = sortedAll.filter((r) => !isClosedDone(r) && r.status !== "queued");
   const completedRuns = sortedAll.filter((r) => isClosedDone(r));
 
   // Cap completed avatars on the Zona Café floor to LOUNGE_SLOTS.length (3) so they NEVER crowd or stack.
@@ -752,7 +782,7 @@ export function planOfficeFloor(
     } else {
       const bayIndex = deskMap[run.id];
       if (bayIndex === undefined) continue;
-      if (status === "running") {
+      if (status === "running" || status === "starting") {
         occDesks.add(bayIndex);
       }
       targetActors.push({
@@ -771,9 +801,9 @@ export function planOfficeFloor(
   }
 
   const infraActive = targetActors.some(
-    (a) => a.isInfra && (a.status === "running" || a.status === "meeting"),
+    (a) => a.isInfra && (a.status === "running" || a.status === "starting" || a.status === "meeting"),
   );
-  const activeRunningCount = activeRuns.filter((r) => r.status === "running").length;
+  const activeRunningCount = activeRuns.filter((r) => isExecutingRunStatus(r.status)).length;
 
   return {
     targetActors,
@@ -787,5 +817,6 @@ export function planOfficeFloor(
     hiddenLoungeCount,
     hiddenActiveCount,
     activeRunningCount,
+    queuedRunsCount: queuedRuns.length,
   };
 }

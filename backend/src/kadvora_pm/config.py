@@ -247,6 +247,8 @@ def load_local_env() -> None:
     ]
     for env_path in candidates:
         for key, val in parse_dotenv_file(env_path).items():
+            if key.startswith("PM_"):
+                continue
             if val and not os.environ.get(key):
                 os.environ[key] = val
 

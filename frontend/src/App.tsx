@@ -15,6 +15,7 @@ import { subscribeDemoUpdates } from "./demoBackend";
 import { useI18n } from "./i18n";
 import { CostsView } from "./components/CostsView";
 import { DelegateModal, type HirePreset } from "./components/DelegateModal";
+import { clearQuickBarDraft } from "./components/DirectorQuickBar";
 import { KadvoraLogo } from "./components/KadvoraLogo";
 import { LessonsView } from "./components/LessonsView";
 import { MissionControl } from "./components/MissionControl";
@@ -497,6 +498,7 @@ export default function App() {
           {activeTab === "office" && (
             <Office2D
               runs={filteredRuns}
+              allRuns={runs}
               messages={filteredMessages}
               boardEntries={filteredBoard}
               kanbanColumns={kanbanColumns}
@@ -512,6 +514,7 @@ export default function App() {
               }}
               onSelectProject={setSelectedProjectId}
               onSelectRun={setSelectedRun}
+              onOpenRunById={handleOpenRunById}
               onOpenDelegate={() => {
                 setRelaunchSeed(null);
                 setHirePreset(null);
@@ -530,13 +533,20 @@ export default function App() {
           {activeTab === "mission" && (
             <MissionControl
               runs={filteredRuns}
+              allRuns={runs}
               messages={filteredMessages}
               boardEntries={filteredBoard}
               kanbanColumns={kanbanColumns}
               projects={projects}
+              providers={headerProviders}
               selectedProjectId={selectedProjectId}
               onSelectRun={setSelectedRun}
               onOpenRunById={handleOpenRunById}
+              onHirePreset={(preset) => {
+                setRelaunchSeed(null);
+                setHirePreset(preset);
+                setDelegateOpen(true);
+              }}
               onRelaunch={(run) => {
                 setSelectedRun(null);
                 setHirePreset(null);
@@ -614,6 +624,9 @@ export default function App() {
           setHirePreset(null);
         }}
         onCreated={(notice) => {
+          if (hirePreset?.fromQuickBar) {
+            clearQuickBarDraft();
+          }
           if (notice) setLaunchNotice(notice);
           manualRefresh();
         }}

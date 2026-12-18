@@ -3,7 +3,7 @@ import { FolderGit2, KeyRound, Link2, Play, Search, Timer, X } from "lucide-reac
 import { api } from "../api";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import { useI18n } from "../i18n";
-import { formatProviderShortLabel, getProviderTheme } from "../officeData";
+import { formatProviderShortLabel, formatRoleName, getProviderTheme } from "../officeData";
 import { isActiveRunStatus } from "../officeLayout";
 import type { ProjectRecord, ProviderStatus, RunRecord } from "../types";
 
@@ -13,6 +13,8 @@ export interface HirePreset {
   isolation?: string;
   taskTitle?: string;
   prompt?: string;
+  projectPath?: string;
+  fromQuickBar?: boolean;
 }
 
 interface DiscoveredProject {
@@ -121,7 +123,9 @@ export function DelegateModal({
   }, [open]);
 
   const seedRunId = seedRun?.id || "";
-  const hirePresetKey = hirePreset ? `${hirePreset.role}:${hirePreset.taskTitle || ""}` : "";
+  const hirePresetKey = hirePreset
+    ? `${hirePreset.role}:${hirePreset.provider || ""}:${hirePreset.isolation || ""}:${hirePreset.projectPath || ""}:${hirePreset.taskTitle || ""}`
+    : "";
 
   useEffect(() => {
     if (!open) return;
@@ -221,7 +225,7 @@ export function DelegateModal({
       setIsolation(hirePreset.isolation || "worktree");
       setTaskTitle(hirePreset.taskTitle || "");
       setPrompt(hirePreset.prompt || "");
-      setProjectPath(defaultPath);
+      setProjectPath(hirePreset.projectPath || defaultPath);
       setSupersedesRunId(null);
       setTimeoutInput("");
     } else {
@@ -233,6 +237,8 @@ export function DelegateModal({
       }
       setRoleName("worker");
       setIsolation("worktree");
+      setTaskTitle("");
+      setPrompt("");
       setProjectPath(defaultPath);
       setSupersedesRunId(null);
       setTimeoutInput("");
@@ -371,7 +377,7 @@ export function DelegateModal({
               : seedRun
                 ? t("delegate.titleRelaunch")
                 : hirePreset
-                  ? t("delegate.titleHire", { role: hirePreset.role })
+                  ? t("delegate.titleHire", { role: formatRoleName(hirePreset.role, lang) })
                   : t("delegate.titleDefault")}
           </h3>
           <button

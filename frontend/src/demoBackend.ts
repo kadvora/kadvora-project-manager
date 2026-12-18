@@ -1,3 +1,4 @@
+import { normalizeTitleForCollision } from "./directorTriage";
 import { buildResumeThread, isActiveRunStatus } from "./officeLayout";
 import type {
   AgentMessage,
@@ -1378,7 +1379,28 @@ export const demoApi = {
   }) => {
     const id = `run_demo_${Math.random().toString(36).slice(2, 7)}`;
     const project = state.projects.find((p) => p.root_path === payload.project_path) || state.projects[0];
-    const prov = DEMO_PROVIDERS.find((p) => p.id === payload.provider) || DEMO_PROVIDERS[0];
+    const prov = DEMO_PROVIDERS.find((p) => p.id === payload.provider);
+    if (!prov) {
+      throw new Error(`Unknown provider '${payload.provider}' in demo roster.`);
+    }
+    const roleLow = (payload.role_name || "worker").trim().toLowerCase();
+    const normTitle = normalizeTitleForCollision(payload.task_title || "");
+    if (normTitle.length >= 6) {
+      const dup = state.runs.find(
+        (r) =>
+          r.project_id === project.id &&
+          isActiveRunStatus(r.status) &&
+          r.origin === "delegated" &&
+          r.id !== payload.supersedes_run_id &&
+          (r.role_name || "").trim().toLowerCase() === roleLow &&
+          normalizeTitleForCollision(r.task_title) === normTitle,
+      );
+      if (dup) {
+        throw new Error(
+          `Active run ${dup.id} is already running this exact task (${roleLow} · '${dup.task_title}').`,
+        );
+      }
+    }
     const explicitParent = payload.parent_run_id
       ? state.runs.find((r) => r.id === payload.parent_run_id)
       : undefined;
@@ -1456,7 +1478,12 @@ export const demoApi = {
     state.runs.unshift(newRun);
     scheduleDemoQueue(true);
 
-    return { status: "started", run_id: id, supersedes_run_id: payload.supersedes_run_id || null };
+    return {
+      status: "started",
+      run_status: newRun.status,
+      run_id: id,
+      supersedes_run_id: payload.supersedes_run_id || null,
+    };
   },
   resolveRun: async (
     runId: string,

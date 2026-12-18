@@ -200,7 +200,7 @@ const httpApi = {
     },
     signal?: AbortSignal,
   ) =>
-    req<{ status: string; run_id?: string; supersedes_run_id?: string | null }>("/api/runs", {
+    req<{ status: string; run_status?: string; run_id?: string; supersedes_run_id?: string | null }>("/api/runs", {
       method: "POST",
       body: JSON.stringify(payload),
       timeoutMs: 10000,

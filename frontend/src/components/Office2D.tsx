@@ -52,11 +52,13 @@ import type {
   RunRecord,
 } from "../types";
 import type { HirePreset } from "./DelegateModal";
+import { DirectorQuickBar } from "./DirectorQuickBar";
 import { OfficeCat, OfficeRoomHotspots, PixelChibi, PixelOfficeBackdrop } from "./OfficePixelArt";
 import { OfficePopupModal, type OfficeHotspotKind } from "./OfficePopupModal";
 
 interface Office2DProps {
   runs: RunRecord[];
+  allRuns?: RunRecord[];
   messages: AgentMessage[];
   boardEntries: BoardEntry[];
   kanbanColumns: KanbanColumnRecord[];
@@ -68,6 +70,7 @@ interface Office2DProps {
   onRestoreArchived: () => void;
   onSelectProject: (projectId: string) => void;
   onSelectRun: (run: RunRecord) => void;
+  onOpenRunById?: (runId: string) => void;
   onOpenDelegate: () => void;
   onHirePreset: (preset: HirePreset) => void;
   onNavigateTab: (tab: "mission" | "costs" | "lessons" | "roster") => void;
@@ -86,6 +89,7 @@ interface MotionState {
 
 export function Office2D({
   runs,
+  allRuns,
   messages,
   boardEntries,
   kanbanColumns,
@@ -97,6 +101,7 @@ export function Office2D({
   onRestoreArchived,
   onSelectProject,
   onSelectRun,
+  onOpenRunById,
   onOpenDelegate,
   onHirePreset,
   onNavigateTab,
@@ -1048,6 +1053,19 @@ export function Office2D({
           {/* Keep 100% of the 8-room office unobstructed even with 0 active runs */}
         </div>
       </div>
+
+      {/* Inline Director Quick Dispatch Bar below the 8-room SVG stage (outside overflow-x-auto, never sticky z-40) */}
+      <DirectorQuickBar
+        projects={projects}
+        providers={providers}
+        runs={runs}
+        allRuns={allRuns}
+        selectedProjectId={selectedProjectId}
+        onOpenRunById={onOpenRunById}
+        onOpenAdvanced={onHirePreset}
+        onRefresh={() => onRefresh?.()}
+        className="mx-auto max-w-[1540px]"
+      />
 
       {/* Non-blocking studio welcome bar below the 8-room stage when no active runs exist yet */}
       {targetActors.length === 0 && (

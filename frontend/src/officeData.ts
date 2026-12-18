@@ -845,6 +845,7 @@ const ROLE_LABELS_ES: Record<string, string> = {
   tester: "QA & Tests",
   release: "Releases",
   reviewer: "Reviewer",
+  docs: "Docs",
   security: "Seguridad",
   auditor: "Auditor Sec",
   worker: "Worker",

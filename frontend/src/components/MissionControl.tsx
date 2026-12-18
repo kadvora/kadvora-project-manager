@@ -44,18 +44,24 @@ import type {
   KanbanColumnRecord,
   Lang,
   ProjectRecord,
+  ProviderStatus,
   RunRecord,
 } from "../types";
+import type { HirePreset } from "./DelegateModal";
+import { DirectorQuickBar } from "./DirectorQuickBar";
 
 interface MissionControlProps {
   runs: RunRecord[];
+  allRuns?: RunRecord[];
   messages: AgentMessage[];
   boardEntries: BoardEntry[];
   kanbanColumns: KanbanColumnRecord[];
   projects: ProjectRecord[];
+  providers?: ProviderStatus[];
   selectedProjectId: string;
   onSelectRun: (run: RunRecord) => void;
   onOpenRunById?: (runId: string) => void;
+  onHirePreset?: (preset: HirePreset) => void;
   onRelaunch?: (run: RunRecord) => void;
   onRefresh: () => void;
 }
@@ -229,13 +235,16 @@ function sortMissionDFS(group: RunRecord[]): RunRecord[] {
 
 export function MissionControl({
   runs,
+  allRuns,
   messages,
   boardEntries,
   kanbanColumns,
   projects,
+  providers = [],
   selectedProjectId,
   onSelectRun,
   onOpenRunById,
+  onHirePreset,
   onRelaunch,
   onRefresh,
 }: MissionControlProps) {
@@ -522,24 +531,41 @@ export function MissionControl({
     }
   }
 
+  const quickBar = (
+    <DirectorQuickBar
+      projects={projects}
+      providers={providers}
+      runs={runs}
+      allRuns={allRuns}
+      selectedProjectId={selectedProjectId}
+      onOpenRunById={onOpenRunById}
+      onOpenAdvanced={onHirePreset}
+      onRefresh={onRefresh}
+    />
+  );
+
   if (runs.length === 0) {
     return (
-      <div className="ui-card rounded-2xl p-12 text-center">
-        <KanbanSquare className="mx-auto mb-3 h-10 w-10 text-[var(--ui-text-muted)]" />
-        <h3 className="text-base font-semibold text-[var(--ui-text)]">{t("kanban.emptyTitle")}</h3>
-        <p className="mt-1.5 text-sm text-[var(--ui-text-secondary)]">
-          {t("kanban.emptyDescBefore")}{" "}
-          <code className="rounded bg-[var(--ui-surface-2)] px-1.5 py-0.5 font-mono text-xs text-[var(--ui-accent-text)]">
-            pm delegate
-          </code>{" "}
-          {t("kanban.emptyDescAfter")}
-        </p>
+      <div className="space-y-4">
+        {quickBar}
+        <div className="ui-card rounded-2xl p-12 text-center">
+          <KanbanSquare className="mx-auto mb-3 h-10 w-10 text-[var(--ui-text-muted)]" />
+          <h3 className="text-base font-semibold text-[var(--ui-text)]">{t("kanban.emptyTitle")}</h3>
+          <p className="mt-1.5 text-sm text-[var(--ui-text-secondary)]">
+            {t("kanban.emptyDescBefore")}{" "}
+            <code className="rounded bg-[var(--ui-surface-2)] px-1.5 py-0.5 font-mono text-xs text-[var(--ui-accent-text)]">
+              pm delegate
+            </code>{" "}
+            {t("kanban.emptyDescAfter")}
+          </p>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
+      {quickBar}
       {/* Compact Single-Row Header Toolbar (no duplicate project dropdown) */}
       <div className="ui-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
         <div className="min-w-0">

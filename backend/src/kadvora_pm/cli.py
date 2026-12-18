@@ -426,6 +426,11 @@ def resolve(
 def merge(
     run_id: str = typer.Argument(..., help="ID del run cuya sub-rama deseas mergear en la rama base."),
     squash: bool = typer.Option(False, "--squash", help="Hacer merge con --squash."),
+    keep_worktree: bool = typer.Option(
+        False,
+        "--keep-worktree",
+        help="Conservar la carpeta .pm-worktrees y la rama temporal tras mergear.",
+    ),
 ) -> None:
     """Integra limpiamente la rama `agents/...` del worker en su rama base."""
     db = HubDB()
@@ -440,11 +445,17 @@ def merge(
             branch_name=run["branch_name"],
             target_branch=run["base_branch"],
             worktree_path=Path(run["worktree_path"]) if run.get("worktree_path") else None,
+            base_commit=run.get("base_commit"),
+            run_id=run_id,
             squash=squash,
+            cleanup=not keep_worktree,
         )
         db.update_run(run_id, {"merged_at": utc_now()})
+        if res.get("worktree_cleaned"):
+            db.clear_worktree_path(run.get("worktree_path"), fallback_run_id=run_id)
         db.append_event(run_id, "status", f"Merge completado en {run['base_branch']}", res)
-        console.print(f"[green]Merge OK:[/green] {res['source_branch']} -> {res['target_branch']}")
+        cleaned_hint = " (worktree y rama temporal limpiados)" if res.get("worktree_cleaned") else ""
+        console.print(f"[green]Merge OK:[/green] {res['source_branch']} -> {res['target_branch']}{cleaned_hint}")
     except WorktreeError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc

@@ -1712,7 +1712,7 @@ export const demoApi = {
     if (!run) throw new Error("Run not found");
     return buildDiffPreview(run);
   },
-  mergeRun: async (runId: string) => {
+  mergeRun: async (runId: string, _squash = false, cleanup = true) => {
     const run = state.runs.find((r) => r.id === runId);
     if (!run) throw new Error("Run not found");
     if (run.status !== "done") throw new Error("Only completed (`done`) runs can be merged.");
@@ -1735,13 +1735,23 @@ export const demoApi = {
     if (absTip && absTip.id !== run.id) {
       throw new Error(`Later turn ${absTip.id} (${absTip.status}) already ran on this shared worktree.`);
     }
+    const wt = run.worktree_path;
     run.merged_at = new Date().toISOString();
+    if (cleanup && wt) {
+      for (const peer of state.runs) {
+        if (peer.worktree_path === wt) {
+          peer.worktree_path = null;
+        }
+      }
+    }
     emitUpdate();
     return {
       status: "merged",
       source_branch: run.branch_name || "agents/demo/branch",
       target_branch: run.base_branch || "main",
-      pre_merge_backup_ref: "refs/kadvora-backup/demo-pre-merge",
+      pre_merge_backup_ref: `refs/kadvora-backups/pre-merge-${run.base_branch || "main"}-${run.id}`,
+      worktree_cleaned: cleanup,
+      branch_deleted: cleanup,
     };
   },
   discardRun: async (runId: string) => {

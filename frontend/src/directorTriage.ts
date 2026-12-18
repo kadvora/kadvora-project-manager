@@ -62,7 +62,7 @@ const ARCHITECT_RE =
 const DOCS_RE =
   /\b(readme|changelog|contributing|license|documentacion|documentation|docs|guia\s+de\s+uso|user\s+guide|openapi\s+docs|manual)\b/gi;
 const FRONTEND_RE =
-  /\b(frontend|ui|ux|css|tailwind|react|tsx|jsx|svg|componentes?|modal(?:es)?|drawers?|dropdowns?|desplegables?|headers?|footers?|boton(?:es)?|buttons?|pantallas?|animacion(?:es)?|animate|iluminacion|lighting|dark\s*mode|light\s*mode|tema\s+oscuro|tema\s+claro|responsive|movil(?:es)?|mobile|layout|estilos?|paleta|tipografia|hover|focus|i18n|traduccion(?:es)?|kanban\s+ui|oficina\s+2d|pixel\s+art|avatar(?:es)?|paginador|pagination|iconos?)\b/gi;
+  /\b(frontend|ui|ux|interfaz|css|tailwind|react|tsx|jsx|svg|componentes?|modal(?:es)?|drawers?|dropdowns?|desplegables?|selector(?:es)?|headers?|footers?|boton(?:es)?|buttons?|pantallas?|animacion(?:es)?|animate|iluminacion|lighting|dark\s*mode|light\s*mode|tema\s+oscuro|tema\s+claro|responsive|movil(?:es)?|mobile|layout|estilos?|paleta|tipografia|hover|focus|i18n|traduccion(?:es)?|kanban\s+ui|oficina\s+2d|pixel\s+art|avatar(?:es)?|paginador|pagination|iconos?)\b/gi;
 const BACKEND_RE =
   /\b(backend|api|endpoints?|fastapi|uvicorn|sqlite|sql|database|base\s+de\s+datos|migracion(?:es)?|migration\w*|webhooks?|python|runner|drivers?|mcp|cli|cola\s+fifo|queue|concurrencia|concurrency|workers?|worktrees?|daemon|sse|stream(?:ing)?|auth|jwt|oauth|routes?|db\.py)\b/gi;
 
@@ -74,12 +74,9 @@ const STRICT_READONLY_RE =
 const SCOPED_EXCLUSION_RE =
   /\b(sin\s+(?:modificar|editar|tocar)\w*|without\s+modifying|do\s+not\s+modify|don't\s+modify|no\s+modifiques)\b/gi;
 
-const READONLY_INTENT_RE =
-  /\b(audita\w*|audit(?:a|ar|ing|ed|s)?|auditoria\w*|revisa\w*|revision\w*|review\w*|analiza\w*|analisis|analy[sz]e\w*|investiga\w*|investigat\w*|inspeccion\w*|inspect\w*|explica\w*|explain\w*|comprueba\w*|diagnostica\w*|diagnostico\w*|diagnos\w*|evalua\w*|evaluat\w*|valida\s+si|check\s+whether|informe\s+de)\b/i;
-
 // Scoped verb patterns (avoids matching nouns/participles like "editor", "changelog", "fixtures", "el build")
 const WRITE_INTENT_RE =
-  /\b(implement(?:a|ar|e|o|ando|s|ed|ing)\w*|crea(?:r|lo|la|los|las|me|ndo)?\b|create(?:s|d)?\b|creating\b|anad(?:e|ir|a|elo|ela|elos|elas|iendo)\w*|agreg(?:a|ar|ue|alo|ala)\w*|add(?:s|ed|ing)?\b|arregl(?:a|ar|e|alo|ala|alos|alas)\w*|corrig(?:e|elo|ela|elos|elas)\w*|corregir\w*|fix(?:es|ed|ing)?\b|patch(?:es|ed|ing)?\b|parchea\w*|modific(?:a|ar|alo|ala)\w*|modify(?:ing)?\b|modified\b|cambi(?:a|ar|e|alo|ala)\w*|change(?:s|d)?\b(?!log)|actualiz(?:a|ar|e|alo|ala)\w*|update(?:s|d)?\b|updating\b|edit(?:a|ar|e|alo|ala|s|ed|ing)?\b|escrib(?:e|ir|a|elo|ela)\w*|write(?:s)?\b|writing\b|construy(?:e|a)\w*|construir\w*|refactor(?:iza\w*|ing|ed|s)?\b|elimin(?:a|ar|e|alo|ala)\w*|quit(?:a|ar|e|alo|ala)\w*|remuev(?:e|a)\w*|remove(?:s|d)?\b|delete(?:s|d)?\b|migr(?:a|ar|e)\w*|migrat(?:e|es|ed|ing)\b|mejor(?:a|ar|e|alo|ala)\w*|improv(?:e|es|ed|ing)\b|optimiz(?:a|ar|e|es|ed|ing)\w*|integr(?:a|ar|e|es|ed|ing)\w*|configur(?:a|ar|e|es|ed|ing)\w*|document(?:a|ar|e)\w*|gener(?:a|ar|e|ate|ates|ated|ating)\w*|ajust(?:a|ar|e|alo|ala)\w*|solucion(?:a|ar|e|alo|ala)\w*|resuelv(?:e|a|elo|ela)\w*|resolver\w*|traduc(?:e|ir|elo|ela)\w*|renombr(?:a|ar|e)\w*|rename(?:s|d)?\b|instal(?:a|ar|e)\w*|install(?:s|ed|ing)?\b|muev(?:e|a)\w*|mover\w*|reemplaz(?:a|ar|e)\w*|replace(?:s|d|ing)?\b|conect(?:a|ar|e)\w*|habilit(?:a|ar|e)\w*|anima(?:r|lo|la|me)?\b|haz\b|hazlo\b|pon\b|ponlo\b|mete\b|make\b|set\s+up\b)\b/i;
+  /\b(implement(?:a|ar|e|o|ando|s|ed|ing)\w*|crea(?:r|lo|la|los|las|me|ndo)?\b|create(?:s|d)?\b|creating\b|anad(?:e|ir|a|elo|ela|elos|elas|iendo)\w*|agreg(?:a|ar|ue|alo|ala)\w*|add(?:s|ed|ing)?\b|arregl(?:a|ar|e|alo|ala|alos|alas)\w*|corrig(?:e|elo|ela|elos|elas)\w*|corregir\w*|fix(?:es|ed|ing)?\b|patch(?:es|ed|ing)?\b|parchea\w*|modific(?:a|ar|alo|ala)\w*|modify(?:ing)?\b|modified\b|cambi(?:a|ar|e|alo|ala)\w*|change(?:s|d)?\b(?!log)|actualiz(?:a|ar|e|alo|ala)\w*|update(?:s|d)?\b|updating\b|edit(?:a|ar|e|alo|ala|s|ed|ing)?\b|escrib(?:e|ir|a|elo|ela)\w*|write(?:s)?\b|writing\b|construy(?:e|a)\w*|construir\w*|desarroll(?:a|ar|e|o|ando)\w*|develop(?:s|ed|ing)?\b|redisen(?:a|ar|e)\w*|redesign(?:s|ed|ing)?\b|pul(?:e|ir|elo|ela)\b|polish(?:es|ed|ing)?\b|limpi(?:a|ar|e|alo|ala)\w*|clean\s*up\b|refactor(?:iza\w*|ing|ed|s)?\b|elimin(?:a|ar|e|alo|ala)\w*|quit(?:a|ar|e|alo|ala)\w*|remuev(?:e|a)\w*|remove(?:s|d)?\b|delete(?:s|d)?\b|migr(?:a|ar|e)\w*|migrat(?:e|es|ed|ing)\b|mejor(?:a|ar|e|alo|ala)\w*|improv(?:e|es|ed|ing)\b|optimiz(?:a|ar|e|es|ed|ing)\w*|integr(?:a|ar|e|es|ed|ing)\w*|configur(?:a|ar|e|es|ed|ing)\w*|document(?:a|ar|e)\w*|gener(?:a|ar|e|ate|ates|ated|ating)\w*|ajust(?:a|ar|e|alo|ala)\w*|solucion(?:a|ar|e|alo|ala)\w*|resuelv(?:e|a|elo|ela)\w*|resolver\w*|traduc(?:e|ir|elo|ela)\w*|renombr(?:a|ar|e)\w*|rename(?:s|d)?\b|instal(?:a|ar|e)\w*|install(?:s|ed|ing)?\b|muev(?:e|a)\w*|mover\w*|reemplaz(?:a|ar|e)\w*|replace(?:s|d|ing)?\b|conect(?:a|ar|e)\w*|habilit(?:a|ar|e)\w*|anima(?:r|lo|la|me)?\b|haz\b|hazlo\b|pon\b|ponlo\b|mete\b|make\b|set\s+up\b)\b/i;
 
 const LEADING_FILLER_RE =
   /^(?:(?:hola|hey|oye|vale|bueno|por\s+favor|please|plz|can\s+you|could\s+you|would\s+you|i\s+want\s+(?:you\s+)?to|need\s+(?:you\s+)?to|quiero\s+que|necesito\s+que|puedes|podr[ií]as|hazme\s+el\s+favor\s+de|me\s+gustar[ií]a\s+que|vamos\s+a|let's|lets)\b[\s,:-]*)+/i;
@@ -193,11 +190,9 @@ export function triageDirectorPrompt(
   const folded = foldText(rawText);
 
   const hasStrictReadonly = STRICT_READONLY_RE.test(folded);
-  const hasScopedExclusion = SCOPED_EXCLUSION_RE.test(folded);
   // Strip scoped exclusions (e.g. "sin tocar la base de datos") before scanning write verbs
   const nonNegated = folded.replace(STRICT_READONLY_RE, " ").replace(SCOPED_EXCLUSION_RE, " ");
   const hasWriteIntent = WRITE_INTENT_RE.test(nonNegated);
-  const hasReadonlyIntent = hasStrictReadonly || READONLY_INTENT_RE.test(folded);
 
   // Strip literal 2D office room references like "oficina de seguridad" before scoring Security SOC
   const secText = folded.replace(OFFICE_ROOM_REF_RE, " ");
@@ -232,19 +227,14 @@ export function triageDirectorPrompt(
 
   const finalRole: TriageRole = options?.roleOverride ?? inferredRole;
 
-  // Isolation decision (evaluated on `finalRole`, so switching role to/from `security` updates isolation accurately!):
+  // Safe-by-default isolation decision (evaluated on `finalRole`, so switching role to/from `security` updates cleanly!):
+  // - Default is ALWAYS `readonly` when no clear write intent is present (prevents accidental orphan worktrees).
   // - Security SOC is ALWAYS `readonly` by Kadvora Hub policy (safe audit room).
   // - Explicit strict read-only directives ALWAYS force `readonly`.
-  // - Architect planning or read-only/scoped exclusion without write verbs defaults to `readonly`.
-  // - Everything else defaults to isolated `worktree` so parallel workers never step on each other or `main`.
-  let isolation: TriageIsolation = "worktree";
-  if (
-    finalRole === "security" ||
-    hasStrictReadonly ||
-    (finalRole === "architect" && !hasWriteIntent) ||
-    ((hasReadonlyIntent || hasScopedExclusion) && !hasWriteIntent)
-  ) {
-    isolation = "readonly";
+  // - Clear write verbs (outside Security / strict readonly) promote to an isolated `worktree` branch.
+  let isolation: TriageIsolation = "readonly";
+  if (finalRole !== "security" && !hasStrictReadonly && hasWriteIntent) {
+    isolation = "worktree";
   }
 
   const { provider, isApiOnly } = pickDefaultProvider(providers);

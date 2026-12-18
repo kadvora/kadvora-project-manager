@@ -57,13 +57,15 @@ interface RunInspectorDrawerProps {
   run: RunRecord | null;
   runs?: RunRecord[];
   refreshKey: number;
+  initialTab?: DrawerTab;
+  initialTabKey?: number;
   onClose: () => void;
   onOpenRunById?: (runId: string) => void;
   onRefresh: () => void;
   onRelaunch: (run: RunRecord) => void;
 }
 
-type DrawerTab = "stream" | "summary" | "diff" | "resume" | "postmortem";
+export type DrawerTab = "stream" | "summary" | "diff" | "resume" | "postmortem";
 
 const MAX_THREAD_DRAFTS = 48;
 const threadResumeDrafts = new Map<string, string>();
@@ -87,6 +89,8 @@ export function RunInspectorDrawer({
   run,
   runs = [],
   refreshKey,
+  initialTab = "stream",
+  initialTabKey = 0,
   onClose,
   onOpenRunById,
   onRefresh,
@@ -201,7 +205,7 @@ export function RunInspectorDrawer({
       cooldownTimerRef.current = null;
     }
     setDetail(run);
-    setTab("stream");
+    setTab(initialTab);
     setKillReason("");
     setConfirmAction(null);
     setNotice(null);
@@ -235,6 +239,11 @@ export function RunInspectorDrawer({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run?.id]);
+
+  useEffect(() => {
+    if (!run || !initialTabKey) return;
+    setTab(initialTab);
+  }, [initialTabKey, initialTab, run]);
 
   // Compact lineage signature for the open run's mission so `getMission` ONLY refetches when
   // mission runs or budget spend actually change (never on unrelated 0.5s SSE refreshKey ticks!).
@@ -600,20 +609,30 @@ export function RunInspectorDrawer({
     setNotice(null);
     setError(null);
     try {
-      const res = await api.mergeRun(current.id, squashMerge);
-      setDetail((prev) => (prev ? { ...prev, merged_at: new Date().toISOString() } : prev));
+      const res = await api.mergeRun(current.id, squashMerge, true);
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              merged_at: new Date().toISOString(),
+              ...(res.worktree_cleaned ? { worktree_path: null } : {}),
+            }
+          : prev,
+      );
       lastCompletedTsRef.current = 0;
       fetchRunDetailSingleFlight(current.id, true);
       setConfirmAction(null);
       const backupNote = res.pre_merge_backup_ref
         ? t("inspector.backupRefNote", { ref: res.pre_merge_backup_ref })
         : "";
+      const cleanedNote = res.worktree_cleaned ? t("inspector.worktreeCleanedNote") : "";
       setNotice(
         t("inspector.noticeMerged", {
           squash: squashMerge ? "(squash) " : "",
           source: res.source_branch,
           target: res.target_branch,
           backup: backupNote,
+          cleaned: cleanedNote,
         }),
       );
       if (tab === "diff") loadDiffPreview(current.id);

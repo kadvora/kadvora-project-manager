@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import {
+  AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
   Cpu,
   Eye,
   GitBranch,
+  GitMerge,
   Loader2,
   Send,
   SlidersHorizontal,
@@ -25,7 +27,11 @@ import {
   formatRoleName,
   getProviderTheme,
 } from "../officeData";
-import { isExecutingRunStatus } from "../officeLayout";
+import {
+  PENDING_MERGE_WARN_THRESHOLD,
+  getPendingMergeRuns,
+  isExecutingRunStatus,
+} from "../officeLayout";
 import type { ProjectRecord, ProviderStatus, RunRecord } from "../types";
 import type { HirePreset } from "./DelegateModal";
 import { ProjectIcon } from "./ProjectIcon";
@@ -102,6 +108,7 @@ interface DirectorQuickBarProps {
   allRuns?: RunRecord[];
   selectedProjectId: string;
   onOpenRunById?: (runId: string) => void;
+  onInspectDiff?: (run: RunRecord) => void;
   onOpenAdvanced?: (preset: HirePreset) => void;
   onRefresh: () => void;
   className?: string;
@@ -114,6 +121,7 @@ export function DirectorQuickBar({
   allRuns,
   selectedProjectId,
   onOpenRunById,
+  onInspectDiff,
   onOpenAdvanced,
   onRefresh,
   className = "",
@@ -189,6 +197,13 @@ export function DirectorQuickBar({
     }
     return { runningCount: running, queuedCount: queued };
   }, [triagePool]);
+
+  const pendingMergeRuns = useMemo(
+    () => getPendingMergeRuns(triagePool, targetProject?.id),
+    [triagePool, targetProject?.id],
+  );
+  const showPendingWarn =
+    pendingMergeRuns.length >= PENDING_MERGE_WARN_THRESHOLD && effectiveIsolation === "worktree";
 
   const trimmedPrompt = state.prompt.trim();
   const hasTyped = trimmedPrompt.length >= 3;
@@ -316,6 +331,23 @@ export function DirectorQuickBar({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          {pendingMergeRuns.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const first = pendingMergeRuns[0];
+                if (onInspectDiff) onInspectDiff(first);
+                else onOpenRunById?.(first.id);
+              }}
+              title={t("quickBar.pendingMergeChipTitle")}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition hover:opacity-90 cursor-pointer ${
+                pendingMergeRuns.length >= PENDING_MERGE_WARN_THRESHOLD ? "tone-warn" : "tone-info"
+              }`}
+            >
+              <GitMerge className="h-3 w-3 shrink-0" />
+              {t("quickBar.pendingMergeChip", { count: pendingMergeRuns.length })}
+            </button>
+          )}
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--ui-border)] bg-[var(--ui-inset)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ui-text-secondary)] tabular-nums">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
@@ -489,6 +521,46 @@ export function DirectorQuickBar({
           </button>
         )}
       </div>
+
+      {/* Soft guardrail warning when >= 5 unmerged worktrees accumulate in target project */}
+      {showPendingWarn && (
+        <div
+          role="status"
+          className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--sem-warn-border)] bg-[var(--sem-warn-bg)] px-3 py-2 text-xs text-[var(--sem-warn-text)]"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <div className="min-w-0">
+              <div className="font-semibold">
+                {t("quickBar.pendingWarnTitle", { count: pendingMergeRuns.length })}
+              </div>
+              <div className="text-[11px] opacity-90">{t("quickBar.pendingWarnDesc")}</div>
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const first = pendingMergeRuns[0];
+                if (onInspectDiff) onInspectDiff(first);
+                else onOpenRunById?.(first.id);
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-current/30 px-2.5 py-1 text-[11px] font-semibold hover:bg-current/10 transition cursor-pointer"
+            >
+              <GitMerge className="h-3 w-3" />
+              {t("quickBar.pendingWarnReview")}
+            </button>
+            <button
+              type="button"
+              onClick={() => updateSharedState({ isolationOverride: "readonly" })}
+              className="inline-flex items-center gap-1 rounded-md border border-current/25 px-2.5 py-1 text-[11px] font-medium hover:bg-current/10 transition cursor-pointer"
+            >
+              <Eye className="h-3 w-3" />
+              {t("quickBar.pendingWarnSwitchReadonly")}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Always-mounted live region for reliable screen-reader receipt announcements */}
       <div aria-live="polite" aria-atomic="true">

@@ -151,6 +151,7 @@ class PostMortemPayload(BaseModel):
 
 class MergePayload(BaseModel):
     squash: bool = False
+    cleanup: bool = True
 
 
 class MessagePayload(BaseModel):
@@ -845,9 +846,14 @@ def create_app(
                 branch_name=run["branch_name"],
                 target_branch=run["base_branch"],
                 worktree_path=Path(run["worktree_path"]) if run.get("worktree_path") else None,
+                base_commit=run.get("base_commit"),
+                run_id=run_id,
                 squash=payload.squash,
+                cleanup=payload.cleanup,
             )
             hub_db.update_run(run_id, {"merged_at": utc_now()})
+            if res.get("worktree_cleaned"):
+                hub_db.clear_worktree_path(run.get("worktree_path"), fallback_run_id=run_id)
             hub_db.append_event(run_id, "status", f"Merge completado en {run['base_branch']}", res)
             return res
         except WorktreeError as exc:

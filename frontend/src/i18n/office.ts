@@ -142,6 +142,8 @@ export const ES_OFFICE = {
   "office.autonomy.projectAutonomous": "Autónomo proyecto",
   "office.autonomy.fullAuto": "Full Auto (YOLO)",
   "office.activeCount": "{count} activos",
+  "office.pendingMergeCount": "Pendientes de Merge ({count})",
+  "office.pendingMergeTitle": "Abrir QA y Releases para revisar o mergear las ramas worktree pendientes",
   "office.meetingChipTitle": "Abrir acuerdos y chat de la reunión",
   "office.meetingCount": "Reunión ({count})",
   "office.restoreArchived": "Mostrar {count} retirados",
@@ -273,6 +275,9 @@ export const ES_OFFICE = {
   "popup.qa.emptyHistory":
     "Aún no se han ejecutado tareas de QA en esta oficina. Lanza una arriba y el especialista trabajará dentro del laboratorio de QA.",
   "popup.qa.branchesHeading": "Ramas Worktree listas para revisar / mergear ({count})",
+  "popup.qa.pendingHeading": "Pendientes de Merge ({count})",
+  "popup.qa.badgeUnmerged": "Sin mergear",
+  "popup.qa.badgeMerged": "Mergeada",
   "popup.qa.emptyBranches":
     "No hay ramas worktree pendientes de merge ahora mismo en esta oficina.",
   "popup.qa.inspectMerge": "Inspeccionar / Merge →",
@@ -468,6 +473,8 @@ export const EN_OFFICE: Record<keyof typeof ES_OFFICE, string> = {
   "office.autonomy.projectAutonomous": "Project Auto",
   "office.autonomy.fullAuto": "Full Auto (YOLO)",
   "office.activeCount": "{count} active",
+  "office.pendingMergeCount": "Pending Merge ({count})",
+  "office.pendingMergeTitle": "Open QA & Releases to review or merge pending worktree branches",
   "office.meetingChipTitle": "Open meeting board & chat",
   "office.meetingCount": "Meeting ({count})",
   "office.restoreArchived": "Show {count} hidden",
@@ -598,6 +605,9 @@ export const EN_OFFICE: Record<keyof typeof ES_OFFICE, string> = {
   "popup.qa.emptyHistory":
     "No QA tasks have run in this office yet. Launch one above and the specialist will work inside the QA lab.",
   "popup.qa.branchesHeading": "Worktree branches ready to review / merge ({count})",
+  "popup.qa.pendingHeading": "Pending Merge ({count})",
+  "popup.qa.badgeUnmerged": "Unmerged",
+  "popup.qa.badgeMerged": "Merged",
   "popup.qa.emptyBranches":
     "No worktree branches are pending merge right now in this office.",
   "popup.qa.inspectMerge": "Inspect / Merge →",

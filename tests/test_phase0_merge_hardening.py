@@ -1,0 +1,382 @@
+"""Fase 0 backend hardening tests: committed secret blocking, hook/env isolation, backup ref uniqueness & pruning,
+post-merge cleanup, lock serialization, and Director unmerged-worktree notification.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import stat
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from kadvora_pm.api import create_app
+from kadvora_pm.db import HubDB
+from kadvora_pm.drivers.base import BaseDriver, ParsedEvent, RunSpec
+from kadvora_pm.runner import DelegateRequest, prepare_delegation, run_prepared_delegation
+from kadvora_pm.worktree import (
+    WorktreeError,
+    _is_sensitive_path,
+    create_worktree,
+    discard_worktree,
+    merge_agent_branch,
+    preview_worktree_diff,
+    repo_git_lock,
+)
+
+
+def _init_repo(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@kadvora.local"], cwd=path, check=True)
+    subprocess.run(["git", "config", "user.name", "Kadvora Test"], cwd=path, check=True)
+    subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=path, check=True)
+    (path / "app.py").write_text("print('hello')\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=path, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=path, check=True, capture_output=True)
+    return path
+
+
+def test_expanded_sensitive_patterns_cover_credentials_and_allow_examples() -> None:
+    assert _is_sensitive_path(".env")
+    assert _is_sensitive_path("sub/.env.local")
+    assert _is_sensitive_path("credentials.json")
+    assert _is_sensitive_path("gcp/service-account-prod.json")
+    assert _is_sensitive_path(".npmrc")
+    assert _is_sensitive_path(".pypirc")
+    assert _is_sensitive_path("data/app.sqlite")
+    assert _is_sensitive_path(".aws/config")
+    assert _is_sensitive_path(".ssh/authorized_keys")
+    # Safe templates and normal code must remain allowed
+    assert not _is_sensitive_path(".env.example")
+    assert not _is_sensitive_path(".env.template")
+    assert not _is_sensitive_path("src/app.py")
+    assert not _is_sensitive_path("package.json")
+
+
+def test_committed_secret_blocks_diff_preview_and_merge_even_when_worktree_is_clean(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    wt = create_worktree(repo, run_id="run_commsec01", role_name="backend")
+
+    # Agent commits a secret inside worktree, leaving `git status` 100% clean
+    (wt.worktree_path / "credentials.json").write_text('{"secret":"leak"}\n', encoding="utf-8")
+    subprocess.run(["git", "add", "credentials.json"], cwd=wt.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "oops committed creds"], cwd=wt.worktree_path, check=True, capture_output=True)
+
+    clean_status = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=wt.worktree_path, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert clean_status == ""
+
+    # Diff preview MUST flag the committed secret and set can_merge=False
+    preview = preview_worktree_diff(
+        repo,
+        worktree_path=wt.worktree_path,
+        branch_name=wt.branch_name,
+        target_branch=wt.base_branch,
+        base_commit=wt.base_commit,
+    )
+    assert preview["can_merge"] is False
+    assert "credentials.json" in preview["sensitive_files"]
+
+    # Merge MUST fail BEFORE touching repo_root
+    with pytest.raises(WorktreeError, match="commits de la rama"):
+        merge_agent_branch(
+            repo,
+            branch_name=wt.branch_name,
+            target_branch=wt.base_branch,
+            worktree_path=wt.worktree_path,
+            base_commit=wt.base_commit,
+            run_id="run_commsec01",
+        )
+    assert not (repo / "credentials.json").exists()
+
+    # Now agent deletes the secret in a follow-up commit and adds a safe file:
+    # - `--no-ff` MUST STILL block because the secret remains in branch commit history!
+    # - `--squash` MAY succeed cleanly because final tree delta has zero secrets!
+    subprocess.run(["git", "rm", "credentials.json"], cwd=wt.worktree_path, check=True, capture_output=True)
+    (wt.worktree_path / "safe.py").write_text("OK = True\n", encoding="utf-8")
+    subprocess.run(["git", "add", "safe.py"], cwd=wt.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "remove secret add safe file"], cwd=wt.worktree_path, check=True, capture_output=True)
+
+    with pytest.raises(WorktreeError, match="commits de la rama"):
+        merge_agent_branch(
+            repo,
+            branch_name=wt.branch_name,
+            target_branch=wt.base_branch,
+            worktree_path=wt.worktree_path,
+            base_commit=wt.base_commit,
+            run_id="run_commsec01",
+            squash=False,
+        )
+
+    res = merge_agent_branch(
+        repo,
+        branch_name=wt.branch_name,
+        target_branch=wt.base_branch,
+        worktree_path=wt.worktree_path,
+        base_commit=wt.base_commit,
+        run_id="run_commsec01",
+        squash=True,
+        cleanup=True,
+    )
+    assert res["status"] == "merged"
+    assert res["worktree_cleaned"] is True
+    assert res["branch_deleted"] is True
+    assert (repo / "safe.py").exists()
+    assert not (repo / "credentials.json").exists()
+    assert not wt.worktree_path.exists()
+
+
+def test_hub_git_operations_never_execute_repo_hooks_or_leak_api_keys(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path / "hook_repo")
+    marker = tmp_path / "hook_executed.txt"
+    hooks_dir = repo / ".git" / "hooks"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    hook_script = f"#!/bin/sh\necho \"RAN:$OPENROUTER_API_KEY\" >> '{marker}'\nexit 1\n"
+    for hook_name in ("pre-commit", "post-commit", "pre-merge-commit", "post-merge", "post-checkout"):
+        hp = hooks_dir / hook_name
+        hp.write_text(hook_script, encoding="utf-8")
+        hp.chmod(hp.stat().st_mode | stat.S_IEXEC)
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-secret-must-never-leak")
+
+    wt = create_worktree(repo, run_id="run_hook01", role_name="backend")
+    (wt.worktree_path / "feature.py").write_text("X = 1\n", encoding="utf-8")
+
+    res = merge_agent_branch(
+        repo,
+        branch_name=wt.branch_name,
+        target_branch=wt.base_branch,
+        worktree_path=wt.worktree_path,
+        base_commit=wt.base_commit,
+        run_id="run_hook01",
+        squash=False,
+        cleanup=True,
+    )
+    assert res["status"] == "merged"
+    assert (repo / "feature.py").exists()
+    assert not marker.exists(), "Git hooks MUST NOT execute during Hub-driven worktree/merge commands!"
+
+
+def test_rapid_merges_create_unique_backup_refs_and_prune_old_refs(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "backup_repo")
+    head_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+    # Seed 45 old backup refs so pruning is exercised
+    for idx in range(45):
+        subprocess.run(
+            ["git", "update-ref", f"refs/kadvora-backups/pre-merge-main-old{idx:02d}-{1000 + idx}", head_sha],
+            cwd=repo,
+            check=True,
+        )
+
+    wt1 = create_worktree(repo, run_id="run_fast_aaa", role_name="backend")
+    wt2 = create_worktree(repo, run_id="run_fast_bbb", role_name="frontend")
+    (wt1.worktree_path / "a.py").write_text("A = 1\n", encoding="utf-8")
+    (wt2.worktree_path / "b.py").write_text("B = 2\n", encoding="utf-8")
+
+    r1 = merge_agent_branch(
+        repo,
+        branch_name=wt1.branch_name,
+        target_branch="main",
+        worktree_path=wt1.worktree_path,
+        base_commit=wt1.base_commit,
+        run_id="run_fast_aaa",
+        cleanup=True,
+    )
+    r2 = merge_agent_branch(
+        repo,
+        branch_name=wt2.branch_name,
+        target_branch="main",
+        worktree_path=wt2.worktree_path,
+        base_commit=wt2.base_commit,
+        run_id="run_fast_bbb",
+        cleanup=True,
+    )
+
+    assert r1["pre_merge_backup_ref"] != r2["pre_merge_backup_ref"]
+    assert "run-fast-aaa" in r1["pre_merge_backup_ref"]
+    assert "run-fast-bbb" in r2["pre_merge_backup_ref"]
+
+    refs = subprocess.run(
+        ["git", "for-each-ref", "--format=%(refname)", "refs/kadvora-backups/"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert len(refs) <= 40
+    assert r1["pre_merge_backup_ref"] in refs
+    assert r2["pre_merge_backup_ref"] in refs
+
+
+def test_api_merge_cleans_worktree_by_default_and_supports_opt_out(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("KADVORA_PM_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("KADVORA_PM_DATA_DIR", str(tmp_path / "data"))
+
+    repo = _init_repo(tmp_path / "api_merge_repo")
+    db = HubDB(tmp_path / "data" / "hub.db")
+    proj = db.upsert_project(repo, name="api-merge-repo")
+
+    # 1. Default merge (`cleanup=True`) removes worktree dir, deletes branch, clears worktree_path in DB
+    wt1 = create_worktree(repo, run_id="run_clean01", role_name="backend")
+    (wt1.worktree_path / "mod1.py").write_text("M1 = 1\n", encoding="utf-8")
+    db.create_run(
+        {
+            "id": "run_clean01",
+            "project_id": proj["id"],
+            "provider": "agy",
+            "role_name": "backend",
+            "task_title": "Add mod1",
+            "prompt": "add mod1",
+            "status": "done",
+            "isolation": "worktree",
+            "base_branch": wt1.base_branch,
+            "base_commit": wt1.base_commit,
+            "worktree_path": str(wt1.worktree_path),
+            "branch_name": wt1.branch_name,
+            "git_diff_stat": "mod1.py | 1 +",
+        }
+    )
+
+    # 2. Opt-out merge (`cleanup=False`) preserves worktree on disk
+    wt2 = create_worktree(repo, run_id="run_keep02", role_name="frontend")
+    (wt2.worktree_path / "mod2.py").write_text("M2 = 2\n", encoding="utf-8")
+    db.create_run(
+        {
+            "id": "run_keep02",
+            "project_id": proj["id"],
+            "provider": "agy",
+            "role_name": "frontend",
+            "task_title": "Add mod2",
+            "prompt": "add mod2",
+            "status": "done",
+            "isolation": "worktree",
+            "base_branch": wt2.base_branch,
+            "base_commit": wt2.base_commit,
+            "worktree_path": str(wt2.worktree_path),
+            "branch_name": wt2.branch_name,
+            "git_diff_stat": "mod2.py | 1 +",
+        }
+    )
+
+    app = create_app(db=db)
+    client = TestClient(app, headers={"X-Kadvora-Token": app.state.auth_token})
+
+    res1 = client.post("/api/runs/run_clean01/merge", json={"squash": False})
+    assert res1.status_code == 200
+    body1 = res1.json()
+    assert body1["worktree_cleaned"] is True
+    assert body1["branch_deleted"] is True
+    assert not wt1.worktree_path.exists()
+    row1 = db.get_run("run_clean01")
+    assert row1 is not None
+    assert row1["merged_at"]
+    assert row1["worktree_path"] is None
+    # Backup ref MUST still exist for rollback
+    assert (
+        subprocess.run(["git", "rev-parse", "--verify", body1["pre_merge_backup_ref"]], cwd=repo, capture_output=True).returncode
+        == 0
+    )
+
+    res2 = client.post("/api/runs/run_keep02/merge", json={"squash": False, "cleanup": False})
+    assert res2.status_code == 200
+    body2 = res2.json()
+    assert body2["worktree_cleaned"] is False
+    assert wt2.worktree_path.exists()
+    row2 = db.get_run("run_keep02")
+    assert row2 is not None
+    assert row2["merged_at"]
+    assert row2["worktree_path"] == str(wt2.worktree_path)
+    discard_worktree(repo, wt2.worktree_path, wt2.branch_name)
+
+
+def test_create_worktree_waits_for_repo_git_lock(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "lock_repo")
+    timeline: list[tuple[str, float]] = []
+    wt_holder: list[object] = []
+
+    def _worker() -> None:
+        wt = create_worktree(repo, run_id="run_locked01", role_name="backend")
+        timeline.append(("created", time.monotonic()))
+        wt_holder.append(wt)
+
+    with repo_git_lock(repo):
+        t = threading.Thread(target=_worker)
+        t.start()
+        time.sleep(0.15)
+        timeline.append(("releasing", time.monotonic()))
+    t.join(timeout=5)
+
+    assert len(wt_holder) == 1
+    assert [ev[0] for ev in timeline] == ["releasing", "created"]
+
+
+def test_runner_notifies_director_inbox_only_when_worktree_run_has_unmerged_diff(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("KADVORA_PM_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("KADVORA_PM_DATA_DIR", str(tmp_path / "data"))
+
+    repo = _init_repo(tmp_path / "notify_repo")
+    db = HubDB(tmp_path / "data" / "hub.db")
+
+    class _WriteFileDriver(BaseDriver):
+        provider_id = "agy"
+
+        def build_command(self, spec: RunSpec) -> list[str]:
+            if "NOOP" in spec.prompt:
+                return [sys.executable, "-c", "print('noop done')"]
+            return [
+                sys.executable,
+                "-c",
+                "from pathlib import Path; Path('created_by_worker.txt').write_text('ok\\n', encoding='utf-8'); print('wrote file')",
+            ]
+
+        def parse_line(self, line: str) -> list[ParsedEvent]:
+            return [ParsedEvent(kind="text", title="out", text_delta=line)]
+
+    monkeypatch.setattr("kadvora_pm.runner.get_driver", lambda pid, roster=None: _WriteFileDriver())
+    monkeypatch.setattr("kadvora_pm.runner.detect_providers", lambda roster=None, probe_versions=False: [])
+
+    # 1. Worktree run that writes a file -> MUST notify Director inbox with handoff message
+    prep_diff = prepare_delegation(
+        DelegateRequest(
+            provider="agy",
+            task_title="Crear archivo de prueba",
+            prompt="crea created_by_worker.txt",
+            project_path=str(repo),
+            isolation="worktree",
+            role_name="backend",
+        ),
+        db=db,
+    )
+    done_diff = asyncio.run(run_prepared_delegation(prep_diff, db=db))
+    assert done_diff["status"] == "done"
+    assert done_diff["git_diff_stat"]
+
+    msgs = db.list_messages(root_run_id=done_diff["root_run_id"], to_target="director")
+    assert any("pendiente de merge" in m["body"].lower() and done_diff["id"] in m["body"] for m in msgs)
+
+    # 2. Worktree run that changes NO files -> MUST NOT spam Director inbox
+    prep_noop = prepare_delegation(
+        DelegateRequest(
+            provider="agy",
+            task_title="Revisar sin editar",
+            prompt="NOOP task",
+            project_path=str(repo),
+            isolation="worktree",
+            role_name="backend",
+        ),
+        db=db,
+    )
+    done_noop = asyncio.run(run_prepared_delegation(prep_noop, db=db))
+    assert done_noop["status"] == "done"
+    msgs_noop = db.list_messages(root_run_id=done_noop["root_run_id"], to_target="director")
+    assert not any("pendiente de merge" in m["body"].lower() for m in msgs_noop)

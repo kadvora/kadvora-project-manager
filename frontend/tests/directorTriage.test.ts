@@ -128,6 +128,29 @@ describe("Director Quick Bar deterministic local triage", () => {
     // Diacritic mid-word boundary: "apiñados" must NEVER match "api" (backend)!
     const apinados = triageDirectorPrompt("Los botones e iconos del header se ven apiñados en móvil", providers);
     assert.equal(apinados.roleName, "frontend");
+    assert.equal(apinados.isolation, "readonly", "Symptom-only description without write verb defaults safely to readonly");
+  });
+
+  it("defaults ambiguous, empty, or question prompts safely to readonly instead of spawning orphan worktrees", () => {
+    const empty = triageDirectorPrompt("", providers);
+    assert.equal(empty.isolation, "readonly");
+    assert.equal(empty.confidence, "default");
+
+    const question = triageDirectorPrompt("¿Cómo funciona el sistema de cuotas en el backend?", providers);
+    assert.equal(question.roleName, "backend");
+    assert.equal(question.isolation, "readonly");
+
+    const ambiguous = triageDirectorPrompt("Estado del dashboard de métricas y KPIs", providers);
+    assert.equal(ambiguous.isolation, "readonly");
+
+    // Explicit Spanish/English edit verbs still promote cleanly to worktree
+    const polish = triageDirectorPrompt("Pule el diseño del selector de proyectos", providers);
+    assert.equal(polish.roleName, "frontend");
+    assert.equal(polish.isolation, "worktree");
+
+    const cleanup = triageDirectorPrompt("Clean up stale worktree branches in backend", providers);
+    assert.equal(cleanup.roleName, "backend");
+    assert.equal(cleanup.isolation, "worktree");
   });
 
   it("recalculates isolation cleanly on roleOverride (Security always readonly; switching away unlocks worktree)", () => {

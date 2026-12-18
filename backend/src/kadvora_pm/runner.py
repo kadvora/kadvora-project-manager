@@ -47,6 +47,7 @@ from .worktree import (
     find_repo_root,
     get_current_branch,
     get_head_commit,
+    repo_git_lock,
 )
 
 # 16 MiB line limit for NDJSON streaming CLIs (prevents 64 KiB LimitOverrunError on large tool_results)
@@ -1009,23 +1010,24 @@ async def _execute_single_attempt(
                     raise WorktreeError(
                         f"'{prepared.project_dir}' ya no es un repositorio Git válido al aprovisionar el worktree."
                     )
-                curr_branch = get_current_branch(repo_root)
-                if (
-                    prepared.expected_base_branch
-                    and prepared.expected_base_branch != "HEAD"
-                    and curr_branch
-                    and curr_branch != prepared.expected_base_branch
-                ):
-                    raise WorktreeError(
-                        f"La rama activa cambió de '{prepared.expected_base_branch}' a '{curr_branch}' mientras la tarea "
-                        "esperaba en cola. Relanza la tarea sobre la rama actual para evitar mezclar cambios."
+                with repo_git_lock(repo_root):
+                    curr_branch = get_current_branch(repo_root)
+                    if (
+                        prepared.expected_base_branch
+                        and prepared.expected_base_branch != "HEAD"
+                        and curr_branch
+                        and curr_branch != prepared.expected_base_branch
+                    ):
+                        raise WorktreeError(
+                            f"La rama activa cambió de '{prepared.expected_base_branch}' a '{curr_branch}' mientras la tarea "
+                            "esperaba en cola. Relanza la tarea sobre la rama actual para evitar mezclar cambios."
+                        )
+                    wt_info = create_worktree(
+                        prepared.project_dir or Path("."),
+                        run_id=run_id,
+                        role_name=prepared.request.role_name,
                     )
-                wt_info = create_worktree(
-                    prepared.project_dir or Path("."),
-                    run_id=run_id,
-                    role_name=prepared.request.role_name,
-                )
-                return wt_info, curr_branch
+                    return wt_info, curr_branch
 
             prov_fut = asyncio.ensure_future(asyncio.to_thread(_provision_worktree_sync))
             try:
@@ -1820,7 +1822,32 @@ async def _stream_running_attempt(
                 f"Auto-resueltas {len(resolved_ids)} tarjeta(s) fallida(s): {', '.join(resolved_ids)}",
                 {"auto_resolved_run_ids": resolved_ids},
             )
-        return ((await asyncio.to_thread(hub_db.get_run, run_id)) or updated or run_record), None
+        latest_done = (await asyncio.to_thread(hub_db.get_run, run_id)) or updated or run_record
+        if (
+            spec.isolation == "worktree"
+            and diff_stat.strip()
+            and latest_done.get("worktree_path")
+            and latest_done.get("branch_name")
+            and not latest_done.get("merged_at")
+        ):
+            stat_lines = [ln.strip() for ln in diff_stat.strip().splitlines() if ln.strip()]
+            stat_brief = stat_lines[-1][:140] if stat_lines else "cambios pendientes"
+            target_b = latest_done.get("base_branch") or "HEAD"
+            await asyncio.to_thread(
+                hub_db.create_message,
+                root_run_id=root_run_id,
+                project_id=latest_done["project_id"],
+                from_run_id=run_id,
+                from_label=f"{latest_done.get('role_name') or 'worker'} ({run_id})",
+                to_target="director",
+                kind="handoff",
+                body=(
+                    f"Rama worktree pendiente de merge: `{latest_done['branch_name']}` → `{target_b}` "
+                    f"({stat_brief}). Revisa el Diff Gate en el panel o ejecuta `pm merge {run_id}` "
+                    f"(o `pm discard {run_id}`)."
+                ),
+            )
+        return latest_done, None
 
     if effective_status == "failed":
         latest_after = await asyncio.to_thread(hub_db.get_run, run_id)

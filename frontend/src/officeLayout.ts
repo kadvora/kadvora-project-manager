@@ -604,6 +604,40 @@ export function dedupeWorktreeBranchRuns(runs: RunRecord[]): RunRecord[] {
   return deduped.sort((a, b) => b.started_at.localeCompare(a.started_at));
 }
 
+export const PENDING_MERGE_WARN_THRESHOLD = 5;
+
+/**
+ * Determine whether a single run represents a completed, unmerged worktree branch with actual file changes.
+ */
+export function isRunPendingMerge(run: RunRecord): boolean {
+  return (
+    run.status === "done" &&
+    Boolean(run.worktree_path && run.worktree_path.trim() && run.branch_name && run.branch_name.trim()) &&
+    Boolean(run.git_diff_stat && run.git_diff_stat.trim().length > 0) &&
+    !run.merged_at &&
+    !run.resolution_status
+  );
+}
+
+/**
+ * Return deduplicated worktree tip runs ready for review/merge (excludes active, merged, or failed-tip worktrees).
+ */
+export function getPendingMergeRuns(runs: RunRecord[], projectId?: string): RunRecord[] {
+  const scoped = projectId ? runs.filter((r) => r.project_id === projectId) : runs;
+  const mergedWorktrees = new Set<string>();
+  const activeWorktrees = new Set<string>();
+  for (const r of scoped) {
+    const wt = (r.worktree_path || "").trim();
+    if (!wt) continue;
+    if (r.merged_at) mergedWorktrees.add(wt);
+    if (isActiveRunStatus(r.status)) activeWorktrees.add(wt);
+  }
+  return dedupeWorktreeBranchRuns(scoped).filter((tip) => {
+    const wt = (tip.worktree_path || "").trim();
+    return Boolean(wt) && isRunPendingMerge(tip) && !mergedWorktrees.has(wt) && !activeWorktrees.has(wt);
+  });
+}
+
 /**
  * Compute the complete, collision-free office floor plan from runs + recent messages.
  * Guarantees:

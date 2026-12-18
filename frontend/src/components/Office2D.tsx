@@ -4,6 +4,7 @@ import {
   Coffee,
   Coins,
   FlaskConical,
+  GitMerge,
   KanbanSquare,
   MessageSquare,
   Moon,
@@ -37,6 +38,7 @@ import {
   OFFICE_W as W,
   buildWalkPath,
   createEmptySeatMemory,
+  getPendingMergeRuns,
   planOfficeFloor,
   type Point,
   type StickySeatMemory,
@@ -73,6 +75,7 @@ interface Office2DProps {
   onRestoreArchived: () => void;
   onSelectProject: (projectId: string) => void;
   onSelectRun: (run: RunRecord) => void;
+  onInspectDiff?: (run: RunRecord) => void;
   onOpenRunById?: (runId: string) => void;
   onOpenDelegate: () => void;
   onHirePreset: (preset: HirePreset) => void;
@@ -106,6 +109,7 @@ export function Office2D({
   onRestoreArchived,
   onSelectProject,
   onSelectRun,
+  onInspectDiff,
   onOpenRunById,
   onOpenDelegate,
   onHirePreset,
@@ -420,6 +424,7 @@ export function Office2D({
   }, []);
 
   const activeCount = activeRunningCount;
+  const pendingMergeRuns = useMemo(() => getPendingMergeRuns(runs), [runs]);
 
   useEffect(() => {
     setClockNow(Date.now());
@@ -573,6 +578,17 @@ export function Office2D({
             <span className="h-2 w-2 rounded-full bg-[var(--sem-ok-bar)] animate-pulse" />
             {t("office.activeCount", { count: activeCount })}
           </span>
+          {pendingMergeRuns.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setActiveHotspot("qa")}
+              title={t("office.pendingMergeTitle")}
+              className="inline-flex items-center gap-1.5 rounded-full tone-warn px-3 py-1 text-xs font-semibold tabular-nums hover:opacity-90 transition cursor-pointer"
+            >
+              <GitMerge className="h-3.5 w-3.5 shrink-0" />
+              {t("office.pendingMergeCount", { count: pendingMergeRuns.length })}
+            </button>
+          )}
           {meetingCount > 0 && (
             <button
               type="button"
@@ -844,6 +860,11 @@ export function Office2D({
             >
               <FlaskConical className="h-3.5 w-3.5 shrink-0" />
               {t("office.hotspot.qaTestsMerge")}
+              {pendingMergeRuns.length > 0 && (
+                <span className="ml-0.5 rounded-full bg-amber-400 px-1.5 py-0.25 text-[9.5px] font-extrabold text-neutral-950 tabular-nums">
+                  {pendingMergeRuns.length}
+                </span>
+              )}
             </button>
 
             {/* ROOM 7: RRHH */}
@@ -1072,6 +1093,7 @@ export function Office2D({
         allRuns={allRuns}
         selectedProjectId={selectedProjectId}
         onOpenRunById={onOpenRunById}
+        onInspectDiff={onInspectDiff}
         onOpenAdvanced={onHirePreset}
         onRefresh={() => onRefresh?.()}
         className="mx-auto max-w-[1540px]"
@@ -1231,6 +1253,7 @@ export function Office2D({
         selectedRunId={selectedRunId}
         onClose={() => setActiveHotspot(null)}
         onSelectRun={onSelectRun}
+        onInspectDiff={onInspectDiff}
         onHirePreset={onHirePreset}
         onNavigateTab={onNavigateTab}
       />

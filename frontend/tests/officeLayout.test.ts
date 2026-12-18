@@ -31,12 +31,14 @@ import {
   collapseRunsByThread,
   createEmptySeatMemory,
   dedupeWorktreeBranchRuns,
+  getPendingMergeRuns,
   getRunStatusTone,
   getThreadDiscardTip,
   getThreadRootId,
   isActiveRunStatus,
   isHiddenFromOfficeFloor,
   isResolvedFailedRun,
+  isRunPendingMerge,
   planOfficeFloor,
   type Point,
   type ZoneId,
@@ -972,5 +974,99 @@ describe("Spatial & personal space invariants across all rooms", () => {
     const dedupedFailedTip = dedupeWorktreeBranchRuns([t1, t2FailedOpen]);
     assert.equal(dedupedFailedTip.length, 1);
     assert.equal(dedupedFailedTip[0].id, "run_thread_t2", "Failed tip turn must NOT be hidden behind older done T1");
+  });
+
+  it("identifies deduplicated pending-merge worktree runs cleanly across threads, empty diffs, and merged states", () => {
+    const wtDoneWithDiff = makeRun({
+      id: "run_pm_1",
+      project_id: "prj_alpha",
+      status: "done",
+      isolation: "worktree",
+      worktree_path: "/repo/.pm-worktrees/run_pm_1",
+      branch_name: "agents/main/backend-pm1",
+      base_branch: "main",
+      git_diff_stat: " api.py | 12 +++++++++---\n 1 file changed",
+      merged_at: null,
+      resolution_status: null,
+      started_at: "2026-12-18T10:00:00Z",
+    });
+    const wtTurn2Done = makeRun({
+      ...wtDoneWithDiff,
+      id: "run_pm_1_t2",
+      resumed_from_run_id: "run_pm_1",
+      started_at: "2026-12-18T10:05:00Z",
+    });
+    const wtEmptyDiff = makeRun({
+      id: "run_pm_empty",
+      project_id: "prj_alpha",
+      status: "done",
+      isolation: "worktree",
+      worktree_path: "/repo/.pm-worktrees/run_pm_empty",
+      branch_name: "agents/main/backend-empty",
+      git_diff_stat: "   ",
+      merged_at: null,
+    });
+    const wtAlreadyMerged = makeRun({
+      id: "run_pm_merged",
+      project_id: "prj_alpha",
+      status: "done",
+      isolation: "worktree",
+      worktree_path: "/repo/.pm-worktrees/run_pm_merged",
+      branch_name: "agents/main/backend-merged",
+      git_diff_stat: "a.py | 1 +",
+      merged_at: "2026-12-18T10:10:00Z",
+    });
+    const wtActiveSiblingT1 = makeRun({
+      id: "run_pm_act_t1",
+      project_id: "prj_alpha",
+      status: "done",
+      isolation: "worktree",
+      worktree_path: "/repo/.pm-worktrees/run_pm_act",
+      branch_name: "agents/main/frontend-act",
+      git_diff_stat: "ui.tsx | 4 ++++",
+      started_at: "2026-12-18T09:00:00Z",
+    });
+    const wtActiveSiblingT2 = makeRun({
+      ...wtActiveSiblingT1,
+      id: "run_pm_act_t2",
+      resumed_from_run_id: "run_pm_act_t1",
+      status: "running",
+      started_at: "2026-12-18T10:20:00Z",
+    });
+    const wtOtherProject = makeRun({
+      id: "run_pm_beta",
+      project_id: "prj_beta",
+      status: "done",
+      isolation: "worktree",
+      worktree_path: "/beta/.pm-worktrees/run_pm_beta",
+      branch_name: "agents/main/frontend-beta",
+      git_diff_stat: "index.css | 2 ++",
+      started_at: "2026-12-18T10:15:00Z",
+    });
+
+    assert.equal(isRunPendingMerge(wtDoneWithDiff), true);
+    assert.equal(isRunPendingMerge(wtEmptyDiff), false);
+    assert.equal(isRunPendingMerge(wtAlreadyMerged), false);
+
+    const allPending = getPendingMergeRuns([
+      wtDoneWithDiff,
+      wtTurn2Done,
+      wtEmptyDiff,
+      wtAlreadyMerged,
+      wtActiveSiblingT1,
+      wtActiveSiblingT2,
+      wtOtherProject,
+    ]);
+    assert.deepEqual(
+      allPending.map((r) => r.id),
+      ["run_pm_beta", "run_pm_1_t2"],
+      "Must dedupe multi-turn thread to tip, exclude empty diffs, merged runs, and worktrees with active turns",
+    );
+
+    const alphaOnly = getPendingMergeRuns(
+      [wtDoneWithDiff, wtTurn2Done, wtOtherProject],
+      "prj_alpha",
+    );
+    assert.deepEqual(alphaOnly.map((r) => r.id), ["run_pm_1_t2"]);
   });
 });

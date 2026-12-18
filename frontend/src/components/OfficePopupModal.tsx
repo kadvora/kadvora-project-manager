@@ -15,6 +15,7 @@ import {
   Coins,
   FlaskConical,
   GitBranch,
+  GitMerge,
   Globe,
   KanbanSquare,
   Plus,
@@ -54,6 +55,7 @@ import {
   classifyRunDepartment,
   collapseRunsByThread,
   dedupeWorktreeBranchRuns,
+  getPendingMergeRuns,
   getRunStatusTone,
 } from "../officeLayout";
 import { resolveRunColumnSlug } from "./MissionControl";
@@ -81,6 +83,7 @@ interface OfficePopupModalProps {
   selectedRunId?: string | null;
   onClose: () => void;
   onSelectRun: (run: RunRecord) => void;
+  onInspectDiff?: (run: RunRecord) => void;
   onHirePreset: (preset: HirePreset) => void;
   onNavigateTab: (tab: "mission" | "costs" | "lessons" | "roster") => void;
 }
@@ -111,6 +114,7 @@ export function OfficePopupModal({
   selectedRunId = null,
   onClose,
   onSelectRun,
+  onInspectDiff,
   onHirePreset,
   onNavigateTab,
 }: OfficePopupModalProps) {
@@ -639,6 +643,46 @@ export function OfficePopupModal({
                 <code className="font-mono text-xs">tester</code> {t("popup.qa.bannerPart3")}
               </div>
 
+              {(() => {
+                const pendingBranches = getPendingMergeRuns(runs);
+                if (pendingBranches.length === 0) return null;
+                return (
+                  <div className="rounded-xl border border-[var(--sem-warn-border)] bg-[var(--sem-warn-bg)] p-3.5 space-y-2.5">
+                    <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--sem-warn-text)]">
+                      <GitMerge className="h-3.5 w-3.5 shrink-0" />
+                      {t("popup.qa.pendingHeading", { count: pendingBranches.length })}
+                    </h4>
+                    <div className="space-y-2">
+                      {pendingBranches.slice(0, 6).map((r) => (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            if (onInspectDiff) onInspectDiff(r);
+                            else onSelectRun(r);
+                          }}
+                          className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3.5 py-2.5 text-left hover:border-[var(--ui-accent)] transition cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-[var(--ui-text)] truncate">
+                              {r.task_title}
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-1.5 font-mono text-xs text-[var(--sem-warn-text)] truncate">
+                              <GitBranch className="h-3.5 w-3.5 shrink-0" />
+                              {r.branch_name} → {r.base_branch}
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded-lg tone-warn px-2.5 py-1 text-xs font-semibold">
+                            {t("popup.qa.inspectMerge")}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div>
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--sem-info-text)]">
@@ -759,6 +803,7 @@ export function OfficePopupModal({
               <div>
                 {(() => {
                   const branchRuns = dedupeWorktreeBranchRuns(runs);
+                  const pendingIds = new Set(getPendingMergeRuns(runs).map((r) => r.id));
                   return (
                     <>
                       <h4 className="mb-2.5 text-xs font-bold uppercase tracking-wider text-[var(--ui-text-muted)]">
@@ -770,30 +815,49 @@ export function OfficePopupModal({
                         </p>
                       ) : (
                         <div className="space-y-2">
-                          {branchRuns.slice(0, 6).map((r) => (
-                            <button
-                              key={r.id}
-                              type="button"
-                              onClick={() => {
-                                onClose();
-                                onSelectRun(r);
-                              }}
-                              className="ui-inset flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left hover:border-[var(--ui-accent)] transition"
-                            >
-                              <div className="min-w-0">
-                                <div className="text-sm font-semibold text-[var(--ui-text)] truncate">
-                                  {r.task_title}
+                          {branchRuns.slice(0, 6).map((r) => {
+                            const isPending = pendingIds.has(r.id);
+                            return (
+                              <button
+                                key={r.id}
+                                type="button"
+                                onClick={() => {
+                                  onClose();
+                                  if (onInspectDiff) onInspectDiff(r);
+                                  else onSelectRun(r);
+                                }}
+                                className="ui-inset flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left hover:border-[var(--ui-accent)] transition cursor-pointer"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-sm font-semibold text-[var(--ui-text)] truncate">
+                                      {r.task_title}
+                                    </span>
+                                    {isPending ? (
+                                      <span className="shrink-0 rounded tone-warn px-1.5 py-0.5 text-[10px] font-bold uppercase">
+                                        {t("popup.qa.badgeUnmerged")}
+                                      </span>
+                                    ) : r.merged_at ? (
+                                      <span className="shrink-0 rounded tone-ok px-1.5 py-0.5 text-[10px] font-bold uppercase">
+                                        {t("popup.qa.badgeMerged")}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className="mt-0.5 flex items-center gap-1.5 font-mono text-xs text-[var(--sem-ok-text)] truncate">
+                                    <GitBranch className="h-3.5 w-3.5 shrink-0" />
+                                    {r.branch_name} → {r.base_branch}
+                                  </div>
                                 </div>
-                                <div className="mt-0.5 flex items-center gap-1.5 font-mono text-xs text-[var(--sem-ok-text)] truncate">
-                                  <GitBranch className="h-3.5 w-3.5 shrink-0" />
-                                  {r.branch_name} → {r.base_branch}
-                                </div>
-                              </div>
-                              <span className="shrink-0 rounded-lg tone-ok px-2.5 py-1 text-xs font-semibold">
-                                {t("popup.qa.inspectMerge")}
-                              </span>
-                            </button>
-                          ))}
+                                <span
+                                  className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                                    isPending ? "tone-warn" : "tone-ok"
+                                  }`}
+                                >
+                                  {t("popup.qa.inspectMerge")}
+                                </span>
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
                     </>

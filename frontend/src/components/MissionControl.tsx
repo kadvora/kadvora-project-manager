@@ -13,6 +13,7 @@ import {
   Clock,
   Code2,
   GitBranch,
+  GitMerge,
   History,
   KanbanSquare,
   Layers,
@@ -37,7 +38,7 @@ import {
   formatUsageSummaryLine,
   getProviderTheme,
 } from "../officeData";
-import { isActiveRunStatus } from "../officeLayout";
+import { getPendingMergeRuns, isActiveRunStatus } from "../officeLayout";
 import type {
   AgentMessage,
   BoardEntry,
@@ -61,6 +62,7 @@ interface MissionControlProps {
   providers?: ProviderStatus[];
   selectedProjectId: string;
   onSelectRun: (run: RunRecord) => void;
+  onInspectDiff?: (run: RunRecord) => void;
   onOpenRunById?: (runId: string) => void;
   onHirePreset?: (preset: HirePreset) => void;
   onRelaunch?: (run: RunRecord) => void;
@@ -246,6 +248,7 @@ export function MissionControl({
   providers = [],
   selectedProjectId,
   onSelectRun,
+  onInspectDiff,
   onOpenRunById,
   onHirePreset,
   onRelaunch,
@@ -254,6 +257,7 @@ export function MissionControl({
   const { lang, t } = useI18n();
   const [viewMode, setViewMode] = useState<ViewMode>("kanban");
   const [showResolvedHistory, setShowResolvedHistory] = useState(false);
+  const [onlyPendingMerge, setOnlyPendingMerge] = useState(false);
   const [commsOpen, setCommsOpen] = useState(false);
   const [expandedBoardKeys, setExpandedBoardKeys] = useState<Set<string>>(new Set());
   const [confirmKillId, setConfirmKillId] = useState<string | null>(null);
@@ -304,6 +308,12 @@ export function MissionControl({
 
   const runById = useMemo(() => new Map(runs.map((r) => [r.id, r])), [runs]);
   const resolvedFailedRuns = useMemo(() => runs.filter(isRunResolvedFailure), [runs]);
+  const pendingMergeRuns = useMemo(() => getPendingMergeRuns(runs), [runs]);
+  const pendingMergeIdSet = useMemo(
+    () => new Set(pendingMergeRuns.map((r) => r.id)),
+    [pendingMergeRuns],
+  );
+  const isPendingFilterActive = onlyPendingMerge && pendingMergeRuns.length > 0;
   const boardColumns = useMemo(() => {
     if (!showResolvedHistory) return displayColumns;
     const locResolved = localizeKanbanColumn(RESOLVED_HISTORY_COLUMN, lang);
@@ -330,7 +340,9 @@ export function MissionControl({
   const activeCommsRoot =
     effectiveCommsRoot === "all" ? missionIds[0] || "" : effectiveCommsRoot;
 
-  const visibleRuns = runs;
+  const visibleRuns = isPendingFilterActive
+    ? runs.filter((r) => pendingMergeIdSet.has(r.id))
+    : runs;
 
   const visibleMessages =
     effectiveCommsRoot === "all"
@@ -542,6 +554,7 @@ export function MissionControl({
       allRuns={allRuns}
       selectedProjectId={selectedProjectId}
       onOpenRunById={onOpenRunById}
+      onInspectDiff={onInspectDiff}
       onOpenAdvanced={onHirePreset}
       onRefresh={onRefresh}
     />
@@ -608,6 +621,24 @@ export function MissionControl({
               {t("kanban.viewTree")}
             </button>
           </div>
+
+          {pendingMergeRuns.length > 0 && (
+            <button
+              type="button"
+              aria-pressed={isPendingFilterActive}
+              onClick={() => setOnlyPendingMerge((v) => !v)}
+              title={t("kanban.pendingMergeTitle")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition cursor-pointer ${
+                isPendingFilterActive ? "ui-pill-active" : "tone-warn hover:opacity-90"
+              }`}
+            >
+              <GitMerge className="h-4 w-4 shrink-0" />
+              <span>{t("kanban.pendingMergeBtn")}</span>
+              <span className="rounded-full border border-current/25 bg-[var(--ui-surface)]/80 px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums">
+                {pendingMergeRuns.length}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -938,15 +969,31 @@ export function MissionControl({
                               </span>
                             </div>
 
-                            {run.branch_name && (
-                              <div
-                                title={run.branch_name}
-                                className="mt-2 flex items-center gap-1.5 rounded-lg tone-ok px-2 py-1 font-mono text-xs"
-                              >
-                                <GitBranch className="h-3.5 w-3.5 shrink-0" />
-                                <span className="truncate">{run.branch_name}</span>
-                              </div>
-                            )}
+                            {run.branch_name && (() => {
+                              const isPendingMerge = pendingMergeIdSet.has(run.id);
+                              return (
+                                <div
+                                  title={run.branch_name}
+                                  className={`mt-2 flex items-center justify-between gap-1.5 rounded-lg px-2 py-1 font-mono text-xs ${
+                                    isPendingMerge ? "tone-warn" : "tone-ok"
+                                  }`}
+                                >
+                                  <span className="flex min-w-0 items-center gap-1.5">
+                                    <GitBranch className="h-3.5 w-3.5 shrink-0" />
+                                    <span className="truncate">{run.branch_name}</span>
+                                  </span>
+                                  {isPendingMerge ? (
+                                    <span className="shrink-0 rounded border border-current/30 bg-[var(--ui-surface)]/75 px-1.5 py-0.5 font-sans text-[10px] font-bold uppercase tracking-wide">
+                                      {t("kanban.badgeUnmerged")}
+                                    </span>
+                                  ) : run.merged_at ? (
+                                    <span className="shrink-0 rounded border border-current/25 bg-[var(--ui-surface)]/70 px-1.5 py-0.5 font-sans text-[10px] font-bold uppercase tracking-wide">
+                                      {t("kanban.badgeMerged")}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              );
+                            })()}
 
                             {/* Compact auto-triage hint for unresolved failures */}
                             {!isResolved &&
@@ -995,6 +1042,18 @@ export function MissionControl({
                               </span>
                             </div>
                           </button>
+
+                          {/* 1-click Diff Gate & Merge shortcut on completed unmerged worktree cards */}
+                          {pendingMergeIdSet.has(run.id) && (
+                            <button
+                              type="button"
+                              onClick={() => (onInspectDiff ? onInspectDiff(run) : onSelectRun(run))}
+                              className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg tone-warn px-2.5 py-1.5 text-xs font-semibold hover:opacity-90 transition cursor-pointer"
+                            >
+                              <GitMerge className="h-3.5 w-3.5 shrink-0" />
+                              {t("kanban.reviewMergeBtn")}
+                            </button>
+                          )}
 
                           {/* Clickable link to substitute run when superseded or currently retried */}
                           {run.superseded_by_run_id && (

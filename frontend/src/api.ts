@@ -251,10 +251,17 @@ const httpApi = {
     }),
   getDiffPreview: (runId: string) =>
     req<DiffPreviewResponse>(`/api/runs/${encodeURIComponent(runId)}/diff-preview`),
-  mergeRun: (runId: string, squash = false) =>
-    req<{ status: string; source_branch: string; target_branch: string; pre_merge_backup_ref?: string }>(
+  mergeRun: (runId: string, squash = false, cleanup = true) =>
+    req<{
+      status: string;
+      source_branch: string;
+      target_branch: string;
+      pre_merge_backup_ref?: string;
+      worktree_cleaned?: boolean;
+      branch_deleted?: boolean;
+    }>(
       `/api/runs/${encodeURIComponent(runId)}/merge`,
-      { method: "POST", body: JSON.stringify({ squash }) },
+      { method: "POST", body: JSON.stringify({ squash, cleanup }) },
     ),
   discardRun: (runId: string) =>
     req<{ status: string; backup_ref?: string; snapshotted_uncommitted?: boolean }>(

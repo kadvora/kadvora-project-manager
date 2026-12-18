@@ -22,7 +22,7 @@ import { MissionControl } from "./components/MissionControl";
 import { Office2D } from "./components/Office2D";
 import { ProjectSelectorDropdown } from "./components/ProjectSelectorDropdown";
 import { RosterView } from "./components/RosterView";
-import { RunInspectorDrawer } from "./components/RunInspectorDrawer";
+import { RunInspectorDrawer, type DrawerTab } from "./components/RunInspectorDrawer";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { TeamTemplatesModal } from "./components/TeamTemplatesModal";
 import type {
@@ -81,7 +81,20 @@ export default function App() {
   const sseConnectedRef = useRef(false);
 
   const [selectedRun, setSelectedRun] = useState<RunRecord | null>(null);
+  const [inspectorInitialTab, setInspectorInitialTab] = useState<DrawerTab>("stream");
+  const [inspectorTabKey, setInspectorTabKey] = useState(0);
   const [delegateOpen, setDelegateOpen] = useState(false);
+
+  const handleSelectRun = useCallback((run: RunRecord) => {
+    setInspectorInitialTab("stream");
+    setSelectedRun(run);
+  }, []);
+
+  const handleInspectDiff = useCallback((run: RunRecord) => {
+    setInspectorInitialTab("diff");
+    setInspectorTabKey((k) => k + 1);
+    setSelectedRun(run);
+  }, []);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("projects");
@@ -520,7 +533,8 @@ export default function App() {
                   .catch(() => {});
               }}
               onSelectProject={setSelectedProjectId}
-              onSelectRun={setSelectedRun}
+              onSelectRun={handleSelectRun}
+              onInspectDiff={handleInspectDiff}
               onOpenRunById={handleOpenRunById}
               onOpenDelegate={() => {
                 setRelaunchSeed(null);
@@ -547,7 +561,8 @@ export default function App() {
               projects={projects}
               providers={headerProviders}
               selectedProjectId={selectedProjectId}
-              onSelectRun={setSelectedRun}
+              onSelectRun={handleSelectRun}
+              onInspectDiff={handleInspectDiff}
               onOpenRunById={handleOpenRunById}
               onHirePreset={(preset) => {
                 setRelaunchSeed(null);
@@ -607,6 +622,8 @@ export default function App() {
         run={activeSelectedRun}
         runs={filteredRuns}
         refreshKey={refreshKey}
+        initialTab={inspectorInitialTab}
+        initialTabKey={inspectorTabKey}
         onClose={() => setSelectedRun(null)}
         onOpenRunById={handleOpenRunById}
         onRefresh={manualRefresh}

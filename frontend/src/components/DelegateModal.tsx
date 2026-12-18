@@ -6,6 +6,7 @@ import { useI18n } from "../i18n";
 import { formatProviderShortLabel, formatRoleName, getProviderTheme } from "../officeData";
 import { isActiveRunStatus } from "../officeLayout";
 import type { ProjectRecord, ProviderStatus, RunRecord } from "../types";
+import { StyledSelect } from "./StyledSelect";
 
 export interface HirePreset {
   role: string;
@@ -435,10 +436,10 @@ export function DelegateModal({
               <span className="block text-xs font-medium text-[var(--ui-text-secondary)]">
                 {t("delegate.providerLabel")}
               </span>
-              <select
+              <StyledSelect
                 value={provider}
-                onChange={(e) => {
-                  const id = e.target.value;
+                onChange={(v) => {
+                  const id = v;
                   setProvider(id);
                   setModelFilter("");
                   const found = providers.find((p) => p.id === id);
@@ -447,23 +448,19 @@ export function DelegateModal({
                     setEffort(found.default_effort);
                   }
                 }}
-                className="ui-input w-full px-3 py-2"
-              >
-                {providers.map((p) => (
-                  <option
-                    key={p.id}
-                    value={p.id}
-                    disabled={!p.available && p.kind === "cli"}
-                  >
-                    {p.display_name}{" "}
-                    {p.available
-                      ? "✓"
-                      : p.kind === "api"
-                        ? t("delegate.missingKey", { env: p.api_key_env || "API key" })
-                        : t("delegate.notInstalled")}
-                  </option>
-                ))}
-              </select>
+                className="w-full"
+                options={providers.map((p) => ({
+                  value: p.id,
+                  label: p.display_name,
+                  disabled: !p.available && p.kind === "cli",
+                  accent: getProviderTheme(p.id).accent,
+                  description: p.available
+                    ? undefined
+                    : p.kind === "api"
+                      ? t("delegate.missingKey", { env: p.api_key_env || "API key" })
+                      : t("delegate.notInstalled"),
+                }))}
+              />
             </label>
 
             <div className="space-y-1.5">
@@ -496,18 +493,18 @@ export function DelegateModal({
                   />
                 </div>
               )}
-              <select
+              <StyledSelect
                 id="delegate-model-select"
                 value={model}
-                onChange={(e) => setModel(e.target.value)}
-                className="ui-input w-full px-3 py-2 font-mono"
+                onChange={(v) => setModel(v)}
+                className="w-full" mono
               >
                 {visibleModelOptions.map((m) => (
                   <option key={m} value={m}>
                     {m}
                   </option>
                 ))}
-              </select>
+              </StyledSelect>
             </div>
           </div>
 
@@ -542,31 +539,31 @@ export function DelegateModal({
               <span className="block text-xs font-medium text-[var(--ui-text-secondary)]">
                 {t("delegate.effortLabel")}
               </span>
-              <select
+              <StyledSelect
                 value={effort}
-                onChange={(e) => setEffort(e.target.value)}
-                className="ui-input w-full px-3 py-2"
+                onChange={(v) => setEffort(v)}
+                className="w-full"
               >
                 <option value="low">low</option>
                 <option value="medium">medium</option>
                 <option value="high">high</option>
                 <option value="xhigh">xhigh</option>
-              </select>
+              </StyledSelect>
             </label>
 
             <label className="space-y-1.5">
               <span className="block text-xs font-medium text-[var(--ui-text-secondary)]">
                 {t("delegate.isolationLabel")}
               </span>
-              <select
+              <StyledSelect
                 value={isolation}
-                onChange={(e) => setIsolation(e.target.value)}
-                className="ui-input w-full px-3 py-2"
+                onChange={(v) => setIsolation(v)}
+                className="w-full"
               >
                 <option value="worktree">{t("delegate.isolationWorktree")}</option>
                 <option value="readonly">{t("delegate.isolationReadonly")}</option>
                 <option value="inplace">{t("delegate.isolationInplace")}</option>
-              </select>
+              </StyledSelect>
             </label>
 
             <label className="space-y-1.5">
@@ -613,18 +610,18 @@ export function DelegateModal({
                 className="ui-input w-full px-3 py-2 font-mono"
               />
             ) : (
-              <select
+              <StyledSelect
                 id="delegate-project-path"
                 value={projectPath}
-                onChange={(e) => setProjectPath(e.target.value)}
-                className="ui-input w-full px-3 py-2"
+                onChange={(v) => setProjectPath(v)}
+                className="w-full"
               >
                 {projectChoices.map((proj) => (
                   <option key={proj.root_path} value={proj.root_path}>
                     {proj.name} {proj.is_git ? "(Git)" : ""} — {proj.root_path}
                   </option>
                 ))}
-              </select>
+              </StyledSelect>
             )}
           </div>
 
@@ -633,10 +630,10 @@ export function DelegateModal({
               <span className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--ui-text-secondary)]">
                 <span>{t("delegate.autonomyLabel")}</span>
               </span>
-              <select
+              <StyledSelect
                 value={autonomyProfile}
-                onChange={(e) => setAutonomyProfile(e.target.value)}
-                className="ui-input w-full px-3 py-2"
+                onChange={(v) => setAutonomyProfile(v)}
+                className="w-full"
               >
                 <option value="project_autonomous">
                   {t("delegate.autonomyProject")}
@@ -647,7 +644,7 @@ export function DelegateModal({
                 <option value="full_auto">
                   {t("delegate.autonomyFullAuto")}
                 </option>
-              </select>
+              </StyledSelect>
             </label>
 
             <label className="block space-y-1.5">

@@ -23,6 +23,7 @@ import { api } from "../api";
 import { useI18n } from "../i18n";
 import { formatModelName, getProviderTheme } from "../officeData";
 import type { ProviderStatus, RosterResponse } from "../types";
+import { StyledSelect } from "./StyledSelect";
 
 const BUILTIN_PROVIDER_IDS = new Set([
   "agy",
@@ -634,52 +635,51 @@ export function RosterView({ rosterData, onUpdated }: RosterViewProps) {
                       <span className="block text-xs font-medium text-[var(--ui-text-secondary)]">
                         {t("roster.activationLabel")}
                       </span>
-                      <select
+                      <StyledSelect
                         value={String(draft.enabled_setting)}
-                        onChange={(e) => {
-                          const v = e.target.value;
+                        onChange={(v) => {
                           updateLocal(p.id, {
                             enabled_setting: v === "auto" ? "auto" : v === "true",
                           });
                         }}
-                        className="ui-input w-full px-3 py-2 text-sm"
+                        className="w-full"
                       >
                         <option value="auto">{t("roster.activationAuto")}</option>
                         <option value="true">{t("roster.activationForce")}</option>
                         <option value="false">{t("roster.activationOff")}</option>
-                      </select>
+                      </StyledSelect>
                     </label>
 
                     <label className="space-y-1">
                       <span className="block text-xs font-medium text-[var(--ui-text-secondary)]">
                         {t("roster.billingLabel")}
                       </span>
-                      <select
+                      <StyledSelect
                         value={draft.billing}
-                        onChange={(e) =>
-                          updateLocal(p.id, { billing: e.target.value as "subscription" | "api" })
+                        onChange={(v) =>
+                          updateLocal(p.id, { billing: v as "subscription" | "api" })
                         }
-                        className="ui-input w-full px-3 py-2 text-sm"
+                        className="w-full"
                       >
                         <option value="subscription">{t("roster.billingOptionSub")}</option>
                         <option value="api">{t("roster.billingOptionApi")}</option>
-                      </select>
+                      </StyledSelect>
                     </label>
 
                     <label className="space-y-1">
                       <span className="block text-xs font-medium text-[var(--ui-text-secondary)]">
                         {t("roster.effortLabel")}
                       </span>
-                      <select
+                      <StyledSelect
                         value={draft.default_effort}
-                        onChange={(e) => updateLocal(p.id, { default_effort: e.target.value })}
-                        className="ui-input w-full px-3 py-2 text-sm"
+                        onChange={(v) => updateLocal(p.id, { default_effort: v })}
+                        className="w-full"
                       >
                         <option value="low">low</option>
                         <option value="medium">medium</option>
                         <option value="high">high</option>
                         <option value="xhigh">xhigh</option>
-                      </select>
+                      </StyledSelect>
                     </label>
 
                     <div className="space-y-1 sm:col-span-2">
@@ -731,18 +731,18 @@ export function RosterView({ rosterData, onUpdated }: RosterViewProps) {
                               />
                             </div>
                           )}
-                          <select
+                          <StyledSelect
                             id={`model-field-${p.id}`}
                             value={draft.default_model}
-                            onChange={(e) => updateLocal(p.id, { default_model: e.target.value })}
-                            className="ui-input w-full px-3 py-2 text-sm"
+                            onChange={(v) => updateLocal(p.id, { default_model: v })}
+                            className="w-full"
                           >
                             {visibleOptions.map((m) => (
                               <option key={m} value={m}>
                                 {formatModelName(m, p.id)} ({m})
                               </option>
                             ))}
-                          </select>
+                          </StyledSelect>
                         </div>
                       )}
                     </div>

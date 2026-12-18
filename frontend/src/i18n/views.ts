@@ -119,6 +119,7 @@ export const ES_VIEWS = {
   "kanban.messagePlaceholder": "Escribe una indicación...",
   "kanban.sendBtn": "Enviar",
   "kanban.failure.headless_permission_denied": "Permiso headless",
+  "kanban.failure.headless_mcp_permission_denied": "Permiso MCP headless",
   "kanban.failure.stalled_no_output": "Atascado (sin salida)",
   "kanban.failure.timeout": "Timeout",
   "kanban.failure.rate_limit": "Límite de cuota",
@@ -346,6 +347,8 @@ export const ES_VIEWS = {
   "lessons.perPageAria": "Lecciones por página",
   "lessons.prevPage": "Anterior",
   "lessons.nextPage": "Siguiente",
+  "lessons.paginationAria": "Paginación de lecciones",
+  "lessons.pageAria": "Ir a la página {page}",
 
   // ── DelegateModal (delegate.*) ─────────────────────────────────────────
   "delegate.errorBudget": "El tope de presupuesto debe ser un número positivo en USD (ej. 2.50).",
@@ -484,6 +487,7 @@ export const ES_VIEWS = {
   "inspector.statusDone": "Completado",
   "inspector.retryInProgress": "Reintento en curso",
   "inspector.calledBy": "Llamado por",
+  "inspector.queueAndExec": "Cola: {queued} · Ejecución: {exec}",
   "inspector.closeAria": "Cerrar inspector",
   "inspector.actionKill": "Despedir / Kill",
   "inspector.actionArchiveTitle":
@@ -761,6 +765,7 @@ export const EN_VIEWS: Record<keyof typeof ES_VIEWS, string> = {
   "kanban.messagePlaceholder": "Write an instruction...",
   "kanban.sendBtn": "Send",
   "kanban.failure.headless_permission_denied": "Headless permission",
+  "kanban.failure.headless_mcp_permission_denied": "Headless MCP permission",
   "kanban.failure.stalled_no_output": "Stalled (no output)",
   "kanban.failure.timeout": "Timeout",
   "kanban.failure.rate_limit": "Rate limit",
@@ -988,6 +993,8 @@ export const EN_VIEWS: Record<keyof typeof ES_VIEWS, string> = {
   "lessons.perPageAria": "Lessons per page",
   "lessons.prevPage": "Previous",
   "lessons.nextPage": "Next",
+  "lessons.paginationAria": "Lessons pagination",
+  "lessons.pageAria": "Go to page {page}",
 
   // ── DelegateModal (delegate.*) ─────────────────────────────────────────
   "delegate.errorBudget": "Budget cap must be a positive number in USD (e.g. 2.50).",
@@ -1126,6 +1133,7 @@ export const EN_VIEWS: Record<keyof typeof ES_VIEWS, string> = {
   "inspector.statusDone": "Completed",
   "inspector.retryInProgress": "Retry in progress",
   "inspector.calledBy": "Called by",
+  "inspector.queueAndExec": "Queue: {queued} · Exec: {exec}",
   "inspector.closeAria": "Close inspector",
   "inspector.actionKill": "Terminate / Kill",
   "inspector.actionArchiveTitle":

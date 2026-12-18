@@ -29,6 +29,7 @@ import {
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import {
+  formatDurationMs,
   formatModelName,
   formatProviderShortLabel,
   formatRoleName,
@@ -50,6 +51,7 @@ import type {
   RunRecord,
   TreeBudgetStatus,
 } from "../types";
+import { StyledSelect } from "./StyledSelect";
 
 interface RunInspectorDrawerProps {
   run: RunRecord | null;
@@ -736,7 +738,13 @@ export function RunInspectorDrawer({
             <p className="mt-1 text-xs text-[var(--ui-text-muted)]">
               <span className="font-mono">{current.id}</span> · {t("inspector.calledBy")}{" "}
               <strong className="text-[var(--ui-text-secondary)]">{current.caller_label}</strong> ·{" "}
-              {formatRunDuration(current)} · {formatUsageSummaryLine(current, lang)}
+              {(current.queued_duration_ms ?? 0) >= 1000
+                ? t("inspector.queueAndExec", {
+                    queued: formatDurationMs(current.queued_duration_ms ?? 0),
+                    exec: formatRunDuration(current),
+                  })
+                : formatRunDuration(current)}{" "}
+              · {formatUsageSummaryLine(current, lang)}
             </p>
           </div>
           <button
@@ -1009,11 +1017,11 @@ export function RunInspectorDrawer({
                   </button>
                 </div>
                 {resolveMode === "superseded" && (
-                  <select
+                  <StyledSelect
                     aria-label={t("inspector.resolveSubSelectAria")}
                     value={resolveSubRunId}
-                    onChange={(e) => setResolveSubRunId(e.target.value)}
-                    className="ui-input w-full px-3 py-2 text-xs"
+                    onChange={(v) => setResolveSubRunId(v)}
+                    className="w-full" size="sm"
                   >
                     <option value="">{t("inspector.resolveUnlinked")}</option>
                     {doneCandidates.map((cand) => (
@@ -1021,7 +1029,7 @@ export function RunInspectorDrawer({
                         {cand.task_title} ({cand.id})
                       </option>
                     ))}
-                  </select>
+                  </StyledSelect>
                 )}
                 <input
                   type="text"

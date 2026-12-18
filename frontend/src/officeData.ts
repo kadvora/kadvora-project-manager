@@ -951,25 +951,8 @@ export function formatModelName(model: string | null | undefined, provider?: str
     .join(" ");
 }
 
-export function formatRunDuration(
-  run: Pick<RunRecord, "status" | "duration_ms" | "started_at" | "finished_at">,
-  nowMs: number = Date.now(),
-): string {
-  let ms = typeof run.duration_ms === "number" && run.duration_ms > 0 ? run.duration_ms : 0;
-  if (ms === 0 && run.started_at) {
-    const startMs = Date.parse(run.started_at);
-    if (Number.isFinite(startMs)) {
-      const endMs =
-        run.status === "running"
-          ? nowMs
-          : run.finished_at
-            ? Date.parse(run.finished_at)
-            : NaN;
-      if (Number.isFinite(endMs)) {
-        ms = Math.max(0, endMs - startMs);
-      }
-    }
-  }
+export function formatDurationMs(rawMs: number): string {
+  const ms = Math.max(0, Number.isFinite(rawMs) ? rawMs : 0);
   if (ms < 1000) return `${(ms / 1000).toFixed(1)}s`;
   const totalSec = ms / 1000;
   if (totalSec < 60) return `${totalSec.toFixed(1)}s`;
@@ -979,6 +962,30 @@ export function formatRunDuration(
   const hours = Math.floor(totalMin / 60);
   const remMin = totalMin % 60;
   return `${hours}h ${remMin}m`;
+}
+
+export function formatRunDuration(
+  run: Pick<RunRecord, "status" | "duration_ms" | "started_at" | "finished_at" | "execution_started_at">,
+  nowMs: number = Date.now(),
+): string {
+  let ms = typeof run.duration_ms === "number" && run.duration_ms > 0 ? run.duration_ms : 0;
+  if (ms === 0 && (run.execution_started_at || run.started_at)) {
+    const startIso =
+      run.status === "running" && run.execution_started_at ? run.execution_started_at : run.started_at;
+    const startMs = Date.parse(startIso);
+    if (Number.isFinite(startMs)) {
+      const endMs =
+        run.status === "running" || run.status === "queued" || run.status === "starting"
+          ? nowMs
+          : run.finished_at
+            ? Date.parse(run.finished_at)
+            : NaN;
+      if (Number.isFinite(endMs)) {
+        ms = Math.max(0, endMs - startMs);
+      }
+    }
+  }
+  return formatDurationMs(ms);
 }
 
 export function computeCacheHitPct(inputTokens: number, cachedTokens: number): number {

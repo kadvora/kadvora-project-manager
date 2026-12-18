@@ -20,6 +20,7 @@ import {
   getProviderTheme,
 } from "../officeData";
 import type { Lang, ProviderQuota, ProviderStatus, QuotasResponse, UsageSummary } from "../types";
+import { StyledSelect } from "./StyledSelect";
 
 interface CostsViewProps {
   projectId?: string;
@@ -734,11 +735,11 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
             {t("costs.historyTitle", { count: filteredPrompts.length })}
           </h3>
           <div className="flex flex-wrap items-center gap-2.5">
-            <select
+            <StyledSelect
               aria-label={t("costs.filterProviderAria")}
               value={providerFilter}
-              onChange={(e) => setProviderFilter(e.target.value)}
-              className="ui-input px-3 py-2 text-sm"
+              onChange={(v) => setProviderFilter(v)}
+              
             >
               <option value="all">{t("costs.allProviders")}</option>
               {effectiveProviders.map((p) => (
@@ -746,7 +747,7 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
                   {p.display_name}
                 </option>
               ))}
-            </select>
+            </StyledSelect>
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--ui-text-muted)]" />
               <input

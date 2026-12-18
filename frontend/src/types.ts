@@ -89,7 +89,9 @@ export interface RunRecord {
   estimated_equivalent_usd: number;
   cost_source: string;
   duration_ms: number;
+  queued_duration_ms?: number;
   started_at: string;
+  execution_started_at?: string | null;
   finished_at: string | null;
   summary: string;
   git_diff_stat: string;

@@ -29,6 +29,7 @@ import {
 import { isExecutingRunStatus } from "../officeLayout";
 import type { ProjectRecord, ProviderStatus, RunRecord } from "../types";
 import type { HirePreset } from "./DelegateModal";
+import { StyledSelect } from "./StyledSelect";
 
 interface QuickDispatchReceipt {
   runId: string;
@@ -267,7 +268,6 @@ export function DirectorQuickBar({
     }
   }
 
-  const providerAccent = getProviderTheme(effectiveProviderId).accent;
   const hasManualOverride = Boolean(
     state.roleOverride || state.isolationOverride || state.providerOverride,
   );
@@ -293,22 +293,14 @@ export function DirectorQuickBar({
             ) : (
               <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ui-text-muted)]">
                 <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--ui-accent-text)]" />
-                <select
+                <StyledSelect
                   aria-label={t("quickBar.projectAria")}
                   value={targetProject?.id || ""}
-                  onChange={(e) => updateSharedState({ localProjectId: e.target.value })}
-                  className="ui-input rounded-lg px-2 py-0.5 text-xs font-medium max-w-[210px]"
-                >
-                  {projects.map((p) => (
-                    <option
-                      key={p.id}
-                      value={p.id}
-                      className="bg-[var(--ui-surface-solid)] text-[var(--ui-text)]"
-                    >
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(v) => updateSharedState({ localProjectId: v })}
+                  className="max-w-[210px]"
+                  size="sm"
+                  options={projects.map((p) => ({ value: p.id, label: p.name }))}
+                />
               </label>
             )
           ) : (
@@ -395,30 +387,21 @@ export function DirectorQuickBar({
         </span>
 
         {/* Role selector pill */}
-        <select
+        <StyledSelect
           aria-label={t("quickBar.roleAria")}
           value={effectiveRole}
           disabled={state.inFlight}
-          onChange={(e) => {
-            const nextRole = e.target.value as TriageRole;
+          onChange={(v) => {
+            const nextRole = v as TriageRole;
             updateSharedState({
               roleOverride: nextRole,
               // When switching to/from Security, let isolation recalculate cleanly unless explicitly locked
               isolationOverride: nextRole === "security" ? "readonly" : null,
             });
           }}
-          className="ui-input rounded-lg px-2 py-1 text-xs font-medium"
-        >
-          {QUICK_BAR_ROLES.map((r) => (
-            <option
-              key={r}
-              value={r}
-              className="bg-[var(--ui-surface-solid)] text-[var(--ui-text)]"
-            >
-              {formatRoleName(r, lang)}
-            </option>
-          ))}
-        </select>
+          size="sm"
+          options={QUICK_BAR_ROLES.map((r) => ({ value: r, label: formatRoleName(r, lang) }))}
+        />
 
         {/* Isolation quick toggle (worktree vs readonly; locked to readonly for API providers & Security SOC) */}
         <button
@@ -455,30 +438,25 @@ export function DirectorQuickBar({
         {/* Provider compact selector with WCAG 2.4.7 visible keyboard focus ring */}
         {selectableProviders.length > 0 && (
           <label className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-inset)] px-2 py-0.5 text-xs focus-within:border-[var(--ui-accent)] focus-within:ring-2 focus-within:ring-[var(--ui-accent)]/40">
-            <span
-              className="h-2 w-2 shrink-0 rounded-full"
-              style={{ backgroundColor: providerAccent }}
-              aria-hidden="true"
-            />
             <Cpu className="h-3 w-3 shrink-0 text-[var(--ui-text-muted)]" />
-            <select
+            <StyledSelect
               aria-label={t("quickBar.providerAria")}
               value={effectiveProviderId}
               disabled={state.inFlight}
-              onChange={(e) => updateSharedState({ providerOverride: e.target.value })}
-              className="bg-transparent text-xs font-medium text-[var(--ui-text)] outline-none max-w-[190px]"
-            >
-              {selectableProviders.map((p) => (
-                <option
-                  key={p.id}
-                  value={p.id}
-                  className="bg-[var(--ui-surface-solid)] text-[var(--ui-text)]"
-                >
-                  {formatProviderShortLabel(p.id, lang)}
-                  {p.default_model ? ` · ${formatModelName(p.default_model, p.id)}` : ""}
-                </option>
-              ))}
-            </select>
+              onChange={(v) => updateSharedState({ providerOverride: v })}
+              className="max-w-[210px]"
+              variant="ghost"
+              size="sm"
+              menuMinWidth={240}
+              options={selectableProviders.map((p) => ({
+                value: p.id,
+                label: formatProviderShortLabel(p.id, lang),
+                description: p.default_model
+                  ? formatModelName(p.default_model, p.id)
+                  : undefined,
+                accent: getProviderTheme(p.id).accent,
+              }))}
+            />
           </label>
         )}
 

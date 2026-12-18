@@ -55,6 +55,7 @@ import type { HirePreset } from "./DelegateModal";
 import { DirectorQuickBar } from "./DirectorQuickBar";
 import { OfficeCat, OfficeRoomHotspots, PixelChibi, PixelOfficeBackdrop } from "./OfficePixelArt";
 import { OfficePopupModal, type OfficeHotspotKind } from "./OfficePopupModal";
+import { StyledSelect } from "./StyledSelect";
 
 interface Office2DProps {
   runs: RunRecord[];
@@ -540,23 +541,23 @@ export function Office2D({
             >
               <ShieldCheck className="h-3.5 w-3.5 text-[var(--sem-ok-text)] shrink-0" />
               <span className="hidden sm:inline font-medium">{t("office.autonomyLabel")}</span>
-              <select
+              <StyledSelect
                 aria-label={t("office.autonomyAria")}
                 disabled={savingAutonomy}
                 value={activeProjectObj.autonomy_profile || "project_autonomous"}
-                onChange={(e) => handleChangeAutonomy(e.target.value)}
-                className="bg-transparent font-semibold text-[var(--ui-text)] focus:outline-none cursor-pointer"
+                onChange={(v) => handleChangeAutonomy(v)}
+                variant="ghost" size="sm"
               >
-                <option value="supervised" className="bg-[var(--ui-surface-solid)]">
+                <option value="supervised">
                   {t("office.autonomy.supervised")}
                 </option>
-                <option value="project_autonomous" className="bg-[var(--ui-surface-solid)]">
+                <option value="project_autonomous">
                   {t("office.autonomy.projectAutonomous")}
                 </option>
-                <option value="full_auto" className="bg-[var(--ui-surface-solid)]">
+                <option value="full_auto">
                   {t("office.autonomy.fullAuto")}
                 </option>
-              </select>
+              </StyledSelect>
             </label>
           )}
           <span className="inline-flex items-center gap-1.5 rounded-full tone-ok px-3 py-1 text-xs font-semibold tabular-nums">

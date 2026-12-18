@@ -4,6 +4,7 @@ import {
   assignDistinctAppearances,
   computeCacheHitPct,
   explainLessonPlain,
+  formatDurationMs,
   formatRoleName,
   formatRunDuration,
   formatUsageSummaryLine,
@@ -269,6 +270,17 @@ describe("Department-first office routing", () => {
       started_at: "2026-12-16T14:33:20.000Z",
     });
     assert.equal(formatRunDuration(finishedRun, now), "14.5s");
+
+    // Running task that waited 2m in queue uses execution_started_at for live execution clock
+    const queuedThenRunning = makeRun({
+      id: "q_run",
+      status: "running",
+      duration_ms: 0,
+      started_at: "2026-12-16T14:33:20.000Z",
+      execution_started_at: "2026-12-16T14:35:20.000Z",
+    });
+    assert.equal(formatRunDuration(queuedThenRunning, now), "1m 5s");
+    assert.equal(formatDurationMs(162_000), "2m 42s");
   });
 });
 

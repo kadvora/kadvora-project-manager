@@ -555,6 +555,22 @@
   .ui-dropdown-panel[data-align="right"] {
     transform-origin: top right;
   }
+
+  .ui-dropdown-panel[data-placement="top"] {
+    transform-origin: bottom left;
+    animation-name: dropdownRevealUp;
+  }
+}
+
+@keyframes dropdownRevealUp {
+  0% {
+    opacity: 0;
+    transform: translateY(5px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 @keyframes dropdownReveal {

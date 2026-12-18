@@ -21,6 +21,7 @@ import type {
   ProjectRecord,
   ProviderStatus,
 } from "../types";
+import { StyledSelect } from "./StyledSelect";
 
 interface TeamTemplatesModalProps {
   open: boolean;
@@ -519,17 +520,17 @@ export function TeamTemplatesModal({
                           {t("templates.targetProject")}
                         </span>
                         {projectChoices.length > 0 ? (
-                          <select
+                          <StyledSelect
                             value={projectPath}
-                            onChange={(e) => setProjectPath(e.target.value)}
-                            className="ui-input w-full px-3 py-2"
+                            onChange={(v) => setProjectPath(v)}
+                            className="w-full"
                           >
                             {projectChoices.map((p) => (
                               <option key={p.root_path} value={p.root_path}>
                                 {p.name} {p.is_git ? "(Git)" : ""} — {p.root_path}
                               </option>
                             ))}
-                          </select>
+                          </StyledSelect>
                         ) : (
                           <input
                             type="text"
@@ -575,10 +576,10 @@ export function TeamTemplatesModal({
                           <span className="block text-xs font-medium text-[var(--ui-text-secondary)]">
                             {t("templates.forceProviderLabel")}
                           </span>
-                          <select
+                          <StyledSelect
                             value={providerOverride}
-                            onChange={(e) => setProviderOverride(e.target.value)}
-                            className="ui-input w-full px-3 py-2"
+                            onChange={(v) => setProviderOverride(v)}
+                            className="w-full"
                           >
                             <option value="">{t("templates.perStepProviderOption")}</option>
                             {availableProviders.map((p) => (
@@ -586,7 +587,7 @@ export function TeamTemplatesModal({
                                 {p.display_name}
                               </option>
                             ))}
-                          </select>
+                          </StyledSelect>
                         </label>
                       </div>
                     </div>
@@ -693,35 +694,35 @@ export function TeamTemplatesModal({
                         placeholder={t("templates.stepRolePlaceholder")}
                         className="ui-input px-2.5 py-1.5 text-xs"
                       />
-                      <select
+                      <StyledSelect
                         value={st.provider}
-                        onChange={(e) => {
+                        onChange={(v) => {
                           stepsTouchedRef.current = true;
                           setNewSteps((prev) =>
-                            prev.map((x, i) => (i === idx ? { ...x, provider: e.target.value } : x)),
+                            prev.map((x, i) => (i === idx ? { ...x, provider: v } : x)),
                           );
                         }}
-                        className="ui-input px-2 py-1.5 text-xs"
+                        size="sm"
                       >
                         {providers.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.display_name}
                           </option>
                         ))}
-                      </select>
-                      <select
+                      </StyledSelect>
+                      <StyledSelect
                         value={st.isolation}
-                        onChange={(e) => {
+                        onChange={(v) => {
                           stepsTouchedRef.current = true;
                           setNewSteps((prev) =>
-                            prev.map((x, i) => (i === idx ? { ...x, isolation: e.target.value } : x)),
+                            prev.map((x, i) => (i === idx ? { ...x, isolation: v } : x)),
                           );
                         }}
-                        className="ui-input px-2 py-1.5 text-xs"
+                        size="sm"
                       >
                         <option value="worktree">worktree</option>
                         <option value="readonly">readonly</option>
-                      </select>
+                      </StyledSelect>
                       <input
                         type="number"
                         min={1}

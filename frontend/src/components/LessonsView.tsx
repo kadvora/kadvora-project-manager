@@ -20,8 +20,11 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { useReservedListHeight } from "../hooks/useReservedListHeight";
 import { explainLessonPlain } from "../officeData";
+import { buildPaginationSlots, computePageWindow } from "../pagination";
 import type { LessonRecord } from "../types";
+import { StyledSelect } from "./StyledSelect";
 
 interface LessonsViewProps {
   projectId?: string;
@@ -117,10 +120,23 @@ export function LessonsView({ projectId, refreshKey, onOpenRunById }: LessonsVie
     });
   }, [lessons, search, filter, lang]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredLessons.length / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const pageStart = (safePage - 1) * pageSize;
-  const pageLessons = filteredLessons.slice(pageStart, pageStart + pageSize);
+  const { totalPages, safePage, start: pageStart, end: pageEnd } = computePageWindow(
+    filteredLessons.length,
+    page,
+    pageSize,
+  );
+  const pageLessons = filteredLessons.slice(pageStart, pageEnd);
+  const pageSlots = buildPaginationSlots(safePage, totalPages);
+
+  // Reserva la altura de la lista (la página más alta vista con tarjetas colapsadas) para que la
+  // última página, con menos tarjetas, no encoja el contenedor ni desplace la barra de paginación.
+  const hasExpandedOnPage = pageLessons.some((l) => expandedIds.has(l.id));
+  const confirmingOnPage = pageLessons.some((l) => l.id === confirmTarget?.id);
+  const { ref: listRef, minHeight: listMinHeight } = useReservedListHeight(
+    `${projectId ?? ""}|${filter}|${search.trim().toLowerCase()}|${pageSize}|${lang}`,
+    !loading && !hasExpandedOnPage && !confirmingOnPage,
+    `${loading}|${safePage}|${pageLessons.map((l) => l.id).join(",")}`,
+  );
 
   const allOnPageExpanded =
     pageLessons.length > 0 && pageLessons.every((l) => expandedIds.has(l.id));
@@ -320,7 +336,7 @@ export function LessonsView({ projectId, refreshKey, onOpenRunById }: LessonsVie
       ) : (
         <>
           {/* Compact Accordion List */}
-          <div className="space-y-2">
+          <div ref={listRef} style={{ minHeight: listMinHeight }} className="space-y-2">
             {pageLessons.map((l) => {
               const appliedProject = Boolean(l.applied_to_agents_md);
               const appliedGlobal = Boolean(l.applied_global);
@@ -526,74 +542,88 @@ export function LessonsView({ projectId, refreshKey, onOpenRunById }: LessonsVie
             })}
           </div>
 
-          {/* Pagination Bar */}
-          <div className="ui-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-2.5 text-xs">
-            <div className="flex flex-wrap items-center gap-3 text-[var(--ui-text-muted)]">
-              <span className="tabular-nums">
+          {/* Pagination Bar: sticky + ancho acotado => posición predecible en cualquier página */}
+          <nav
+            aria-label={t("lessons.paginationAria")}
+            className="ui-card sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl px-4 py-2.5 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[var(--ui-text-muted)]">
+              <label className="inline-flex items-center gap-1.5">
+                <span>{t("lessons.perPageLabel")}</span>
+                <StyledSelect
+                  aria-label={t("lessons.perPageAria")}
+                  value={String(pageSize)}
+                  onChange={(val) => {
+                    setPageSize(Number(val));
+                    setPage(1);
+                  }}
+                  size="sm"
+                  menuMinWidth={88}
+                  options={[
+                    { value: "5", label: "5" },
+                    { value: "10", label: "10" },
+                    { value: "20", label: "20" },
+                  ]}
+                />
+              </label>
+              <span className="tabular-nums" aria-live="polite">
                 {t("lessons.showingBefore")}{" "}
                 <strong className="text-[var(--ui-text)]">
-                  {pageStart + 1}–{Math.min(pageStart + pageSize, filteredLessons.length)}
+                  {pageStart + 1}–{pageEnd}
                 </strong>{" "}
                 {t("lessons.showingOf")}{" "}
                 <strong className="text-[var(--ui-text)]">{filteredLessons.length}</strong>{" "}
                 {t("lessons.showingAfter")}
               </span>
-              <label className="inline-flex items-center gap-1.5">
-                <span>{t("lessons.perPageLabel")}</span>
-                <select
-                  aria-label={t("lessons.perPageAria")}
-                  value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
-                    setPage(1);
-                  }}
-                  className="ui-input px-2 py-1 text-xs"
-                >
-                  <option value={5}>5</option>
-                  <option value={10}>10</option>
-                  <option value={20}>20</option>
-                </select>
-              </label>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-end gap-1">
               <button
                 type="button"
                 disabled={safePage <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="ui-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs"
+                onClick={() => setPage(Math.max(1, safePage - 1))}
+                className="ui-btn-secondary inline-flex min-w-[92px] items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-xs"
               >
-                <ChevronLeft className="h-3.5 w-3.5" />
+                <ChevronLeft className="h-3.5 w-3.5 shrink-0" />
                 {t("lessons.prevPage")}
               </button>
 
-              {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((num) => (
-                <button
-                  key={num}
-                  type="button"
-                  onClick={() => setPage(num)}
-                  aria-current={num === safePage ? "page" : undefined}
-                  className={`h-7 min-w-7 rounded-lg px-2 text-xs font-semibold tabular-nums transition ${
-                    num === safePage
-                      ? "ui-pill-active"
-                      : "ui-btn-secondary"
-                  }`}
-                >
-                  {num}
-                </button>
-              ))}
+              {pageSlots.map((slot, idx) =>
+                slot === "ellipsis" ? (
+                  <span
+                    key={`slot-${idx}`}
+                    aria-hidden="true"
+                    className="inline-flex h-7 w-8 select-none items-center justify-center text-[var(--ui-text-muted)]"
+                  >
+                    …
+                  </span>
+                ) : (
+                  <button
+                    key={`slot-${idx}`}
+                    type="button"
+                    onClick={() => setPage(slot)}
+                    aria-label={t("lessons.pageAria", { page: slot })}
+                    aria-current={slot === safePage ? "page" : undefined}
+                    className={`inline-flex h-7 w-8 items-center justify-center rounded-lg text-xs font-semibold tabular-nums transition ${
+                      slot === safePage ? "ui-pill-active" : "ui-btn-secondary"
+                    }`}
+                  >
+                    {slot}
+                  </button>
+                ),
+              )}
 
               <button
                 type="button"
                 disabled={safePage >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="ui-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs"
+                onClick={() => setPage(Math.min(totalPages, safePage + 1))}
+                className="ui-btn-secondary inline-flex min-w-[92px] items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-xs"
               >
                 {t("lessons.nextPage")}
-                <ChevronRight className="h-3.5 w-3.5" />
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
               </button>
             </div>
-          </div>
+          </nav>
         </>
       )}
     </div>

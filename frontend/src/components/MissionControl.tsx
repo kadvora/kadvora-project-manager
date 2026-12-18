@@ -49,6 +49,7 @@ import type {
 } from "../types";
 import type { HirePreset } from "./DelegateModal";
 import { DirectorQuickBar } from "./DirectorQuickBar";
+import { StyledSelect } from "./StyledSelect";
 
 interface MissionControlProps {
   runs: RunRecord[];
@@ -164,6 +165,8 @@ export function formatFailureCategoryLabel(category?: string, lang: Lang = "es")
   switch (category) {
     case "headless_permission_denied":
       return translate(lang, "kanban.failure.headless_permission_denied");
+    case "headless_mcp_permission_denied":
+      return translate(lang, "kanban.failure.headless_mcp_permission_denied");
     case "stalled_no_output":
       return translate(lang, "kanban.failure.stalled_no_output");
     case "timeout":
@@ -716,11 +719,11 @@ export function MissionControl({
               placeholder={t("kanban.colDescPlaceholder")}
               className="ui-input min-w-[260px] flex-[1.4] px-3 py-2"
             />
-            <select
+            <StyledSelect
               aria-label={t("kanban.colColorAria")}
               value={newColColor}
-              onChange={(e) => setNewColColor(e.target.value)}
-              className="ui-input px-3 py-2"
+              onChange={(v) => setNewColColor(v)}
+              
             >
               <option value="violet">{t("kanban.colorViolet")}</option>
               <option value="indigo">{t("kanban.colorIndigo")}</option>
@@ -729,7 +732,7 @@ export function MissionControl({
               <option value="orange">{t("kanban.colorOrange")}</option>
               <option value="emerald">{t("kanban.colorEmerald")}</option>
               <option value="rose">{t("kanban.colorRose")}</option>
-            </select>
+            </StyledSelect>
             <button
               type="button"
               disabled={sending || !newColTitle.trim()}
@@ -1023,12 +1026,12 @@ export function MissionControl({
                             return (
                               <div className="mt-2.5 flex items-center gap-2 border-t border-[var(--ui-border)] pt-2.5">
                                 <ArrowRightLeft className="h-3.5 w-3.5 shrink-0 text-[var(--ui-text-muted)]" />
-                                <select
+                                <StyledSelect
                                   aria-label={t("kanban.moveCardAria")}
                                   disabled={busyId === run.id}
                                   value={selectVal}
-                                  onChange={(e) => handleMoveRun(run.id, e.target.value)}
-                                  className="ui-input w-full px-2.5 py-1.5 text-xs"
+                                  onChange={(v) => handleMoveRun(run.id, v)}
+                                  className="w-full" size="sm"
                                 >
                                   <option value="auto">{t("kanban.moveAuto")}</option>
                                   {customTargets.map((targetCol) => (
@@ -1036,7 +1039,7 @@ export function MissionControl({
                                       → {localizeKanbanColumn(targetCol, lang).title}
                                     </option>
                                   ))}
-                                </select>
+                                </StyledSelect>
                               </div>
                             );
                           })()}
@@ -1149,11 +1152,11 @@ export function MissionControl({
                                     </button>
                                   </div>
                                   {resolveMode === "superseded" && doneCandidates.length > 0 && (
-                                    <select
+                                    <StyledSelect
                                       aria-label={t("kanban.resolveSubSelectAria")}
                                       value={resolveSubRunId}
-                                      onChange={(e) => setResolveSubRunId(e.target.value)}
-                                      className="ui-input w-full px-2 py-1 text-xs"
+                                      onChange={(v) => setResolveSubRunId(v)}
+                                      className="w-full" size="sm"
                                     >
                                       <option value="">{t("kanban.resolveUnlinked")}</option>
                                       {doneCandidates.map((cand) => (
@@ -1161,7 +1164,7 @@ export function MissionControl({
                                           {cand.task_title.slice(0, 32)} ({cand.id.slice(-6)})
                                         </option>
                                       ))}
-                                    </select>
+                                    </StyledSelect>
                                   )}
                                   <input
                                     type="text"
@@ -1319,10 +1322,10 @@ export function MissionControl({
             {missionIds.length > 1 && (
               <label className="inline-flex items-center gap-1.5 shrink-0">
                 <span className="font-semibold">{t("kanban.threadLabel")}</span>
-                <select
+                <StyledSelect
                   value={effectiveCommsRoot}
-                  onChange={(e) => setSelectedCommsRoot(e.target.value)}
-                  className="ui-input py-1 px-2 text-xs font-mono"
+                  onChange={(v) => setSelectedCommsRoot(v)}
+                  size="sm" mono
                 >
                   <option value="all">{t("kanban.allSessions", { count: missionIds.length })}</option>
                   {missionIds.map((mid) => {
@@ -1333,7 +1336,7 @@ export function MissionControl({
                       </option>
                     );
                   })}
-                </select>
+                </StyledSelect>
               </label>
             )}
           </div>
@@ -1460,18 +1463,18 @@ export function MissionControl({
                   {t("kanban.sendNoticeLabel")}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  <select
+                  <StyledSelect
                     aria-label={t("kanban.recipientAria")}
                     value={msgTarget}
-                    onChange={(e) => setMsgTarget(e.target.value)}
-                    className="ui-input px-2.5 py-1.5 text-xs"
+                    onChange={(v) => setMsgTarget(v)}
+                    size="sm"
                   >
                     {recipientOptions.map((opt) => (
                       <option key={opt.value} value={opt.value}>
                         {t("kanban.recipientPrefix", { label: opt.label })}
                       </option>
                     ))}
-                  </select>
+                  </StyledSelect>
                   <input
                     type="text"
                     aria-label={t("kanban.messageAria")}

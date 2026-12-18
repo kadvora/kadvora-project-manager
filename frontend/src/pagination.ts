@@ -1,16 +1,16 @@
 /**
- * Helpers de paginación compartidos (Lessons + modal de la Zona Café).
- * Puros y sin dependencias de React para poder testearlos con `node --test`.
+ * Shared pagination helpers (Lessons view + Café Zone modal).
+ * Pure and React-free so they can be unit-tested directly with `node --test`.
  */
 
 export type PaginationSlot = number | "ellipsis";
 
-/** Número máximo de huecos que ocupa la botonera numérica (7 = 5 páginas + 1 elipsis + extremos). */
+/** Maximum number of slots occupied by the numeric page bar (7 = 5 pages + 1 ellipsis + endpoints). */
 export const PAGINATION_MAX_SLOTS = 7;
 
 /**
- * Devuelve siempre ≤ 7 huecos para que la barra tenga un ancho acotado y no salte
- * ni se desborde a varias líneas cuando hay muchas páginas.
+ * Always returns at most 7 slots so the pagination bar keeps a bounded width
+ * and never jumps or wraps onto multiple lines when there are many pages.
  */
 export function buildPaginationSlots(current: number, total: number): PaginationSlot[] {
   if (total <= PAGINATION_MAX_SLOTS) {
@@ -28,13 +28,13 @@ export function buildPaginationSlots(current: number, total: number): Pagination
 export interface PageWindow {
   totalPages: number;
   safePage: number;
-  /** Índice (0-based) del primer elemento de la página. */
+  /** 0-based index of the first item on the page. */
   start: number;
-  /** Índice (exclusivo) del último elemento de la página. */
+  /** Exclusive index of the last item on the page. */
   end: number;
 }
 
-/** Calcula la ventana de la página actual, saneando página fuera de rango y tamaños inválidos. */
+/** Computes the current page window, clamping out-of-range pages and invalid page sizes. */
 export function computePageWindow(totalItems: number, page: number, pageSize: number): PageWindow {
   const size = Math.max(1, Math.floor(pageSize) || 1);
   const items = Math.max(0, Math.floor(totalItems) || 0);
@@ -45,9 +45,9 @@ export function computePageWindow(totalItems: number, page: number, pageSize: nu
 }
 
 /**
- * Altura reservada para la lista paginada. Se "ratchetea" (solo crece) mientras no cambie
- * la clave de maquetación (filtro, búsqueda, tamaño de página, idioma…) ni el ancho,
- * de modo que una última página con menos elementos no encoja el contenedor.
+ * Reserved height for a paginated list. Ratchets (only grows) while neither the layout key
+ * (filter, search, page size, language, etc.) nor the container width changes, so a shorter
+ * final page does not shrink the container.
  */
 export interface ReservedHeight {
   key: string;
@@ -59,7 +59,7 @@ export interface HeightSample {
   key: string;
   width: number;
   height: number;
-  /** false si la muestra está distorsionada (tarjetas expandidas, confirmación inline, carga…). */
+  /** False when the sample is distorted (expanded cards, inline confirmation, loading, etc.). */
   measurable: boolean;
 }
 
@@ -76,11 +76,11 @@ export function isReservedHeightValid(
 export function nextReservedHeight(prev: ReservedHeight, sample: HeightSample): ReservedHeight {
   const height = sample.measurable ? Math.ceil(sample.height) : 0;
   if (prev.key !== sample.key) {
-    // Nueva maquetación: el contenedor ya se renderizó sin altura reservada, la muestra es natural.
+    // New layout key: the container already rendered without a reserved height, so this sample is natural.
     return { key: sample.key, width: sample.width, height };
   }
   if (!isReservedHeightValid(prev, sample.key, sample.width)) {
-    // Solo cambió el ancho: la muestra está inflada por la altura anterior; se libera y se vuelve a medir.
+    // Only the width changed: the sample is inflated by the previous reserved height; release and remeasure.
     return { key: sample.key, width: sample.width, height: 0 };
   }
   if (height > prev.height) {

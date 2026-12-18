@@ -93,7 +93,7 @@ def get_driver(provider: str, roster: dict[str, Any] | None = None) -> BaseDrive
     if isinstance(cfg, dict):
         known.update((cfg.get("providers") or {}).keys())
     supported = ", ".join(sorted(known))
-    raise ValueError(f"Proveedor desconocido '{provider}'. Soportados: {supported}")
+    raise ValueError(f"Unknown provider '{provider}'. Supported: {supported}")
 
 
 __all__ = [

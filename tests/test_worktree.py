@@ -92,7 +92,7 @@ def test_merge_blocks_sensitive_files_squash_conflict_rolls_back_and_restores_br
     # 1. Sensitive untracked file (.env) inside worktree MUST block merge
     wt_sec = create_worktree(repo, run_id="run_sec111", role_name="backend")
     (wt_sec.worktree_path / ".env").write_text("SECRET_KEY=top-secret\n", encoding="utf-8")
-    with pytest.raises(WorktreeError, match="archivos sensibles"):
+    with pytest.raises(WorktreeError, match="sensitive files"):
         merge_agent_branch(
             repo,
             branch_name=wt_sec.branch_name,
@@ -113,7 +113,7 @@ def test_merge_blocks_sensitive_files_squash_conflict_rolls_back_and_restores_br
     subprocess.run(["git", "commit", "-m", "human change"], cwd=repo, check=True, capture_output=True)
     subprocess.run(["git", "checkout", "main"], cwd=repo, check=True, capture_output=True)
 
-    with pytest.raises(WorktreeError, match="Conflicto"):
+    with pytest.raises(WorktreeError, match="Merge conflict"):
         merge_agent_branch(
             repo,
             branch_name=wt_conf.branch_name,

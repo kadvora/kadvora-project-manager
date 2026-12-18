@@ -26,8 +26,8 @@ _REPO_MERGE_LOCKS_GUARD = threading.Lock()
 _REPO_MERGE_LOCKS: dict[str, threading.RLock] = {}
 _REPO_LOCK_DEPTH = threading.local()
 _BACKUP_REF_KEEP_LIMIT = 40
-_DIFF_TRUNCATION_MARKER = "... [diff truncado por longitud]"
-_REDACTED_SENSITIVE_PATCH = "(contenido sensible oculto por seguridad)"
+_DIFF_TRUNCATION_MARKER = "... [diff truncated for length]"
+_REDACTED_SENSITIVE_PATCH = "(sensitive content hidden for security)"
 
 REGENERABLE_IGNORED_DIR_NAMES = {
     "__pycache__",
@@ -112,7 +112,7 @@ def repo_git_lock(repo_root: Path) -> Iterator[None]:
     git_dir_proc = _git(["rev-parse", "--git-common-dir"], cwd=repo_root, read_only=True)
     if git_dir_proc.returncode != 0 or not git_dir_proc.stdout.strip():
         raise WorktreeError(
-            f"No se pudo resolver el directorio Git de {repo_root}: {git_dir_proc.stderr.strip()}"
+            f"Could not resolve Git directory for {repo_root}: {git_dir_proc.stderr.strip()}"
         )
     git_dir = Path(git_dir_proc.stdout.strip())
     if not git_dir.is_absolute():
@@ -240,7 +240,7 @@ def _find_unbacked_ignored_files(worktree_path: Path) -> list[str]:
         read_only=True,
     )
     if proc.returncode != 0:
-        raise WorktreeError(f"No se pudieron comprobar archivos ignorados en el worktree: {proc.stderr.strip()}")
+        raise WorktreeError(f"Could not check ignored files in worktree: {proc.stderr.strip()}")
     return [p for p in proc.stdout.split("\0") if p and not _is_regenerable_ignored_path(p)]
 
 
@@ -621,13 +621,13 @@ def create_worktree(
 ) -> WorktreeInfo:
     repo_root = find_repo_root(project_path)
     if repo_root is None:
-        raise WorktreeError(f"{project_path} no es un repositorio Git; usa isolation='readonly' o 'inplace'.")
+        raise WorktreeError(f"{project_path} is not a Git repository; use isolation='readonly' or 'inplace'.")
 
     with _repo_merge_lock(repo_root):
         base_commit = get_head_commit(repo_root)
         if not base_commit:
             raise WorktreeError(
-                f"El repositorio {repo_root} aún no tiene commits (HEAD vacío); haz un commit inicial antes de usar worktrees."
+                f"Repository {repo_root} has no commits yet (empty HEAD); create an initial commit before using worktrees."
             )
 
         base_branch = get_current_branch(repo_root)
@@ -638,8 +638,8 @@ def create_worktree(
             and base_branch != expected_base_branch
         ):
             raise WorktreeError(
-                f"La rama activa cambió de '{expected_base_branch}' a '{base_branch}' mientras la tarea "
-                "esperaba en cola. Relanza la tarea sobre la rama actual para evitar mezclar cambios."
+                f"Active branch changed from '{expected_base_branch}' to '{base_branch}' while the task "
+                "was queued. Relaunch the task on the current branch to avoid mixing changes."
             )
 
         branch_name = build_agent_branch_name(base_branch, role_name, run_id)
@@ -654,7 +654,7 @@ def create_worktree(
             disable_hooks=True,
         )
         if proc.returncode != 0:
-            raise WorktreeError(f"No se pudo crear worktree {branch_name}: {proc.stderr.strip()}")
+            raise WorktreeError(f"Could not create worktree {branch_name}: {proc.stderr.strip()}")
 
         return WorktreeInfo(
             repo_root=repo_root,
@@ -673,7 +673,7 @@ def _find_ignored_overwrite_conflicts(repo_root: Path, from_ref: str, to_ref: st
         read_only=True,
     )
     if diff_proc.returncode != 0:
-        raise WorktreeError(f"No se pudieron inspeccionar rutas entrantes para proteger ignorados: {diff_proc.stderr.strip()}")
+        raise WorktreeError(f"Could not inspect incoming paths to protect ignored files: {diff_proc.stderr.strip()}")
     candidates: list[str] = []
     seen: set[str] = set()
     for rel in diff_proc.stdout.split("\0"):
@@ -707,7 +707,7 @@ def _find_ignored_overwrite_conflicts(repo_root: Path, from_ref: str, to_ref: st
         read_only=True,
     )
     if ls_proc.returncode != 0:
-        raise WorktreeError(f"No se pudieron verificar archivos ignorados en el repositorio principal: {ls_proc.stderr.strip()}")
+        raise WorktreeError(f"Could not check ignored files in main repository: {ls_proc.stderr.strip()}")
     return [p for p in ls_proc.stdout.split("\0") if p]
 
 
@@ -720,21 +720,21 @@ def capture_worktree_diff_manifest(
     """Capture complete exact per-file inventory (`path`, `status`, `additions`, `deletions`, `sensitive`)
     independent of the 80KB unified diff truncation limit. Requires both `--numstat` and `--name-status` to succeed."""
     if not worktree_path.exists():
-        raise WorktreeError(f"El worktree {worktree_path} no existe al capturar el manifiesto del diff.")
+        raise WorktreeError(f"Worktree {worktree_path} does not exist while capturing diff manifest.")
     diff_ref = base_commit or "HEAD"
     ref_args = [diff_ref, target_ref] if target_ref else [diff_ref]
     ns_proc = _git(["diff", "--numstat", "-z", *ref_args], cwd=worktree_path, read_only=True)
     if ns_proc.returncode != 0:
-        raise WorktreeError(f"No se pudo capturar el inventario numstat del diff: {ns_proc.stderr.strip()}")
+        raise WorktreeError(f"Could not capture diff numstat inventory: {ns_proc.stderr.strip()}")
     nst_proc = _git(["diff", "--name-status", "-z", *ref_args], cwd=worktree_path, read_only=True)
     if nst_proc.returncode != 0:
-        raise WorktreeError(f"No se pudieron capturar los estados de archivo del diff: {nst_proc.stderr.strip()}")
+        raise WorktreeError(f"Could not capture diff file statuses: {nst_proc.stderr.strip()}")
     name_status_map = _parse_name_status_z(nst_proc.stdout)
     manifest: list[dict[str, Any]] = []
     for ns in _parse_numstat_z(ns_proc.stdout):
         ns_path = str(ns["path"])
         if ns_path not in name_status_map:
-            raise WorktreeError(f"Falta el estado Git de la ruta '{ns_path}' en el manifiesto del diff.")
+            raise WorktreeError(f"Missing Git status for path '{ns_path}' in diff manifest.")
         manifest.append(
             {
                 "path": ns_path,
@@ -758,7 +758,7 @@ def capture_worktree_diff(
     """Return `(diff_stat, full_diff)` including uncommitted/untracked changes (or immutable `base..target_ref`), with secrets redacted."""
     if not worktree_path.exists():
         if strict:
-            raise WorktreeError(f"El worktree {worktree_path} no existe al capturar el diff.")
+            raise WorktreeError(f"Worktree {worktree_path} does not exist while capturing diff.")
         return ("", "")
 
     status_proc = _git(["status", "--short"], cwd=worktree_path, read_only=True) if not target_ref else None
@@ -776,7 +776,7 @@ def capture_worktree_diff(
         procs = (stat_proc, full_proc) if status_proc is None else (status_proc, stat_proc, full_proc)
         for proc in procs:
             if proc.returncode != 0:
-                raise WorktreeError(f"No se pudo capturar el diff del worktree: {proc.stderr.strip()}")
+                raise WorktreeError(f"Could not capture worktree diff: {proc.stderr.strip()}")
 
     stat_parts = []
     if stat_proc.stdout.strip():
@@ -835,11 +835,11 @@ def _require_no_pending_git_operation(repo_root: Path) -> None:
             read_only=True,
         )
         if proc.returncode != 0 or not proc.stdout.strip():
-            raise WorktreeError(f"No se pudo comprobar el estado Git ({marker}): {proc.stderr.strip()}")
+            raise WorktreeError(f"Could not check Git status ({marker}): {proc.stderr.strip()}")
         if Path(proc.stdout.strip()).exists():
             raise WorktreeError(
-                f"Hay una operación Git pendiente en el repositorio ({marker}). "
-                "Finalízala o cancélala manualmente antes de mergear."
+                f"A pending Git operation is in progress in the repository ({marker}). "
+                "Finish or abort it manually before merging."
             )
 
 
@@ -860,10 +860,10 @@ def _require_worktree_branch(worktree_path: Path, branch_name: str) -> None:
     proc = _git(["symbolic-ref", "--quiet", "HEAD"], cwd=worktree_path, read_only=True)
     expected = f"refs/heads/{branch_name}"
     if proc.returncode != 0 or proc.stdout.strip() != expected:
-        actual = proc.stdout.strip() if proc.returncode == 0 else "HEAD desacoplado (detached)"
+        actual = proc.stdout.strip() if proc.returncode == 0 else "detached HEAD"
         raise WorktreeError(
-            f"El worktree no está en la rama esperada '{branch_name}' (actual: {actual}). "
-            "Restaura la rama del agente antes de mergear o descartar."
+            f"Worktree is not on the expected branch '{branch_name}' (current: {actual}). "
+            "Restore the agent branch before merging or discarding."
         )
 
 
@@ -918,12 +918,12 @@ def _create_unique_backup_ref(
             _prune_backup_refs(repo_root, protected_refs=keep_protected)
             verify = _git(["rev-parse", "--verify", candidate_ref], cwd=repo_root)
             if verify.returncode != 0 or verify.stdout.strip() != target_sha:
-                raise WorktreeError(f"No se pudo confirmar el respaldo Git creado ({candidate_ref}).")
+                raise WorktreeError(f"Could not verify created Git backup ref ({candidate_ref}).")
             return candidate_ref
         last_err = upd.stderr.strip() or upd.stdout.strip()
         if "already exists" not in last_err.lower() and "cannot lock ref" not in last_err.lower():
             break
-    raise WorktreeError(f"No se pudo crear el respaldo Git ({ref_prefix}): {last_err}")
+    raise WorktreeError(f"Could not create Git backup ref ({ref_prefix}): {last_err}")
 
 
 def _merge_agent_branch_locked(
@@ -939,12 +939,12 @@ def _merge_agent_branch_locked(
 ) -> dict[str, Any]:
     if not target_branch or target_branch == "HEAD":
         raise WorktreeError(
-            "La tarea se creó desde un HEAD desacoplado (sin rama destino explícita). "
-            "Crea o selecciona una rama concreta antes de mergear."
+            "Task was created from a detached HEAD (no explicit target branch). "
+            "Create or check out a concrete branch before merging."
         )
     if worktree_path is not None and not worktree_path.is_dir():
         raise WorktreeError(
-            "El worktree de esta tarea ya no existe; se cancela el merge para evitar integrar cambios no revisados."
+            "This task's worktree no longer exists; merge aborted to avoid integrating unreviewed changes."
         )
 
     if worktree_path and worktree_path.is_dir():
@@ -952,13 +952,13 @@ def _merge_agent_branch_locked(
         _require_no_pending_git_operation(worktree_path)
         wt_status = _git(["status", "--porcelain=v1", "-z", "-uall"], cwd=worktree_path, read_only=True)
         if wt_status.returncode != 0:
-            raise WorktreeError(f"No se pudo inspeccionar el estado del worktree: {wt_status.stderr.strip()}")
+            raise WorktreeError(f"Could not inspect worktree status: {wt_status.stderr.strip()}")
         entries = _parse_porcelain_z(wt_status.stdout)
         sensitive_wt = _find_sensitive_worktree_files(worktree_path)
         if sensitive_wt:
             raise WorktreeError(
-                f"Merge bloqueado por seguridad: archivos sensibles detectados en el worktree ({', '.join(sensitive_wt[:5])}). "
-                "Elimínalos o añádelos a .gitignore antes de mergear."
+                f"Merge blocked for security: sensitive files detected in worktree ({', '.join(sensitive_wt[:5])}). "
+                "Remove them or add them to .gitignore before merging."
             )
         if entries:
             staged_deletions = {path1 for xy, path1, _ in entries if xy.startswith("D")}
@@ -966,8 +966,8 @@ def _merge_agent_branch_locked(
             recreated_overlap = sorted(staged_deletions & untracked_paths)
             if recreated_overlap:
                 raise WorktreeError(
-                    f"Hay rutas eliminadas del índice y recreadas sin rastrear ({', '.join(recreated_overlap[:5])}). "
-                    "Añádelas o elimínalas explícitamente antes de revisar y mergear."
+                    f"Paths deleted from index and recreated untracked ({', '.join(recreated_overlap[:5])}). "
+                    "Stage or remove them explicitly before reviewing and merging."
                 )
             # Two-step snapshot when any file has simultaneous staged AND working-tree changes (`MM`, `AD`, `AM`, `RM`):
             # commit the staged index first so neither version is overwritten or lost before snapshotting the working tree.
@@ -975,19 +975,19 @@ def _merge_agent_branch_locked(
                 pre_staged_check = _git(["diff", "--cached", "--name-only", "-z"], cwd=worktree_path, read_only=True)
                 if pre_staged_check.returncode != 0:
                     raise WorktreeError(
-                        f"No se pudo verificar el índice del worktree: {pre_staged_check.stderr.strip()}"
+                        f"Could not verify worktree index: {pre_staged_check.stderr.strip()}"
                     )
                 pre_staged_files = [p for p in pre_staged_check.stdout.split("\0") if p]
                 pre_staged_sens = [p for p in pre_staged_files if _is_sensitive_path(p)]
                 if pre_staged_sens:
                     raise WorktreeError(
-                        f"Merge bloqueado por seguridad: archivos sensibles detectados en el índice ({', '.join(pre_staged_sens[:5])})."
+                        f"Merge blocked for security: sensitive files detected in index ({', '.join(pre_staged_sens[:5])})."
                     )
                 if pre_staged_files:
                     idx_probe = _git(["diff", "--cached", "--quiet", "--exit-code"], cwd=worktree_path, read_only=True)
                     if idx_probe.returncode not in (0, 1):
                         raise WorktreeError(
-                            f"No se pudo comprobar el índice del worktree: {idx_probe.stderr.strip()}"
+                            f"Could not check worktree index: {idx_probe.stderr.strip()}"
                         )
                     if idx_probe.returncode == 1:
                         idx_proc = _git(
@@ -1010,12 +1010,12 @@ def _merge_agent_branch_locked(
                             )
                         if idx_proc.returncode != 0:
                             raise WorktreeError(
-                                f"No se pudo commitear el índice del worktree: {idx_proc.stderr.strip()}"
+                                f"Could not commit worktree index: {idx_proc.stderr.strip()}"
                             )
                     wt_status = _git(["status", "--porcelain=v1", "-z", "-uall"], cwd=worktree_path, read_only=True)
                     if wt_status.returncode != 0:
                         raise WorktreeError(
-                            f"No se pudo re-inspeccionar el estado del worktree: {wt_status.stderr.strip()}"
+                            f"Could not re-inspect worktree status: {wt_status.stderr.strip()}"
                         )
                     entries = _parse_porcelain_z(wt_status.stdout)
 
@@ -1028,21 +1028,21 @@ def _merge_agent_branch_locked(
                     disable_hooks=True,
                 )
                 if add_proc.returncode != 0:
-                    raise WorktreeError(f"No se pudieron preparar los archivos del worktree: {add_proc.stderr.strip()}")
+                    raise WorktreeError(f"Could not stage worktree files: {add_proc.stderr.strip()}")
             staged_check = _git(["diff", "--cached", "--name-only", "-z"], cwd=worktree_path, read_only=True)
             if staged_check.returncode != 0:
-                raise WorktreeError(f"No se pudo verificar el índice del worktree: {staged_check.stderr.strip()}")
+                raise WorktreeError(f"Could not verify worktree index: {staged_check.stderr.strip()}")
             staged_files = [p for p in staged_check.stdout.split("\0") if p]
             staged_sensitive = [p for p in staged_files if _is_sensitive_path(p)]
             if staged_sensitive:
                 raise WorktreeError(
-                    f"Merge bloqueado por seguridad: archivos sensibles detectados en el índice ({', '.join(staged_sensitive[:5])})."
+                    f"Merge blocked for security: sensitive files detected in index ({', '.join(staged_sensitive[:5])})."
                 )
             if staged_files:
                 snap_probe = _git(["diff", "--cached", "--quiet", "--exit-code"], cwd=worktree_path, read_only=True)
                 if snap_probe.returncode not in (0, 1):
                     raise WorktreeError(
-                        f"No se pudo comprobar el índice del worktree: {snap_probe.stderr.strip()}"
+                        f"Could not check worktree index: {snap_probe.stderr.strip()}"
                     )
                 if snap_probe.returncode == 1:
                     cproc = _git(
@@ -1064,7 +1064,7 @@ def _merge_agent_branch_locked(
                             disable_hooks=True,
                         )
                     if cproc.returncode != 0:
-                        raise WorktreeError(f"No se pudo commitear en el worktree: {cproc.stderr.strip()}")
+                        raise WorktreeError(f"Could not commit in worktree: {cproc.stderr.strip()}")
 
     # Resolve source branch SHA strictly from `refs/heads/` (prevents tag/ref ambiguity spoofing)
     source_rev = _git(
@@ -1073,7 +1073,7 @@ def _merge_agent_branch_locked(
         read_only=True,
     )
     if source_rev.returncode != 0 or not source_rev.stdout.strip():
-        raise WorktreeError(f"No se pudo resolver la rama origen '{branch_name}': {source_rev.stderr.strip()}")
+        raise WorktreeError(f"Could not resolve source branch '{branch_name}': {source_rev.stderr.strip()}")
     source_sha = source_rev.stdout.strip()
 
     # Scan committed branch changes using exact `source_sha` & `refs/heads/{target_branch}` BEFORE touching repo_root
@@ -1087,17 +1087,17 @@ def _merge_agent_branch_locked(
     )
     if committed_sensitive:
         raise WorktreeError(
-            f"Merge bloqueado por seguridad: archivos sensibles detectados en los commits de la rama "
-            f"({', '.join(committed_sensitive[:5])}). Elimínalos del historial de la rama o descarta el worktree."
+            f"Merge blocked for security: sensitive files detected in branch commits "
+            f"({', '.join(committed_sensitive[:5])}). Remove them from branch history or discard the worktree."
         )
 
     _require_no_pending_git_operation(repo_root)
     main_status = _git(["status", "--porcelain"], cwd=repo_root, read_only=True)
     if main_status.returncode != 0:
-        raise WorktreeError(f"No se pudo consultar el estado del repositorio principal: {main_status.stderr.strip()}")
+        raise WorktreeError(f"Could not check main repository status: {main_status.stderr.strip()}")
     if main_status.stdout.strip():
         raise WorktreeError(
-            "El repositorio principal tiene cambios sin commitear. Haz commit o stash antes de mergear."
+            "Main repository has uncommitted changes. Commit or stash them before merging."
         )
 
     # Capture final committed diff + complete manifest directly from immutable `hist_base..source_sha` BEFORE
@@ -1117,7 +1117,7 @@ def _merge_agent_branch_locked(
             if mb.returncode == 0 and mb.stdout.strip():
                 hist_base = mb.stdout.strip()
         if not hist_base:
-            raise WorktreeError("No se pudo resolver la base histórica del diff antes de mergear.")
+            raise WorktreeError("Could not resolve historical diff base before merging.")
         final_diff_stat, final_diff = capture_worktree_diff(
             worktree_path, base_commit=hist_base, target_ref=source_sha, strict=True
         )
@@ -1135,7 +1135,7 @@ def _merge_agent_branch_locked(
         read_only=True,
     )
     if t_rev.returncode != 0 or not t_rev.stdout.strip():
-        raise WorktreeError(f"No se pudo resolver la rama destino '{target_branch}': {t_rev.stderr.strip()}")
+        raise WorktreeError(f"Could not resolve target branch '{target_branch}': {t_rev.stderr.strip()}")
     target_sha = t_rev.stdout.strip()
 
     # Protect ignored files in `repo_root` against overwrites by branch switching OR incoming merge files
@@ -1143,20 +1143,20 @@ def _merge_agent_branch_locked(
     original_commit = get_head_commit(repo_root)
     if original_branch != target_branch:
         if not original_commit:
-            raise WorktreeError("No se pudo determinar el commit HEAD original antes de cambiar de rama.")
+            raise WorktreeError("Could not determine original HEAD commit before switching branches.")
         switch_conflicts = _find_ignored_overwrite_conflicts(repo_root, original_commit, target_sha)
         if switch_conflicts:
             raise WorktreeError(
-                "Merge bloqueado para no sobrescribir archivos ignorados al cambiar de rama "
-                f"({', '.join(switch_conflicts[:5])}). Muévelos o respáldalos antes de mergear."
+                "Merge blocked to avoid overwriting ignored files while switching branches "
+                f"({', '.join(switch_conflicts[:5])}). Move or back them up before merging."
             )
     merge_base_proc = _git(["merge-base", target_sha, source_sha], cwd=repo_root, read_only=True)
     incoming_from = merge_base_proc.stdout.strip() if merge_base_proc.returncode == 0 and merge_base_proc.stdout.strip() else target_sha
     ignored_conflicts = _find_ignored_overwrite_conflicts(repo_root, incoming_from, source_sha)
     if ignored_conflicts:
         raise WorktreeError(
-            "Merge bloqueado para no sobrescribir archivos ignorados en el repositorio principal "
-            f"({', '.join(ignored_conflicts[:5])}). Muévelos o respáldalos antes de mergear."
+            "Merge blocked to avoid overwriting ignored files in the main repository "
+            f"({', '.join(ignored_conflicts[:5])}). Move or back them up before merging."
         )
 
     safe_target = _slugify(target_branch, max_len=36)
@@ -1184,7 +1184,7 @@ def _merge_agent_branch_locked(
     if original_branch != target_branch:
         sw = _git(["switch", "--no-overwrite-ignore", target_branch], cwd=repo_root, disable_hooks=True)
         if sw.returncode != 0:
-            raise WorktreeError(f"No se pudo cambiar a {target_branch}: {sw.stderr.strip()}")
+            raise WorktreeError(f"Could not switch to {target_branch}: {sw.stderr.strip()}")
         switched_branch = True
 
     try:
@@ -1225,8 +1225,8 @@ def _merge_agent_branch_locked(
                 rollback = _git(["reset", "--merge"], cwd=repo_root, disable_hooks=True)
                 if rollback.returncode != 0:
                     raise WorktreeError(
-                        f"Conflicto al mergear {branch_name} en {target_branch} y NO se pudo confirmar la reversión "
-                        f"automática (revisa el repositorio manualmente): {rollback.stderr.strip()} | "
+                        f"Merge conflict integrating {branch_name} into {target_branch} and automatic rollback "
+                        f"could not be verified (inspect repository manually): {rollback.stderr.strip()} | "
                         f"Merge: {mproc.stdout.strip()} {mproc.stderr.strip()}"
                     )
             else:
@@ -1238,8 +1238,8 @@ def _merge_agent_branch_locked(
                     rollback = _git(["merge", "--abort"], cwd=repo_root, disable_hooks=True)
                     if rollback.returncode != 0:
                         raise WorktreeError(
-                            f"Conflicto al mergear {branch_name} en {target_branch} y NO se pudo confirmar la reversión "
-                            f"automática (revisa el repositorio manualmente): {rollback.stderr.strip()} | "
+                            f"Merge conflict integrating {branch_name} into {target_branch} and automatic rollback "
+                            f"could not be verified (inspect repository manually): {rollback.stderr.strip()} | "
                             f"Merge: {mproc.stdout.strip()} {mproc.stderr.strip()}"
                         )
                 else:
@@ -1248,12 +1248,12 @@ def _merge_agent_branch_locked(
                         rollback = _git(["reset", "--merge"], cwd=repo_root, disable_hooks=True)
                         if rollback.returncode != 0:
                             raise WorktreeError(
-                                f"Fallo al mergear {branch_name} en {target_branch} y NO se pudo confirmar la reversión "
-                                f"automática (revisa el repositorio manualmente): {rollback.stderr.strip()} | "
+                                f"Merge failed integrating {branch_name} into {target_branch} and automatic rollback "
+                                f"could not be verified (inspect repository manually): {rollback.stderr.strip()} | "
                                 f"Merge: {mproc.stdout.strip()} {mproc.stderr.strip()}"
                             )
             raise WorktreeError(
-                f"Conflicto al mergear {branch_name} en {target_branch} (merge abortado sin daños): "
+                f"Merge conflict integrating {branch_name} into {target_branch} (cleanly aborted): "
                 f"{mproc.stdout.strip()} {mproc.stderr.strip()}"
             )
 
@@ -1264,11 +1264,11 @@ def _merge_agent_branch_locked(
                 rollback = _git(["reset", "--merge"], cwd=repo_root, disable_hooks=True)
                 if rollback.returncode != 0:
                     raise WorktreeError(
-                        f"No se pudo comprobar el índice tras squash de {branch_name} y falló la reversión: "
+                        f"Could not check index after squash of {branch_name} and rollback failed: "
                         f"{rollback.stderr.strip()} | {staged_probe.stderr.strip()}"
                     )
                 raise WorktreeError(
-                    f"No se pudo comprobar el índice tras squash de {branch_name}: {staged_probe.stderr.strip()}"
+                    f"Could not check index after squash of {branch_name}: {staged_probe.stderr.strip()}"
                 )
             if staged_probe.returncode == 1:
                 sproc = _git(
@@ -1293,12 +1293,12 @@ def _merge_agent_branch_locked(
                     rollback = _git(["reset", "--merge"], cwd=repo_root, disable_hooks=True)
                     if rollback.returncode != 0:
                         raise WorktreeError(
-                            f"Falló el commit de squash para {branch_name} y NO se pudo confirmar la reversión "
-                            f"automática (revisa el repositorio manualmente): {rollback.stderr.strip()} | "
+                            f"Squash commit failed for {branch_name} and automatic rollback could not be verified "
+                            f"(inspect repository manually): {rollback.stderr.strip()} | "
                             f"Commit: {sproc.stderr.strip()}"
                         )
                     raise WorktreeError(
-                        f"Falló el commit de squash para {branch_name} (revertido limpiamente): {sproc.stderr.strip()}"
+                        f"Squash commit failed for {branch_name} (cleanly rolled back): {sproc.stderr.strip()}"
                     )
         else:
             # Verify Git actually completed the merge commit (guards against branch.<name>.mergeOptions=--no-commit)
@@ -1309,13 +1309,13 @@ def _merge_agent_branch_locked(
                     rollback = _git(["merge", "--abort"], cwd=repo_root, disable_hooks=True)
                     if rollback.returncode != 0:
                         raise WorktreeError(
-                            f"Git dejó una integración pendiente ({branch_name} en {target_branch}) y NO se pudo "
-                            f"confirmar su reversión automática (revisa el repositorio manualmente): "
+                            f"Git left a pending merge ({branch_name} into {target_branch}) and automatic rollback "
+                            f"could not be verified (inspect repository manually): "
                             f"{rollback.stderr.strip()}"
                         )
                 raise WorktreeError(
-                    f"Git no confirmó la integración de {branch_name} en {target_branch} "
-                    "(comprueba mergeOptions/--no-commit). Se conserva el worktree para recuperación."
+                    f"Git did not confirm integration of {branch_name} into {target_branch} "
+                    "(check mergeOptions/--no-commit). Worktree preserved for recovery."
                 )
     except Exception as exc:
         operation_error = exc
@@ -1329,10 +1329,10 @@ def _merge_agent_branch_locked(
             )
             restored = _git(restore_args, cwd=repo_root, disable_hooks=True)
             if restored.returncode != 0:
-                restore_error = restored.stderr.strip() or f"No se pudo restaurar {original_branch}"
+                restore_error = restored.stderr.strip() or f"Could not restore {original_branch}"
                 if operation_error is not None:
                     raise WorktreeError(
-                        f"{operation_error} | Además falló la restauración de '{original_branch}': {restore_error}"
+                        f"{operation_error} | Also failed to restore '{original_branch}': {restore_error}"
                     ) from operation_error
 
     worktree_cleaned = False
@@ -1347,8 +1347,8 @@ def _merge_agent_branch_locked(
                 cleanup_error = str(exc)
             if unbacked_ignored:
                 cleanup_error = (
-                    "Se conservó el worktree porque contiene archivos ignorados no respaldados "
-                    f"({', '.join(unbacked_ignored[:5])}). Revísalos o retíralos antes de limpiar."
+                    "Worktree kept because it contains unbacked ignored files "
+                    f"({', '.join(unbacked_ignored[:5])}). Review or remove them before cleanup."
                 )
             elif not cleanup_error:
                 # Non-forced removal preserves any late tracked/untracked edits written after snapshotting!
@@ -1359,7 +1359,7 @@ def _merge_agent_branch_locked(
                 )
                 worktree_cleaned = rm_proc.returncode == 0 and not worktree_path.exists()
                 if not worktree_cleaned:
-                    cleanup_error = rm_proc.stderr.strip() or "No se pudo retirar el worktree tras el merge."
+                    cleanup_error = rm_proc.stderr.strip() or "Could not remove worktree after merge."
         elif worktree_path is not None:
             _git(["worktree", "prune"], cwd=repo_root, disable_hooks=True)
             worktree_cleaned = True
@@ -1373,7 +1373,7 @@ def _merge_agent_branch_locked(
             )
             branch_deleted = br_proc.returncode == 0
             if not branch_deleted:
-                br_err = br_proc.stderr.strip() or f"No se pudo borrar la rama {branch_name}"
+                br_err = br_proc.stderr.strip() or f"Could not delete branch {branch_name}"
                 cleanup_error = f"{cleanup_error}; {br_err}".strip("; ")
 
     result: dict[str, Any] = {
@@ -1422,7 +1422,7 @@ def _discard_worktree_locked(
     has_existing_worktree = bool(worktree_path and worktree_path.exists())
     if has_existing_worktree and not (branch_name and branch_name.startswith("agents/")):
         raise WorktreeError(
-            "No se puede descartar un worktree existente sin una rama de agente válida (`agents/...`) para respaldo."
+            "Cannot discard an existing worktree without a valid agent branch (`agents/...`) for backup."
         )
 
     backup_ref = ""
@@ -1435,12 +1435,12 @@ def _discard_worktree_locked(
         unbacked_ignored = _find_unbacked_ignored_files(worktree_path)
         if unbacked_ignored:
             raise WorktreeError(
-                "El worktree contiene archivos ignorados no incluidos en el respaldo "
-                f"({', '.join(unbacked_ignored[:5])}). Revísalos o retíralos antes de descartar."
+                "Worktree contains ignored files not included in backup "
+                f"({', '.join(unbacked_ignored[:5])}). Review or remove them before discarding."
             )
         wt_status = _git(["status", "--porcelain=v1", "-z", "-uall"], cwd=worktree_path, read_only=True)
         if wt_status.returncode != 0:
-            raise WorktreeError(f"No se pudo inspeccionar el worktree antes de descartar: {wt_status.stderr.strip()}")
+            raise WorktreeError(f"Could not inspect worktree before discarding: {wt_status.stderr.strip()}")
         entries = _parse_porcelain_z(wt_status.stdout)
         if entries:
             for _xy, path1, orig_path in entries:
@@ -1453,7 +1453,7 @@ def _discard_worktree_locked(
             # Unstage any sensitive files (including rename sources like `R  config.txt <- .env`) before discard
             pre_staged = _git(["diff", "--cached", "--name-only", "-z"], cwd=worktree_path, read_only=True)
             if pre_staged.returncode != 0:
-                raise WorktreeError(f"No se pudo leer el índice para el respaldo: {pre_staged.stderr.strip()}")
+                raise WorktreeError(f"Could not read index for backup: {pre_staged.stderr.strip()}")
             staged_from_entries = {
                 p
                 for xy, path1, orig_path in entries
@@ -1477,12 +1477,12 @@ def _discard_worktree_locked(
                 )
                 if reset_proc.returncode != 0:
                     raise WorktreeError(
-                        f"No se pudieron desmarcar archivos sensibles antes del respaldo: {reset_proc.stderr.strip()}"
+                        f"Could not unstage sensitive files before backup: {reset_proc.stderr.strip()}"
                     )
                 wt_status = _git(["status", "--porcelain=v1", "-z", "-uall"], cwd=worktree_path, read_only=True)
                 if wt_status.returncode != 0:
                     raise WorktreeError(
-                        f"No se pudo re-inspeccionar el worktree tras desmarcar sensibles: {wt_status.stderr.strip()}"
+                        f"Could not re-inspect worktree after unstaging sensitive files: {wt_status.stderr.strip()}"
                     )
                 entries = _parse_porcelain_z(wt_status.stdout)
 
@@ -1496,14 +1496,14 @@ def _discard_worktree_locked(
                 )
                 if idx_staged_non_del.returncode != 0:
                     raise WorktreeError(
-                        f"No se pudo verificar el índice de respaldo: {idx_staged_non_del.stderr.strip()}"
+                        f"Could not verify backup index: {idx_staged_non_del.stderr.strip()}"
                     )
                 idx_non_del_files = [p for p in idx_staged_non_del.stdout.split("\0") if p]
                 if any(p in sensitive_seen or _is_sensitive_path(p) for p in idx_non_del_files):
-                    raise WorktreeError("Se detectó un archivo sensible en el índice de respaldo; descarte abortado.")
+                    raise WorktreeError("Sensitive file detected in backup index; discard aborted.")
                 idx_staged = _git(["diff", "--cached", "--name-only", "-z"], cwd=worktree_path, read_only=True)
                 if idx_staged.returncode != 0:
-                    raise WorktreeError(f"No se pudo verificar el índice de respaldo: {idx_staged.stderr.strip()}")
+                    raise WorktreeError(f"Could not verify backup index: {idx_staged.stderr.strip()}")
                 idx_staged_files = [p for p in idx_staged.stdout.split("\0") if p]
                 if idx_staged_files:
                     idx_snap = _git(
@@ -1524,13 +1524,13 @@ def _discard_worktree_locked(
                     )
                     if idx_snap.returncode != 0:
                         raise WorktreeError(
-                            f"No se pudo crear el snapshot del índice antes de descartar: {idx_snap.stderr.strip()}"
+                            f"Could not create staged index snapshot before discarding: {idx_snap.stderr.strip()}"
                         )
                     snapshotted_uncommitted = True
                     wt_status = _git(["status", "--porcelain=v1", "-z", "-uall"], cwd=worktree_path, read_only=True)
                     if wt_status.returncode != 0:
                         raise WorktreeError(
-                            f"No se pudo re-inspeccionar el worktree antes de descartar: {wt_status.stderr.strip()}"
+                            f"Could not re-inspect worktree before discarding: {wt_status.stderr.strip()}"
                         )
                     entries = _parse_porcelain_z(wt_status.stdout)
 
@@ -1547,7 +1547,7 @@ def _discard_worktree_locked(
                 )
                 if add_proc.returncode != 0:
                     raise WorktreeError(
-                        f"No se pudo preparar el snapshot de respaldo antes de descartar: {add_proc.stderr.strip()}"
+                        f"Could not stage backup snapshot before discarding: {add_proc.stderr.strip()}"
                     )
 
             staged_non_del = _git(
@@ -1556,13 +1556,13 @@ def _discard_worktree_locked(
                 read_only=True,
             )
             if staged_non_del.returncode != 0:
-                raise WorktreeError(f"No se pudo verificar el índice de respaldo: {staged_non_del.stderr.strip()}")
+                raise WorktreeError(f"Could not verify backup index: {staged_non_del.stderr.strip()}")
             staged_non_del_files = [p for p in staged_non_del.stdout.split("\0") if p]
             if any(p in sensitive_seen or _is_sensitive_path(p) for p in staged_non_del_files):
-                raise WorktreeError("Se detectó un archivo sensible en el índice de respaldo; descarte abortado.")
+                raise WorktreeError("Sensitive file detected in backup index; discard aborted.")
             staged = _git(["diff", "--cached", "--name-only", "-z"], cwd=worktree_path, read_only=True)
             if staged.returncode != 0:
-                raise WorktreeError(f"No se pudo verificar el índice de respaldo: {staged.stderr.strip()}")
+                raise WorktreeError(f"Could not verify backup index: {staged.stderr.strip()}")
             staged_files = [p for p in staged.stdout.split("\0") if p]
             if staged_files:
                 snap = _git(
@@ -1583,7 +1583,7 @@ def _discard_worktree_locked(
                 )
                 if snap.returncode != 0:
                     raise WorktreeError(
-                        f"No se pudo crear el snapshot de respaldo antes de descartar: {snap.stderr.strip()}"
+                        f"Could not create backup snapshot before discarding: {snap.stderr.strip()}"
                     )
                 snapshotted_uncommitted = True
 
@@ -1608,7 +1608,7 @@ def _discard_worktree_locked(
                 )
                 if checked_out_elsewhere:
                     raise WorktreeError(
-                        f"La rama '{branch_name}' sigue activa en otro worktree registrado; no se puede borrar."
+                        f"Branch '{branch_name}' is still checked out in another registered worktree; cannot delete."
                     )
         if branch_exists:
             rev = _git(
@@ -1617,7 +1617,7 @@ def _discard_worktree_locked(
                 read_only=True,
             )
             if rev.returncode != 0 or not rev.stdout.strip():
-                raise WorktreeError(f"No se pudo resolver el commit de {branch_name} para respaldo: {rev.stderr.strip()}")
+                raise WorktreeError(f"Could not resolve commit for {branch_name} backup: {rev.stderr.strip()}")
             backup_sha = rev.stdout.strip()
             safe_slug = _slugify(branch_name, max_len=48)
             backup_ref = _create_unique_backup_ref(
@@ -1629,18 +1629,18 @@ def _discard_worktree_locked(
     if worktree_path and worktree_path.exists():
         if not branch_exists or not backup_ref or not backup_sha:
             raise WorktreeError(
-                "No se pudo confirmar el respaldo Git del worktree; se cancela la eliminación para evitar pérdida de trabajo."
+                "Could not confirm Git worktree backup ref; deletion aborted to prevent work loss."
             )
         # Re-verify before removing the directory so late edits or commits created after backup are NEVER lost!
         cur_wt_sha = get_head_commit(worktree_path)
         if cur_wt_sha != backup_sha:
             raise WorktreeError(
-                "La rama del worktree avanzó después de crear el respaldo; se conserva para revisión."
+                "Worktree branch advanced after creating backup; preserved for review."
             )
         rem_proc = _git(["status", "--porcelain=v1", "-z", "-uall"], cwd=worktree_path, read_only=True)
         if rem_proc.returncode != 0:
             raise WorktreeError(
-                f"No se pudo verificar el estado final del worktree antes de retirarlo: {rem_proc.stderr.strip()}"
+                f"Could not verify final worktree status before removal: {rem_proc.stderr.strip()}"
             )
         rem_entries = _parse_porcelain_z(rem_proc.stdout)
         unexpected_late: list[str] = []
@@ -1654,8 +1654,8 @@ def _discard_worktree_locked(
                 unexpected_late.append(p1)
         if unexpected_late:
             raise WorktreeError(
-                "El worktree contiene cambios posteriores al respaldo "
-                f"({', '.join(unexpected_late[:5])}); se conserva para revisión."
+                "Worktree contains changes made after backup "
+                f"({', '.join(unexpected_late[:5])}); preserved for review."
             )
         # Use non-forced removal when clean; only pass `--force` when solely intentionally-excluded sensitive files remain.
         rm_cmd = (
@@ -1666,7 +1666,7 @@ def _discard_worktree_locked(
         proc = _git(rm_cmd, cwd=repo_root, disable_hooks=True)
         if proc.returncode != 0:
             raise WorktreeError(
-                f"No se pudo retirar el worktree {worktree_path.name} (se conserva intacto): {proc.stderr.strip()}"
+                f"Could not remove worktree {worktree_path.name} (kept intact): {proc.stderr.strip()}"
             )
 
     if branch_exists and branch_name and backup_sha:
@@ -1677,7 +1677,7 @@ def _discard_worktree_locked(
         )
         if br_proc.returncode != 0:
             raise WorktreeError(
-                f"Worktree retirado (respaldo: {backup_ref}), pero no se pudo borrar la rama {branch_name}: "
+                f"Worktree removed (backup: {backup_ref}), but could not delete branch {branch_name}: "
                 f"{br_proc.stderr.strip()}"
             )
 
@@ -1842,12 +1842,12 @@ def preview_worktree_diff(
     if not has_explicit_target:
         _add_warning(
             "no_target_branch",
-            "No hay una rama destino explícita para esta integración (HEAD desacoplado).",
+            "No explicit target branch for this integration (detached HEAD).",
         )
     if not has_live_worktree:
         _add_warning(
             "no_active_worktree",
-            "Este run ya no tiene un worktree físico activo para revisar y mergear.",
+            "This run no longer has an active physical worktree to review and merge.",
         )
 
     if has_live_worktree and worktree_path is not None:
@@ -1870,7 +1870,7 @@ def preview_worktree_diff(
         if not diff_ref:
             diff_ref = "HEAD"
             diff_cmd_warning = (
-                "No se pudo determinar la base histórica del diff; la vista solo refleja cambios locales sin commitear."
+                "Could not determine historical diff base; preview reflects local uncommitted changes only."
             )
             _add_warning("missing_diff_base", diff_cmd_warning)
 
@@ -1887,7 +1887,7 @@ def preview_worktree_diff(
             numstat_entries = _parse_numstat_z(ns_proc.stdout)
             numstat_authoritative = True
         else:
-            diff_cmd_warning = f"No se pudo calcular el resumen completo del diff: {ns_proc.stderr.strip()}"
+            diff_cmd_warning = f"Could not compute full diff summary: {ns_proc.stderr.strip()}"
             _add_warning("diff_cmd_error", diff_cmd_warning, {"detail": ns_proc.stderr.strip()})
         nst_proc = _git(["diff", "--name-status", "-z", diff_ref], cwd=worktree_path, read_only=True)
         if nst_proc.returncode == 0:
@@ -1954,7 +1954,7 @@ def preview_worktree_diff(
                 "deletions": int(ns["deletions"]),
                 "sensitive": is_sens,
                 "truncated": not is_sens,
-                "patch": _REDACTED_SENSITIVE_PATCH if is_sens else "(diff truncado por longitud)",
+                "patch": _REDACTED_SENSITIVE_PATCH if is_sens else "(diff truncated for length)",
             }
             parsed_files.append(entry)
             parsed_by_path[ns_path] = entry
@@ -1966,8 +1966,8 @@ def preview_worktree_diff(
     recreated_overlap_set = set(recreated_overlap)
     if recreated_overlap:
         diff_cmd_warning = (
-            "Hay archivos eliminados del índice y recreados en el worktree "
-            f"({', '.join(recreated_overlap[:5])}). Añádelos o elimínalos explícitamente antes de revisar el merge."
+            "Files were deleted from index and recreated in the worktree "
+            f"({', '.join(recreated_overlap[:5])}). Stage or remove them explicitly before reviewing the merge."
         )
         _add_warning("staged_delete_recreated", diff_cmd_warning, {"files": ", ".join(recreated_overlap[:5])})
 
@@ -2075,7 +2075,7 @@ def preview_worktree_diff(
                 elif patch_preview:
                     prev_patch = str(existing_hist.get("patch") or "")
                     combined = (
-                        f"{prev_patch}\n# Archivo recreado sin rastrear:\n{patch_preview}"
+                        f"{prev_patch}\n# Untracked recreated file:\n{patch_preview}"
                         if prev_patch
                         else patch_preview
                     )
@@ -2091,7 +2091,7 @@ def preview_worktree_diff(
                 "deletions": 0,
                 "sensitive": is_sens,
                 "truncated": untracked_truncated,
-                "patch": _REDACTED_SENSITIVE_PATCH if is_sens else (patch_preview or "(archivo nuevo sin rastrear)"),
+                "patch": _REDACTED_SENSITIVE_PATCH if is_sens else (patch_preview or "(new untracked file)"),
             }
         )
 
@@ -2113,14 +2113,14 @@ def preview_worktree_diff(
                 refs_valid = False
                 _add_warning(
                     "missing_source_branch",
-                    f"No existe la rama origen '{branch_name}'.",
+                    f"Source branch '{branch_name}' does not exist.",
                     {"branch": branch_name},
                 )
             if has_explicit_target and not _resolve_valid_commit(repo_root, f"refs/heads/{target_branch}"):
                 refs_valid = False
                 _add_warning(
                     "missing_target_branch",
-                    f"No existe la rama destino '{target_branch}'.",
+                    f"Target branch '{target_branch}' does not exist.",
                     {"branch": str(target_branch)},
                 )
         try:
@@ -2133,20 +2133,20 @@ def preview_worktree_diff(
             repo_clean = False
             _add_warning(
                 "repo_status_error",
-                f"No se pudo consultar el estado del repositorio principal: {main_st.stderr.strip()}",
+                f"Could not inspect main repository status: {main_st.stderr.strip()}",
                 {"detail": main_st.stderr.strip()},
             )
         elif main_st.stdout.strip():
             repo_clean = False
             _add_warning(
                 "repo_dirty",
-                "El repositorio principal tiene cambios sin commitear. Haz commit o stash antes de mergear.",
+                "Main repository has uncommitted changes. Commit or stash them before merging.",
             )
 
     if sensitive_files:
         _add_warning(
             "sensitive_files",
-            f"Archivos sensibles detectados ({', '.join(sensitive_files[:5])}): el merge seguro está bloqueado hasta retirarlos.",
+            f"Sensitive files detected ({', '.join(sensitive_files[:5])}): safe merge is blocked until removed.",
             {"files": ", ".join(sensitive_files[:5])},
         )
 

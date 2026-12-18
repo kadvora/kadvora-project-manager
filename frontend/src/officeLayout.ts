@@ -75,10 +75,10 @@ export function getRunStatusTone(
 
 // Organic 8-room studio layout (4 top + 4 bottom, asymmetric real-company sizing, ZERO blocked doorways):
 // Top row (y: 22..294):
-//   [Director 22..414]  [Reuniones 430..802]  [Seguridad SOC 818..1156]  [Contabilidad 1172..1498]
+//   [Director 22..414]  [Meetings 430..802]  [Security SOC 818..1156]  [Accounting 1172..1498]
 // Central Corridor (y = 319, clear 42px walkway connecting all 8 doorways)
 // Bottom row (y: 344..678):
-//   [Desarrollo 6 mesas 22..656]  [QA & Releases 672..954]  [RRHH 970..1216]  [Zona Café 1232..1498]
+//   [Development 6 desks 22..656]  [QA & Releases 672..954]  [HR 970..1216]  [Café Zone 1232..1498]
 export const OFFICE_W = 1520;
 export const OFFICE_H = 700;
 export const CORRIDOR_Y = 319;
@@ -104,10 +104,10 @@ export const QA_NPC_POS: Point = { x: 908, y: 482 };
 export const ACCOUNTANT_NPC_POS: Point = { x: 1342, y: 184 };
 export const RECRUITER_NPC_POS: Point = { x: 1093, y: 538 };
 
-// Room 1: Despacho del Director (exclusively for the Director; 0 intruders!)
+// Room 1: Director Office (exclusively for the Director; 0 intruders!)
 export const DIRECTOR_SLOT: Point = { x: 224, y: 188 };
 
-// Room 2: Sala de Reuniones — widened to Δx=192px, Δy=100px and ordered DIAGONALLY first
+// Room 2: Meeting Room — widened to Δx=192px, Δy=100px and ordered DIAGONALLY first
 // so 2-agent meetings sit across from each other with huge breathing room!
 export const MEETING_CHAIRS: Point[] = [
   { x: 520, y: 122 }, // Top-left
@@ -116,10 +116,10 @@ export const MEETING_CHAIRS: Point[] = [
   { x: 520, y: 222 }, // Bottom-left
 ];
 
-// Room 3: Seguridad · SOC — 1 spacious active audit chair (matches physical chair, Δx=130px from NPC)
+// Room 3: Security · SOC — 1 spacious active audit chair (matches physical chair, Δx=130px from NPC)
 export const SECURITY_SLOTS: Point[] = [{ x: 1054, y: 178 }];
 
-// Room 5: Zona de Desarrollo — 6 developer bays with wide vertical entry aisle (x: 178..294)
+// Room 5: Development Zone — 6 developer bays with wide vertical entry aisle (x: 178..294)
 // Bays 2 & 5 sit right next to the right-wall Server Rack (preferred by Infra/DevOps agents!)
 export const DESK_BAYS: Array<{ desk: Point; seat: Point; label: string }> = [
   { desk: { x: 116, y: 434 }, seat: { x: 116, y: 468 }, label: "DESK 01" },
@@ -136,7 +136,7 @@ export const DEFAULT_DESK_ORDER = [0, 1, 2, 3, 4, 5];
 // Room 6: QA & Releases — 1 spacious active QA workbench chair (matches physical chair, Δx=114px from NPC)
 export const QA_SLOTS: Point[] = [{ x: 794, y: 482 }];
 
-// Room 8: Zona Café — 3 generously staggered lounge spots (Δy>=92px each, zero wall/furniture/nameplate collisions)
+// Room 8: Café Zone — 3 generously staggered lounge spots (Δy>=92px each, zero wall/furniture/nameplate collisions)
 export const LOUNGE_SLOTS: Point[] = [
   { x: 1322, y: 416 }, // Upper-left by bistro rug & water cooler
   { x: 1388, y: 508 }, // Mid-right near espresso bar
@@ -287,9 +287,9 @@ const DEV_ROLE_KEYS = new Set([
  * Department-first classification: `role_name` ALWAYS decides which department room
  * an agent belongs to (NEVER `origin`!).
  * - Only explicit executive roles (director/orchestrator/pm/lead) or generic direct-director
- *   work without a specialist role belong in Despacho Director.
- * - Frontend, Backend, Architect, Reviewer, Infra/DevOps all belong in Zona de Desarrollo.
- * - Security/Auditor belong in Seguridad · SOC.
+ *   work without a specialist role belong in Director Office.
+ * - Frontend, Backend, Architect, Reviewer, Infra/DevOps all belong in Development Zone.
+ * - Security/Auditor belong in Security · SOC.
  * - QA/Tester/Release belong in QA & Releases.
  */
 export function classifyRunDepartment(run: RunRecord): RoleClassification {
@@ -311,7 +311,7 @@ export function classifyRunDepartment(run: RunRecord): RoleClassification {
       ));
 
   if (isInfraRole) {
-    // Infra / DevOps works in Desarrollo right beside the blinking Server Rack
+    // Infra / DevOps works in Development right beside the blinking Server Rack
     return { preferredZone: "desk", isInfra: true };
   }
 
@@ -341,12 +341,12 @@ export function classifyRunDepartment(run: RunRecord): RoleClassification {
     return { preferredZone: "qa", isInfra: false };
   }
 
-  // Explicit development / architecture / design roles ALWAYS go to Desarrollo, even if origin==="director"
+  // Explicit development / architecture / design roles ALWAYS go to Development, even if origin==="director"
   if (DEV_ROLE_KEYS.has(roleKey)) {
     return { preferredZone: "desk", isInfra: false };
   }
 
-  // Only true executive/orchestration tasks belong in Despacho Director
+  // Only true executive/orchestration tasks belong in Director Office
   const isExecutiveRole =
     DIRECTOR_ROLE_KEYS.has(roleKey) ||
     (run.origin === "director" && (!roleKey || roleKey === "worker"));
@@ -524,7 +524,7 @@ function threadRepRank(r: RunRecord): number {
   if (isExecutingRunStatus(r.status)) return 0;
   if (r.status === "failed" || r.status === "killed") return 1;
   if (r.status === "done") return 2;
-  return 3; // queued: keep prior done avatar resting in Zona Café until queued turn acquires a slot!
+  return 3; // queued: keep prior done avatar resting in Café Zone until queued turn acquires a slot!
 }
 
 /**
@@ -642,9 +642,9 @@ export function getPendingMergeRuns(runs: RunRecord[], projectId?: string): RunR
  * Compute the complete, collision-free office floor plan from runs + recent messages.
  * Guarantees:
  * - Zero coordinate stacking across ALL rooms.
- * - Strict department routing (`role_name` drives the room; `director`, `security`, and `qa` NEVER invade Desarrollo desks!).
+ * - Strict department routing (`role_name` drives the room; `director`, `security`, and `qa` NEVER invade Development desks!).
  * - Resolved or actively-retried failed runs (`superseded`, `dismissed`, `retried`) vacate active seats immediately.
- * - Zona Café shows at most `LOUNGE_SLOTS.length` (3) cozy recent completed runs + `hiddenLoungeCount` overflow badge.
+ * - Café Zone shows at most `LOUNGE_SLOTS.length` (3) cozy recent completed runs + `hiddenLoungeCount` overflow badge.
  */
 export function planOfficeFloor(
   runs: RunRecord[],
@@ -683,7 +683,7 @@ export function planOfficeFloor(
     return diff !== 0 ? diff : b.started_at.localeCompare(a.started_at);
   });
 
-  // Bottom cards show up to 8 recent runs (including queued runs and completed runs grouped in Zona Café)
+  // Bottom cards show up to 8 recent runs (including queued runs and completed runs grouped in Café Zone)
   const cardRuns = sortedAll.slice(0, 8);
 
   const queuedRuns = rawVisibleRuns.filter((r) => r.status === "queued");
@@ -691,16 +691,16 @@ export function planOfficeFloor(
   const activeRuns = sortedAll.filter((r) => !isClosedDone(r) && r.status !== "queued");
   const completedRuns = sortedAll.filter((r) => isClosedDone(r));
 
-  // Cap completed avatars on the Zona Café floor to LOUNGE_SLOTS.length (3) so they NEVER crowd or stack.
-  // Executive ('director') runs never spawn clone avatars in Zona Café because the Resident/Active Director
-  // is already seated in Despacho Director; they stay accessible in '+N historial' and bottom cards.
+  // Cap completed avatars on the Café Zone floor to LOUNGE_SLOTS.length (3) so they NEVER crowd or stack.
+  // Executive ('director') runs never spawn clone avatars in Café Zone because the Resident/Active Director
+  // is already seated in Director Office; they stay accessible in the resting overflow badge and bottom cards.
   const loungeCandidates = completedRuns.filter(
     (r) => classifyRunDepartment(r).preferredZone !== "director",
   );
   const loungeRuns = loungeCandidates.slice(0, LOUNGE_SLOTS.length);
   const hiddenLoungeCount = Math.max(0, completedRuns.length - loungeRuns.length);
 
-  // Only route agents to Sala de Reuniones when 2+ RUNNING agents are actively communicating
+  // Only route agents to Meeting Room when 2+ RUNNING agents are actively communicating
   const meetingRunIds = new Set<string>();
   const latest = messages[messages.length - 1];
   if (latest) {
@@ -755,7 +755,7 @@ export function planOfficeFloor(
     const cls = classifyRunDepartment(run);
     const matchesMeeting = run.status === "running" && meetingRunIds.has(run.id);
 
-    // Strictly at most 1 Director avatar across the entire office — NEVER clone a 2nd Director into Desarrollo!
+    // Strictly at most 1 Director avatar across the entire office — NEVER clone a 2nd Director into Development!
     if (cls.preferredZone === "director") {
       if (!hasActiveDirectorRun) {
         hasActiveDirectorRun = true;
@@ -787,7 +787,7 @@ export function planOfficeFloor(
       continue;
     }
 
-    // Strictly keep Security & QA inside their own department rooms — NEVER spill them into Desarrollo desks!
+    // Strictly keep Security & QA inside their own department rooms — NEVER spill them into Development desks!
     if (cls.preferredZone === "security") {
       if (securityUsed < SECURITY_SLOTS.length) {
         securityUsed++;
@@ -824,7 +824,7 @@ export function planOfficeFloor(
       continue;
     }
 
-    // Desarrollo (frontend, backend, architect, infra, reviewer, worker)
+    // Development (frontend, backend, architect, infra, reviewer, worker)
     if (deskBudgetRemaining > 0) {
       deskBudgetRemaining--;
       planned.push({
@@ -876,7 +876,7 @@ export function planOfficeFloor(
     if (!p || p.zone !== "meeting") delete seats.meeting[id];
   }
 
-  // Keep a developer's desk reserved while they briefly visit Sala de Reuniones
+  // Keep a developer's desk reserved while they briefly visit the Meeting Room
   const activeIdSet = new Set(planned.map((p) => p.actorId));
   const reservedDeskIndices = new Set<number>();
   for (const p of planned) {

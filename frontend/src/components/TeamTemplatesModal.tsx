@@ -110,12 +110,35 @@ function localizeTemplateMeta(
           "A developer diagnoses and fixes the issue in an isolated worktree, followed by QA verifying that the bug cannot regress.",
       };
     }
-  } else if (lang === "es" && tpl.id === "tpl_fullstack_sprint") {
-    return {
-      name: "Sprint Full-Stack Completo",
-      description:
-        "Contrato del Arquitecto → Backend + Frontend en paralelo en worktrees → Seguridad OWASP + verificación QA.",
-    };
+  } else if (lang === "es") {
+    if (tpl.id === "tpl_fullstack_feature") {
+      return {
+        name: "Feature Full-Stack Completa",
+        description:
+          "Arquitecto fija el contrato en la pizarra → Backend y Frontend desarrollan en paralelo en worktrees aislados → QA valida tests → Seguridad audita antes del merge.",
+      };
+    }
+    if (tpl.id === "tpl_security_qa_audit") {
+      return {
+        name: "Auditoría Cruzada (Seguridad + QA)",
+        description:
+          "Dos especialistas en paralelo y solo lectura: Seguridad revisa vulnerabilidades y secretos mientras QA analiza tests, rendimiento y deuda técnica.",
+      };
+    }
+    if (tpl.id === "tpl_bugfix_regression") {
+      return {
+        name: "Bugfix Rápido + Test de Regresión",
+        description:
+          "Un desarrollador diagnostica y corrige en worktree aislado, seguido de QA validando que el bug no pueda volver a producirse.",
+      };
+    }
+    if (tpl.id === "tpl_fullstack_sprint") {
+      return {
+        name: "Sprint Full-Stack Completo",
+        description:
+          "Contrato del Arquitecto → Backend + Frontend en paralelo en worktrees → Seguridad OWASP + verificación QA.",
+      };
+    }
   }
   return { name: tpl.name, description: tpl.description };
 }

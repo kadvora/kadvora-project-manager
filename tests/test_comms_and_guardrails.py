@@ -36,7 +36,7 @@ def test_anti_loop_cycle_depth_and_tree_budget(tmp_path: Path) -> None:
     )
 
     # 2. Cycle blocked: codex -> agy -> claude -> codex
-    with pytest.raises(GuardrailError, match="Ciclo bloqueado"):
+    with pytest.raises(GuardrailError, match="Cycle blocked"):
         check_guardrails(
             db=db,
             provider="codex",
@@ -48,7 +48,7 @@ def test_anti_loop_cycle_depth_and_tree_budget(tmp_path: Path) -> None:
         )
 
     # 3. Depth limit blocked
-    with pytest.raises(GuardrailError, match="Profundidad máxima"):
+    with pytest.raises(GuardrailError, match="Maximum delegation depth"):
         check_guardrails(
             db=db,
             provider="openrouter",
@@ -60,7 +60,7 @@ def test_anti_loop_cycle_depth_and_tree_budget(tmp_path: Path) -> None:
         )
 
     # 4. Tree budget blocked
-    with pytest.raises(GuardrailError, match="Presupuesto de delegaciones"):
+    with pytest.raises(GuardrailError, match="Mission delegation budget"):
         check_guardrails(
             db=db,
             provider="claude",

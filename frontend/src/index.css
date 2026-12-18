@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /* ============================================================================
-   KADVORA BRAND DESIGN SYSTEM — La Forja (Sello en Espacio Negativo v1.0)
+   KADVORA BRAND DESIGN SYSTEM — The Forge (Negative-Space Seal v1.0)
    Official Kadvora palette: Graphite Ink (#18181B / #0F0F12), Mineral Ivory
    (#F5F3EF), Forge Gold (#D97706) on dark, Bronze Copper (#B45309) on light,
    Warm Stone (#78716C / #A1A1AA), Bricolage Grotesque + Inter + JetBrains Mono.
@@ -64,7 +64,7 @@
   --ui-accent-border: rgba(217, 119, 6, 0.44);
   --ui-accent-glow: 0 0 18px rgba(217, 119, 6, 0.26);
 
-  /* Ambient living background orbs — subtle warm La Forja glow */
+  /* Ambient living background orbs — subtle warm forge glow */
   --amb-orb-1: rgba(217, 119, 6, 0.14);
   --amb-orb-2: rgba(180, 83, 9, 0.1);
   --amb-orb-3: rgba(161, 161, 170, 0.07);

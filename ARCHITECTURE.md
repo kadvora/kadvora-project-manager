@@ -40,7 +40,7 @@ flowchart LR
 | Module | Responsibility |
 | --- | --- |
 | `App.tsx` & `api.ts` | Root application shell with persistent authenticated SSE stream (never drops state across tabs) and automatic switch to static sandbox mode when `VITE_DEMO_MODE=true`. |
-| `officeLayout.ts` | Pure, unit-tested 8-room floor planner (`Despacho Director`, `Reuniones`, `Seguridad · SOC`, `Contabilidad`, `Desarrollo`, `QA & Releases`, `RRHH`, `Zona Café`), strict department routing, sticky seat allocation, and collision-free corridor pathfinding. |
+| `officeLayout.ts` | Pure, unit-tested 8-room floor planner (`Director's Office`, `Meetings`, `Security · SOC`, `Accounting`, `Development`, `QA & Releases`, `HR`, `Café`), strict department routing, sticky seat allocation, and collision-free corridor pathfinding. |
 | `officeData.ts` | Deterministic role-based 16-bit character appearance generator (7 outfits, 6 hairstyles, 5 skin tones, 7 accessories), day/dawn/dusk/night phase resolver, and normalized cache-hit formatting. |
 | `components/OfficePixelArt.tsx` & `Office2D.tsx` | 16-bit SVG studio canvas with animated characters, scale-locked SVG room plaques, real-time meeting wall clock, adaptive day/night windows, warm lamps, and roaming interactive office cat (*Mishi*). |
 | `components/MissionControl.tsx` & `RunInspectorDrawer.tsx` | Dynamic Kanban & mission-tree views, failure triage/retry/resolve flows, live log stream, Diff Gate & Merge approval drawer, and session resume controls. |
@@ -54,7 +54,7 @@ flowchart LR
 3. **Lineage & Auto-Resolution (`--supersedes`):** Retrying a failed or stuck run links `supersedes_run_id` / `superseded_by_run_id`.
    - If the replaced run is still active/stuck, `prepare_delegation` **kills it first** via atomic `claim_run_kill` before launching the substitute.
    - While retried, the old failure vacates its 2D office seat immediately.
-   - When the substitute finishes in `done`, the original run is automatically marked `resolution_status = "superseded"` and moved out of *Error / Revisar* without polluting *Completado*.
+   - When the substitute finishes in `done`, the original run is automatically marked `resolution_status = "superseded"` and moved out of *Attention / Review* without polluting *Done*.
 4. **No Work-on-Top-of-Work:** Duplicate active runs (`same project + role + normalized title`) and concurrent `inplace` edits are rejected; late-finishing killed/superseded workers cannot overwrite terminal status; resuming or merging a superseded/dismissed/already-merged run is blocked in both backend and UI.
 
 ## Storage & Runtime Files (Outside Git)

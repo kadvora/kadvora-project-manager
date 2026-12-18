@@ -99,7 +99,7 @@ def test_committed_secret_blocks_diff_preview_and_merge_even_when_worktree_is_cl
     assert "credentials.json" in preview["sensitive_files"]
 
     # Merge MUST fail BEFORE touching repo_root
-    with pytest.raises(WorktreeError, match="commits de la rama"):
+    with pytest.raises(WorktreeError, match="branch commits"):
         merge_agent_branch(
             repo,
             branch_name=wt.branch_name,
@@ -118,7 +118,7 @@ def test_committed_secret_blocks_diff_preview_and_merge_even_when_worktree_is_cl
     subprocess.run(["git", "add", "safe.py"], cwd=wt.worktree_path, check=True)
     subprocess.run(["git", "commit", "-m", "remove secret add safe file"], cwd=wt.worktree_path, check=True, capture_output=True)
 
-    with pytest.raises(WorktreeError, match="commits de la rama"):
+    with pytest.raises(WorktreeError, match="branch commits"):
         merge_agent_branch(
             repo,
             branch_name=wt.branch_name,
@@ -383,7 +383,7 @@ def test_runner_notifies_director_inbox_only_when_worktree_run_has_unmerged_diff
     assert done_diff["git_diff_stat"]
 
     msgs = db.list_messages(root_run_id=done_diff["root_run_id"], to_target="director")
-    assert any("pendiente de merge" in m["body"].lower() and done_diff["id"] in m["body"] for m in msgs)
+    assert any("pending merge" in m["body"].lower() and done_diff["id"] in m["body"] for m in msgs)
 
     # 2. Worktree run that changes NO files -> MUST NOT spam Director inbox
     prep_noop = prepare_delegation(
@@ -400,7 +400,7 @@ def test_runner_notifies_director_inbox_only_when_worktree_run_has_unmerged_diff
     done_noop = asyncio.run(run_prepared_delegation(prep_noop, db=db))
     assert done_noop["status"] == "done"
     msgs_noop = db.list_messages(root_run_id=done_noop["root_run_id"], to_target="director")
-    assert not any("pendiente de merge" in m["body"].lower() for m in msgs_noop)
+    assert not any("pending merge" in m["body"].lower() for m in msgs_noop)
 
 
 def test_r1_locked_worktree_not_rmtree_deleted_on_discard_or_merge_cleanup(tmp_path: Path) -> None:
@@ -410,7 +410,7 @@ def test_r1_locked_worktree_not_rmtree_deleted_on_discard_or_merge_cleanup(tmp_p
     wt_disc = create_worktree(repo, run_id="run_lockd01", role_name="backend")
     (wt_disc.worktree_path / "keep.py").write_text("KEEP = 1\n", encoding="utf-8")
     subprocess.run(["git", "worktree", "lock", str(wt_disc.worktree_path)], cwd=repo, check=True)
-    with pytest.raises(WorktreeError, match="No se pudo retirar el worktree"):
+    with pytest.raises(WorktreeError, match="Could not remove worktree"):
         discard_worktree(repo, wt_disc.worktree_path, wt_disc.branch_name)
     assert wt_disc.worktree_path.exists()
     assert (wt_disc.worktree_path / "keep.py").exists()
@@ -455,9 +455,9 @@ def test_r1_wrong_worktree_branch_blocked_in_preview_merge_and_discard(tmp_path:
         base_commit=wt.base_commit,
     )
     assert prev["can_merge"] is False
-    assert any("rama esperada" in str(w) for w in prev["warnings"])
+    assert any("expected branch" in str(w) for w in prev["warnings"])
 
-    with pytest.raises(WorktreeError, match="rama esperada"):
+    with pytest.raises(WorktreeError, match="expected branch"):
         merge_agent_branch(
             repo,
             branch_name=wt.branch_name,
@@ -466,7 +466,7 @@ def test_r1_wrong_worktree_branch_blocked_in_preview_merge_and_discard(tmp_path:
             base_commit=wt.base_commit,
             cleanup=True,
         )
-    with pytest.raises(WorktreeError, match="rama esperada"):
+    with pytest.raises(WorktreeError, match="expected branch"):
         discard_worktree(repo, wt.worktree_path, wt.branch_name)
     assert wt.worktree_path.exists()
 
@@ -779,7 +779,7 @@ def test_r3_agent_worktree_pending_git_op_and_missing_branch_discard_blocked(tmp
 
     wt = create_worktree(repo, run_id="run_wtop01", role_name="backend")
     # R3-003: discard_worktree MUST refuse to delete an existing worktree without a valid agents/* branch
-    with pytest.raises(WorktreeError, match="rama de agente válida"):
+    with pytest.raises(WorktreeError, match="valid agent branch"):
         discard_worktree(repo, wt.worktree_path, None)
     assert wt.worktree_path.exists()
 
@@ -1084,7 +1084,7 @@ def test_opus_r4_sensitive_diff_redacted_and_detached_head_blocked(tmp_path: Pat
     assert prev_det["can_merge"] is False
     assert any(w.get("code") == "no_target_branch" for w in prev_det["warning_codes"])
 
-    with pytest.raises(WorktreeError, match="HEAD desacoplado"):
+    with pytest.raises(WorktreeError, match="detached HEAD"):
         merge_agent_branch(
             repo,
             branch_name=wt_det.branch_name,
@@ -1114,7 +1114,7 @@ def test_opus_r4_sensitive_diff_redacted_and_detached_head_blocked(tmp_path: Pat
             "worktree_path": str(wt_det.worktree_path),
         }
     )
-    with pytest.raises(ValueError, match="HEAD desacoplado"):
+    with pytest.raises(ValueError, match="detached HEAD"):
         db.validate_run_mergeable("run_det01")
     discard_worktree(repo, wt_det.worktree_path, wt_det.branch_name)
 
@@ -1203,7 +1203,7 @@ def test_opus_r4_invalid_base_kept_worktree_preview_and_staged_delete_recreated(
     )
     assert prev_ov["can_merge"] is False
     assert any(w.get("code") == "staged_delete_recreated" for w in prev_ov["warning_codes"])
-    with pytest.raises(WorktreeError, match="eliminadas del índice y recreadas"):
+    with pytest.raises(WorktreeError, match="deleted from index and recreated"):
         merge_agent_branch(
             repo,
             branch_name=wt_ov.branch_name,
@@ -1447,7 +1447,7 @@ def test_opus_002_resumed_existing_worktree_aborts_if_merged_before_start(
     # and fail cleanly WITHOUT ever spawning the subprocess!
     final_t2 = asyncio.run(run_prepared_delegation(prepared, db=db))
     assert final_t2["status"] == "failed"
-    assert "mergeada" in (final_t2.get("error_message") or "").lower()
+    assert "already merged" in (final_t2.get("error_message") or "").lower()
     assert not sentinel.exists()
     discard_worktree(repo, wt.worktree_path, wt.branch_name)
 
@@ -1465,7 +1465,7 @@ def test_r5_opus_committed_delete_recreated_strict_missing_manifest_and_squash_n
     subprocess.run(["git", "commit", "-m", "add obsolete"], cwd=repo, check=True, capture_output=True)
 
     # R5-002: strict=True MUST raise when worktree dir does not exist
-    with pytest.raises(WorktreeError, match="no existe"):
+    with pytest.raises(WorktreeError, match="does not exist"):
         capture_worktree_diff(tmp_path / "missing_wt", strict=True)
 
     # R5-001 / OPUS-L4: committed deletion followed by recreated untracked file -> preview MUST stay mergeable!
@@ -1729,7 +1729,7 @@ def test_r6_late_edit_preserved_on_merge_cleanup_and_discard_plus_ignored_main_p
         return res
 
     monkeypatch.setattr(wt_mod, "_git", _git_inject_late_disc)
-    with pytest.raises(WorktreeError, match="posteriores al respaldo"):
+    with pytest.raises(WorktreeError, match="made after backup"):
         discard_worktree(repo, wt_late.worktree_path, wt_late.branch_name)
     monkeypatch.setattr(wt_mod, "_git", real_git)
     assert (wt_late.worktree_path / "report.py").read_text(encoding="utf-8") == "v3_post_backup = True\n"
@@ -1798,7 +1798,7 @@ def test_r6_missing_worktree_deleted_target_recreated_exact_manifest_signing_and
     )
     assert prev_gone["can_merge"] is False
     assert any(w.get("code") == "no_active_worktree" for w in prev_gone["warning_codes"])
-    with pytest.raises(WorktreeError, match="ya no existe"):
+    with pytest.raises(WorktreeError, match="no longer exists"):
         merge_agent_branch(
             repo,
             branch_name=wt_gone.branch_name,
@@ -1824,7 +1824,7 @@ def test_r6_missing_worktree_deleted_target_recreated_exact_manifest_signing_and
             "worktree_path": str(wt_gone.worktree_path),
         }
     )
-    with pytest.raises(ValueError, match="ya no existe"):
+    with pytest.raises(ValueError, match="no longer exists"):
         db.validate_run_mergeable("run_gone01")
     discard_worktree(repo, wt_gone.worktree_path, wt_gone.branch_name)
 
@@ -1856,7 +1856,7 @@ def test_r6_missing_worktree_deleted_target_recreated_exact_manifest_signing_and
         return real_git(args, cwd, **kw)
 
     monkeypatch.setattr(wt_mod, "_git", _git_fail_name_status)
-    with pytest.raises(WorktreeError, match="estados de archivo"):
+    with pytest.raises(WorktreeError, match="diff file statuses"):
         merge_agent_branch(
             repo,
             branch_name=wt_mf.branch_name,

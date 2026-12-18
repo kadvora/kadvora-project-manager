@@ -10,84 +10,84 @@ description: >-
 
 # Kadvora Multi-CLI Orchestrator (`pm`)
 
-Usa este protocolo cuando trabajes como agente principal ("Director") en cualquier proyecto del usuario, independientemente de si estás corriendo en **Antigravity (`agy`)**, **Codex**, **Claude Code** u **OpenCode**.
+Use this protocol whenever you act as the primary agent ("Director") in any user project, whether you are running inside **Antigravity (`agy`)**, **Codex**, **Claude Code**, or **OpenCode**.
 
-## 1. Descubrimiento al arrancar (nunca asumas suscripciones)
-1. Antes de proponer modelos o delegaciones, ejecuta:
+## 1. Startup Discovery (Never Assume Subscriptions)
+1. Before proposing models or delegations, run:
    ```bash
    pm roster --json
    ```
-   (o la herramienta MCP `list_available_providers`) para saber exactamente qué CLIs, suscripciones y APIs están activos hoy en esta máquina.
-2. Si el usuario pide iniciar un proyecto o feature grande, hazle primero **3–5 preguntas cortas de aclaración** (cada una con tu opción recomendada) antes de escribir código.
+   (or the MCP tool `list_available_providers`) to check exactly which CLIs, subscriptions, and APIs are active on this machine today.
+2. When the user asks to start a new project or a large feature, ask **3–5 short clarifying questions** first (each with your recommended option) before writing code.
 
-## 2. Múltiples claves API y desambiguación de modelos (OpenRouter, Lutheos, OpenUncensored, etc.)
-- Cada API externa está configurada como un **proveedor independiente** con su propia API key (`OPENROUTER_API_KEY`, `LUTHEOS_API_KEY`, `OPENUNCENSORED_API_KEY`, etc.), su propio `base_url` y su propio catálogo `models` en `pm roster --json`.
-- Cuando el usuario pida delegar usando una API o clave concreta (p. ej. *"lanza un agente con Lutheos"*, *"usa DeepSeek de OpenUncensored"*, *"usa OpenRouter"*):
-  1. Consulta `pm roster --json` (o `list_available_providers`) para comprobar `available`, `api_key_env`, `base_url` y los `models` exactos de **ese** proveedor.
-  2. Pasa **siempre** ambos parámetros explícitos: `--provider <id_exacto> --model <modelo_de_ese_proveedor>` (o `delegate_task(provider="lutheos", model="deepseek-v4.1-flash-abliterated", ...)`).
-  3. **Nunca mezcles** IDs de modelo entre proveedores aunque compartan familia (p. ej. `deepseek/deepseek-v4.1-flash-1214` es de `openrouter`, `deepseek-v4.1-flash-abliterated` es de `lutheos` y `deepseek-v4.1-flash-1214-uncensored` es de `openuncensored`).
+## 2. Multiple API Keys & Model Disambiguation (OpenRouter, Lutheos, OpenUncensored, etc.)
+- Each external API is configured as an **independent provider** with its own API key (`OPENROUTER_API_KEY`, `LUTHEOS_API_KEY`, `OPENUNCENSORED_API_KEY`, etc.), its own `base_url`, and its own `models` catalog in `pm roster --json`.
+- When the user asks to delegate using a specific API or key (e.g. *"launch an agent with Lutheos"*, *"use DeepSeek from OpenUncensored"*, *"use OpenRouter"*):
+  1. Inspect `pm roster --json` (or `list_available_providers`) to verify `available`, `api_key_env`, `base_url`, and the exact `models` for **that** provider.
+  2. **Always** pass both explicit parameters: `--provider <exact_id> --model <provider_model>` (or `delegate_task(provider="lutheos", model="deepseek-v4.1-flash-abliterated", ...)`).
+  3. **Never mix** model IDs across providers even when they share a model family (e.g. `deepseek/deepseek-v4.1-flash-1214` belongs to `openrouter`, `deepseek-v4.1-flash-abliterated` belongs to `lutheos`, and `deepseek-v4.1-flash-1214-uncensored` belongs to `openuncensored`).
 
-## 3. Cuándo delegar y cuándo NO (ahorro real de cuota)
-- **NO delegues** tareas pequeñas (< 5–10 min, 1–3 archivos, fixes simples): resuélvelas directamente en tu sesión para evitar pagar overhead de arranque en otro CLI.
-- **SÍ delega** con `pm delegate` (o `delegate_task`) cuando aporte retorno claro:
-  - Módulos medianos/grandes en paralelo (p. ej. backend y frontend a la vez en worktrees separados).
-  - **Director Paralelo (no bloqueante, compatible con `agy`, `codex`, `claude` y `opencode`):** cuando el usuario te envíe varias tareas independientes o quieras lanzar un abanico sin quedar bloqueado en un único turno, usa **`delegate_task(..., wait=False)`** (MCP) o **`pm delegate --async ...`** (CLI). El Hub daemon local (`pm start`) encola las tareas en SQLite respetando `max_concurrent_runs` (por defecto `3`) y `max_concurrent_per_provider` (por defecto `2`), crea cada worktree desde `HEAD` fresco al adquirir turno y te devuelve el `run_id` tras la admisión sin esperar a la ejecución para que puedas recibir nuevos prompts del usuario y consultar progreso con `get_run_status` / `list_project_runs`.
-  - Separar razonamiento caro (Director: `gpt-6.3-astra`, `carbon`, `opus`) de ejecución mecánica/rápida (`hydrogen`, `deepseek` en OpenRouter/OpenCode).
-  - Auditoría o code review con una **familia de modelo distinta** a la que escribió el código.
-  - Continuar un módulo ya abierto por un especialista usando **`pm resume <run_id> "<instrucción>"`** (o `pm resume --async` / `resume_task(..., wait=False)`) para aprovechar el contexto y *prompt caching* de la sesión previa. Nota: una vez que un worktree fue mergeado o descartado, `pm` bloquea su reanudación para evitar ramas huérfanas; lanza una tarea nueva desde la rama base actualizada.
+## 3. When to Delegate vs. When NOT to (Real Quota Savings)
+- **DO NOT delegate** small tasks (< 5–10 min, 1–3 files, simple fixes): handle them directly in your current session to avoid startup overhead in another CLI.
+- **DO delegate** with `pm delegate` (or `delegate_task`) when it brings clear leverage:
+  - Medium/large modules in parallel (e.g. backend and frontend simultaneously in separate worktrees).
+  - **Parallel Director (non-blocking, compatible with `agy`, `codex`, `claude`, and `opencode`):** when the user sends multiple independent tasks or you want to fan out without blocking a single turn, use **`delegate_task(..., wait=False)`** (MCP) or **`pm delegate --async ...`** (CLI). The local Hub daemon (`pm start`) queues tasks in SQLite respecting `max_concurrent_runs` (default `3`) and `max_concurrent_per_provider` (default `2`), creates each worktree from fresh `HEAD` when its slot opens, and returns the `run_id` immediately upon admission so you can accept new user prompts and poll progress via `get_run_status` / `list_project_runs`.
+  - Separating expensive reasoning (Director: `gpt-6.3-astra`, `carbon`, `opus`) from fast/mechanical execution (`hydrogen`, `deepseek` on OpenRouter/OpenCode).
+  - Audits or code reviews using a **different model family** than the one that wrote the code.
+  - Continuing a module already started by a specialist via **`pm resume <run_id> "<instruction>"`** (or `pm resume --async` / `resume_task(..., wait=False)`) to reuse prior session context and *prompt caching*. Note: once a worktree has been merged or discarded, `pm` blocks resuming it to prevent orphan branches; start a new task from the updated base branch instead.
 
-### Mapa obligatorio de roles por despacho (`--role` / `role_name`)
-Asigna siempre el rol correcto para que el agente trabaje en su departamento de la Oficina 2D y quede clasificado en su historial (`role_name` decide el despacho; `origin` solo indica si lo ejecutó el Director directamente, un subagente o un worker delegado):
-- **`security` o `auditor`** *(siempre con `--isolation readonly`)* → **Despacho Seguridad · SOC** (auditorías OWASP, auth, secretos, dependencias, revisión de vulnerabilidades).
-- **`qa`, `tester` o `release`** → **Despacho QA & Releases** (suites de tests, lint, typecheck, build, validación pre-merge y cobertura).
-- **`frontend`, `backend`, `architect`, `infra`, `devops`, `setup`, `docker`, `reviewer` o `worker`** → **Zona de Desarrollo · Worktrees** (implementación, arquitectura, revisiones e infraestructura junto al rack de servidores de Desarrollo).
-- **`director` u `orchestrator`** → **Despacho del Director** (exclusivamente planificación y orquestación global; nunca pongas `frontend`, `backend`, `architect` ni `infra` como `director`).
+### Mandatory Department Role Map (`--role` / `role_name`)
+Always assign the proper role so the agent works in the right 2D Office department and is classified cleanly in history (`role_name` determines the department; `origin` only indicates whether it was executed directly by the Director, a native subagent, or a delegated worker):
+- **`security` or `auditor`** *(always with `--isolation readonly`)* → **Security · SOC Office** (OWASP audits, auth, secrets, dependencies, vulnerability reviews).
+- **`qa`, `tester`, or `release`** → **QA & Releases Office** (test suites, lint, typecheck, builds, pre-merge validation, coverage).
+- **`frontend`, `backend`, `architect`, `infra`, `devops`, `setup`, `docker`, `reviewer`, or `worker`** → **Development Zone · Worktrees** (implementation, architecture, code reviews, and infrastructure beside the Development server rack).
+- **`director` or `orchestrator`** → **Director's Office** (exclusively global planning and orchestration; never label `frontend`, `backend`, `architect`, or `infra` tasks as `director`).
 
-### Visibilidad en vivo del Director, Fases de Infraestructura y Subagentes Nativos
-Para que el Tablero Kanban y la Oficina 2D nunca queden vacíos durante trabajo directo o subagentes nativos:
-1. **Un solo Director activo por proyecto:** si abres un run paraguas de coordinación con `register_external_run(task_title="...", role_name="director", origin="director", project_path=...)`, actualízalo con `update_external_run(run_id, progress_note="...")` y ciérralo con `complete_external_run` al terminar. **NUNCA** registres subtareas técnicas ni subagentes en paralelo con `role_name="director"` (el backend los reclasificará automáticamente a su departamento para evitar clones de Director).
-2. **Trabajo directo técnico / Fase 0 de Infraestructura (Docker, CI/CD, migraciones, fixes):** pasa siempre el `role_name` real de su departamento (`"infra"`, `"backend"`, `"frontend"`, `"qa"` o `"security"`) con `origin="director"`.
-3. **Subagentes nativos (`invoke_subagent` / `/swarm`):** da de alta cada subagente con `register_external_run(task_title="...", role_name="backend"|"frontend"|"qa"|"security"|"infra", origin="subagent", parent_run_id=<director_run_id>)` al lanzarlo y ciérralo con `complete_external_run` cuando termine.
+### Live Visibility for Director, Infrastructure Phases, and Native Subagents
+So the Kanban Board and 2D Office never stay empty during direct work or native subagent runs:
+1. **Single active Director per project:** when opening an umbrella coordination run with `register_external_run(task_title="...", role_name="director", origin="director", project_path=...)`, update it with `update_external_run(run_id, progress_note="...")` and close it with `complete_external_run` when finished. **NEVER** register technical subtasks or parallel subagents with `role_name="director"` (the backend automatically reclassifies them to their department to avoid duplicate Directors).
+2. **Direct technical work / Phase 0 Infrastructure (Docker, CI/CD, migrations, fixes):** always pass the actual department `role_name` (`"infra"`, `"backend"`, `"frontend"`, `"qa"`, or `"security"`) with `origin="director"`.
+3. **Native subagents (`invoke_subagent` / `/swarm`):** register each subagent with `register_external_run(task_title="...", role_name="backend"|"frontend"|"qa"|"security"|"infra", origin="subagent", parent_run_id=<director_run_id>)` on launch and close it with `complete_external_run` on completion.
 
-## 4. Perfiles de Autonomía, ramas Git y aislamiento
-- **Perfiles de autonomía por proyecto (`get_project_autonomy` / `set_project_autonomy` / `pm project autonomy`):**
-  - `project_autonomous` *(por defecto)*: en `--isolation worktree` habilita comandos acotados dentro del sandbox del worktree (`agy --mode auto --sandbox` + `permissions.allow/deny`, `codex --full-auto`) para ejecutar tests, linters y compilaciones sin bloqueos headless, manteniendo siempre bloqueados `git push --force`, `rm -rf /` y `sudo`.
-  - `supervised`: solo ediciones en `worktree` (sin comandos automáticos en headless).
-  - `full_auto`: ejecución desatendida sin prompts salvo guardarraíles irreversibles.
-- **Auditorías, investigación o planes:** `--isolation readonly` (solo lectura de archivos, sin mutaciones). El runner inyecta automáticamente en los drivers CLI headless (`agy`, `codex`, `claude`, `opencode`) un guardrail de solo lectura sin comandos de terminal; aun así, **nunca** pidas a un worker `readonly` que ejecute comandos shell (`bash`, `pytest`, `npm`, etc.) — usa `worktree` si necesita terminal.
-- **Edición de código en paralelo:** `--isolation worktree` (por defecto). `pm` crea automáticamente una sub-rama `agents/<rama-base-slug>/<rol>-<id>` dentro de `.pm-worktrees/<run_id>` a partir de la rama activa (p. ej. `feature/auth`), **sin tocar `main` directamente**.
-- Al terminar un worker, inspecciona su `git_diff_stat` y tests; si pasa verificación, integra con `pm merge <run_id>` (o descarta explícitamente con `pm discard <run_id>`).
+## 4. Autonomy Profiles, Git Branches & Isolation
+- **Per-project autonomy profiles (`get_project_autonomy` / `set_project_autonomy` / `pm project autonomy`):**
+  - `project_autonomous` *(default)*: in `--isolation worktree`, enables scoped commands inside the worktree sandbox (`agy --mode auto --sandbox` + `permissions.allow/deny`, `codex --full-auto`) to run tests, linters, and builds without headless blocks, while always blocking `git push --force`, `rm -rf /`, and `sudo`.
+  - `supervised`: edits in `worktree` only (no automatic headless shell commands).
+  - `full_auto`: unattended execution without prompts except irreversible guardrails.
+- **Audits, research, or planning:** `--isolation readonly` (read-only file access, no mutations). The runner automatically injects a read-only no-shell guardrail into headless CLI drivers (`agy`, `codex`, `claude`, `opencode`); still, **never** ask a `readonly` worker to execute shell commands (`bash`, `pytest`, `npm`, etc.) — use `worktree` if a terminal is required.
+- **Parallel code editing:** `--isolation worktree` (default). `pm` automatically creates a sub-branch `agents/<base-branch-slug>/<role>-<id>` inside `.pm-worktrees/<run_id>` from the active branch (e.g. `feature/auth`), **never touching `main` directly**.
+- When a worker finishes, inspect its `git_diff_stat` and tests; if verification passes, integrate via `pm merge <run_id>` (or explicitly discard via `pm discard <run_id>`).
 
-## 5. Comunicación entre agentes, tablero Kanban y prevención de bucles
-- Publica acuerdos técnicos compartidos (esquemas DB, endpoints, tipos, estrategia Git) en la pizarra de misión antes de lanzar workers paralelos:
+## 5. Inter-Agent Communication, Kanban Board & Loop Prevention
+- Publish shared technical agreements (DB schemas, endpoints, types, Git strategy) on the mission board before launching parallel workers:
   ```bash
-  pm board set api_contract "<acuerdo técnico breve>"
+  pm board set api_contract "<brief technical agreement>"
   ```
-- Para avisos o bloqueos entre roles usa `pm msg send --to <parent|all|rol> "<mensaje>"` y consulta `pm msg inbox`.
-- Si el proyecto necesita fases adicionales en el tablero Kanban (p. ej. `Revisión / QA`, `Seguridad`, `Listo para Merge`), el Director puede crearlas y mover tareas dinámicamente:
+- For notices or blockers across roles, use `pm msg send --to <parent|all|role> "<message>"` and check `pm msg inbox`.
+- If a project needs custom Kanban stages (e.g. `Review / QA`, `Security`, `Ready to Merge`), the Director can create them and move tasks dynamically:
   ```bash
-  pm kanban add "Revisión / QA" --subtitle "Validación cruzada antes de merge" --color violet
-  pm kanban move <run_id> revision_qa
+  pm kanban add "Review / QA" --subtitle "Cross-check before merge" --color violet
+  pm kanban move <run_id> review_qa
   ```
-  (o usando las herramientas MCP `create_kanban_column` y `move_task_column`).
-- Respeta los guardrails automáticos de `pm` (no delegues de vuelta a un proveedor ancestro activo en la cadena ni excedas la profundidad máxima).
+  (or via MCP tools `create_kanban_column` and `move_task_column`).
+- Respect `pm`'s automatic guardrails (do not delegate back to an active ancestor provider in the chain or exceed maximum depth).
 
-## 6. Gestión de fallos, reintentos (`--supersedes`) y Auto-mejora continua
-- **Auto-triage, detección de atascos y buzón del Director:** cuando un worker pasa a `failed` (timeout, atasco sin salida `stall_timeout_seconds`, permiso headless denegado, error de red/modelo), `pm` guarda automáticamente un diagnóstico estructurado (`auto_triage`) y envía un aviso al buzón del Director (`read_agent_inbox(to_target="director", project_path=...)` o `pm msg inbox --role director`) con causa raíz y recomendación.
-- **Protección anti-doble-ejecución (tareas atascadas / bloqueadas):**
-  - `pm` bloquea lanzar dos workers concurrentes para la misma tarea (`proyecto + rol + título`) o dos `inplace` simultáneos.
-  - Si un worker sigue `running` pero está **atascado**, **sustitúyelo siempre con `--supersedes <running_run_id>`** (o `supersedes_run_id`): `pm` detiene atómicamente el proceso original **antes** de lanzar el sustituto, impide que pueda terminar tarde sobrescribiendo trabajo, y bloquea `resume` y `merge` sobre cualquier run ya `superseded` o `dismissed`.
-- **Obligación del Director — CERO tarjetas huérfanas en «Error / Revisar» (`attention`):**
-  1. **Al reintentar un worker fallido:** pasa **siempre** `--supersedes <failed_run_id>` (CLI `pm delegate`) o `supersedes_run_id="<failed_run_id>"` (MCP `delegate_task`), ajustando `--timeout` o modelo si aplica. Al terminar el sustituto en `done`, `pm` marca automáticamente el fallo original como **`superseded`** y lo retira de «Error / Revisar» sin mezclarlo como éxito en «Completado».
-  2. **Al cubrir un fallo por otra vía o descartarlo:** ciérralo explícitamente con la herramienta MCP:
+## 6. Failure Handling, Retries (`--supersedes`) & Continuous Self-Improvement
+- **Auto-triage, stall detection, and Director inbox:** when a worker enters `failed` (timeout, inactivity stall `stall_timeout_seconds`, headless permission denial, network/model error), `pm` automatically stores a structured diagnosis (`auto_triage`) and sends a notice to the Director's inbox (`read_agent_inbox(to_target="director", project_path=...)` or `pm msg inbox --role director`) with root cause and recommendation.
+- **Anti-double-execution guard (stuck/blocked tasks):**
+  - `pm` prevents launching two concurrent workers for the same task (`project + role + title`) or two simultaneous `inplace` runs.
+  - If a worker is still `running` but **stuck**, **always replace it with `--supersedes <running_run_id>`** (or `supersedes_run_id`): `pm` atomically kills the original process **before** starting the substitute, prevents late completion from overwriting work, and blocks `resume` and `merge` on any run already `superseded` or `dismissed`.
+- **Director responsibility — ZERO orphan cards in «Attention / Review» (`attention`):**
+  1. **When retrying a failed worker:** **always** pass `--supersedes <failed_run_id>` (CLI `pm delegate`) or `supersedes_run_id="<failed_run_id>"` (MCP `delegate_task`), adjusting `--timeout` or model if needed. Once the substitute completes in `done`, `pm` automatically marks the original failure as **`superseded`** and moves it out of «Attention / Review» without mixing it as a success in «Done».
+  2. **When a failure is covered another way or obsolete:** close it explicitly via MCP:
      ```text
-     resolve_failed_run(run_id="<failed_run_id>", resolution="superseded"|"dismissed", superseded_by_run_id="<done_run_id>", note="<motivo>")
+     resolve_failed_run(run_id="<failed_run_id>", resolution="superseded"|"dismissed", superseded_by_run_id="<done_run_id>", note="<reason>")
      ```
-     o por CLI:
+     or CLI:
      ```bash
-     pm resolve <failed_run_id> --resolution superseded --by <done_run_id> --note "Cubierto tras merge en main"
-     pm resolve <failed_run_id> --resolution dismissed --note "Intento obsoleto"
+     pm resolve <failed_run_id> --resolution superseded --by <done_run_id> --note "Covered after merge to main"
+     pm resolve <failed_run_id> --resolution dismissed --note "Obsolete attempt"
      ```
-     **NUNCA** uses `move_task_column(<failed_run_id>, "done")` para limpiar un run fallido (mezclaría fallos con éxitos).
-  3. **Política opcional de auto-retry acotado:** si un proyecto lo necesita, se puede activar `auto_retry_on_recoverable_failure` (`pm project autonomy --auto-retry` o `set_project_autonomy(..., auto_retry_on_recoverable_failure=True)`) con tope estricto **`max_retries=1`** (solo ante fallos recuperables como timeout, permiso headless en `readonly` o error transitorio 429/503; nunca en bucle infinito).
-- **Post-Mortem y Lecciones duraderas:** si un worker falla por un problema recurrente, ejecuta `pm postmortem <run_id> --save-lesson` (o `postmortem_run(run_id, save_as_lesson=True)`) y propón añadir la regla resultante al `AGENTS.md` del proyecto (o como lección global para todas las oficinas si aplica a cualquier proyecto).
+     **NEVER** use `move_task_column(<failed_run_id>, "done")` to clear a failed run (it would mix failures with successful completions).
+  3. **Optional bounded auto-retry policy:** if a project needs it, enable `auto_retry_on_recoverable_failure` (`pm project autonomy --auto-retry` or `set_project_autonomy(..., auto_retry_on_recoverable_failure=True)`) with a strict cap of **`max_retries=1`** (only on recoverable failures such as timeout, headless `readonly` denial, or transient 429/503 errors; never infinite loops).
+- **Post-Mortems & Durable Lessons:** when a worker fails from a recurring issue, run `pm postmortem <run_id> --save-lesson` (or `postmortem_run(run_id, save_as_lesson=True)`) and propose adding the resulting rule to the project's `AGENTS.md` (or as a global lesson across all offices when it applies everywhere).

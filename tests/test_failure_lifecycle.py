@@ -97,7 +97,7 @@ def test_readonly_headless_guardrail_injected_on_cli_drivers_only() -> None:
         cmd_ro = drv.build_command(_spec(pid, "readonly"))
         prompt_arg = cmd_ro[-1]
         assert READONLY_HEADLESS_GUARDRAIL_MARKER in prompt_arg
-        assert "PROHIBIDO" in prompt_arg
+        assert "FORBIDDEN" in prompt_arg
         assert "Audita auth" in prompt_arg
 
         # Idempotent: calling again with already-prefixed prompt never duplicates marker
@@ -721,7 +721,7 @@ async def test_stuck_task_anti_double_execution_supersedes_active_blocks_duplica
     assert run_a_id is not None
 
     # 2. Launching a duplicate active task WITHOUT --supersedes MUST be blocked (GuardrailError / 409)
-    with pytest.raises(GuardrailError, match="Ya existe un run activo"):
+    with pytest.raises(GuardrailError, match="An active run"):
         await execute_delegation(
             DelegateRequest(
                 provider="agy",
@@ -768,7 +768,7 @@ async def test_stuck_task_anti_double_execution_supersedes_active_blocks_duplica
 
     # 5. Resuming superseded A MUST be blocked (no waking up superseded work!)
     db.update_run(run_a_id, {"provider_session_id": "conv-a-stale"})
-    with pytest.raises(GuardrailError, match="trabajo duplicado|ya fue cerrado"):
+    with pytest.raises(GuardrailError, match="duplicate work|already closed"):
         await execute_delegation(
             DelegateRequest(
                 provider="agy",
@@ -792,13 +792,13 @@ async def test_stuck_task_anti_double_execution_supersedes_active_blocks_duplica
     assert client.post(f"/api/runs/{run_b['id']}/merge", json={"squash": False}).status_code == 409
     assert client.post(f"/api/runs/{run_b['id']}/kill", json={"reason": "tarde"}).status_code == 409
     assert db.get_run(run_b["id"])["status"] == "done"
-    with pytest.raises(ValueError, match="estado terminal"):
+    with pytest.raises(ValueError, match="terminal status"):
         kill_run(run_b["id"], reason="tarde", db=db)
 
     # 7. Delegated child workers (PM_PARENT_RUN_ID set) cannot escalate project autonomy via MCP
     monkeypatch.setenv("PM_PARENT_RUN_ID", run_b["id"])
     denied = mcp_server.set_project_autonomy("full_auto", project_path=str(proj_dir))
-    assert "error" in denied and "denegado" in denied["error"].lower()
+    assert "error" in denied and "access denied" in denied["error"].lower()
 
 
 async def test_stall_inactivity_watchdog_kills_hung_worker_early_and_triages(
@@ -838,4 +838,73 @@ async def test_stall_inactivity_watchdog_kills_hung_worker_early_and_triages(
     assert stalled["auto_triage"]["recoverable"] is True
     msgs = db.list_messages(root_run_id=stalled["root_run_id"], to_target="director")
     assert any(stalled["id"] in m["body"] for m in msgs)
+
+
+def test_english_unification_legacy_compatibility_safeguards(tmp_path: Path) -> None:
+    """Verify all 5 hidden couplings & legacy Spanish hub.db / AGENTS.md compatibility safeguards."""
+    from kadvora_pm.db import normalize_task_title_for_matching
+    from kadvora_pm.runner import _classify_failure
+
+    db = HubDB(tmp_path / "hub.db")
+    proj_dir = tmp_path / "legacy-compat-proj"
+    proj_dir.mkdir()
+    proj = db.upsert_project(proj_dir)
+
+    # 1. kill_run_endpoint returns HTTP 404 (not 409) for unknown run_id with English "Run not found"
+    app = create_app(db=db)
+    client = TestClient(app, headers={"X-Kadvora-Token": app.state.auth_token})
+    missing_kill = client.post("/api/runs/run_missing_404/kill", json={"reason": "test"})
+    assert missing_kill.status_code == 404
+    assert "not found" in missing_kill.json()["detail"].lower()
+
+    # 2. _classify_failure handles BOTH new English strings AND legacy Spanish hub.db errors
+    base_run = {
+        "id": "run_compat_1",
+        "provider": "agy",
+        "model": "gemini-4-neon-high",
+        "isolation": "readonly",
+        "role_name": "security",
+        "task_title": "Audit auth flow",
+        "git_diff_stat": "",
+    }
+    assert _classify_failure({**base_run, "error_message": "Timeout exceeded (120s)"}, [])["failure_category"] == "timeout"
+    assert _classify_failure({**base_run, "error_message": "Timeout excedido (120s)"}, [])["failure_category"] == "timeout"
+    assert _classify_failure({**base_run, "error_message": "Worker stalled with no activity (90s)"}, [])["failure_category"] == "stalled_no_output"
+    assert _classify_failure({**base_run, "error_message": "Worker atascado sin actividad (90s)"}, [])["failure_category"] == "stalled_no_output"
+    assert _classify_failure({**base_run, "error_message": "Process interrupted (server restarted)."}, [])["failure_category"] == "process_interrupted"
+    assert _classify_failure({**base_run, "error_message": "Proceso interrumpido (el servidor se reinició)."}, [])["failure_category"] == "process_interrupted"
+    assert _classify_failure({**base_run, "error_message": "interactive MCP permission"}, [])["failure_category"] == "headless_mcp_permission_denied"
+    assert _classify_failure({**base_run, "error_message": "permiso interactivo de MCP"}, [])["failure_category"] == "headless_mcp_permission_denied"
+
+    # 3. apply_lesson appends under legacy `## Lecciones aprendidas (Kadvora Hub)` without creating duplicate header
+    agents_md = proj_dir / "AGENTS.md"
+    agents_md.write_text("# Legacy Project\n\n## Lecciones aprendidas (Kadvora Hub)\n\n- Old rule.\n", encoding="utf-8")
+    lesson = db.create_lesson(
+        project_id=proj["id"],
+        title="Avoid shell in readonly",
+        root_cause="Auto-denied",
+        rule_snippet="- Never run shell commands in readonly audits.",
+    )
+    res_apply = client.post(f"/api/lessons/{lesson['id']}/apply")
+    assert res_apply.status_code == 200
+    updated_agents = agents_md.read_text(encoding="utf-8")
+    assert "## Lecciones aprendidas (Kadvora Hub)" in updated_agents
+    assert "## Lessons Learned (Kadvora Hub)" not in updated_agents
+    assert "- Never run shell commands in readonly audits." in updated_agents
+
+    # 4. normalize_task_title_for_matching strips both new English `Follow-up:` and legacy Spanish `Continuación:`
+    assert normalize_task_title_for_matching("Follow-up: Audit API routes") == "audit api routes"
+    assert normalize_task_title_for_matching("Continuación: Audit API routes") == "audit api routes"
+    assert normalize_task_title_for_matching("Retry: Follow-up: Audit API routes") == "audit api routes"
+
+    # 5. Builtin Kanban columns & templates are seeded in clean English
+    cols = db.list_kanban_columns(proj["id"])
+    col_by_slug = {c["slug"]: c for c in cols}
+    assert col_by_slug["queued"]["title"] == "Queued / Plan"
+    assert col_by_slug["done"]["title"] == "Done"
+    assert col_by_slug["done"]["created_by"] == "System"
+    templates = db.list_templates()
+    tpl_ids = {t["id"]: t for t in templates}
+    assert tpl_ids["tpl_fullstack_feature"]["name"] == "Full-Stack Feature Pipeline"
+
 

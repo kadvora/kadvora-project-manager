@@ -217,7 +217,7 @@ export function Office2D({
   );
 
   // Resident Director presence: show your active main orchestrator (agy/codex/claude/opencode)
-  // seated in Despacho Director whenever no delegated worker occupies DIRECTOR_SLOT
+  // seated in Director Office whenever no delegated worker occupies DIRECTOR_SLOT
   const residentDirector = useMemo(() => {
     if (hasDelegatedDirector) return null;
     const preferredOrder = ["agy", "codex", "claude", "opencode"];
@@ -641,7 +641,7 @@ export function Office2D({
                 onClickHotspot={handleClickHotspot}
               />
 
-              {/* Resident live Director (your active orchestrator chat) seated in Despacho Director */}
+              {/* Resident live Director (your active orchestrator chat) seated in Director Office */}
               {residentDirector && (
                 <g
                   transform={`translate(${DIRECTOR_SLOT.x}, ${DIRECTOR_SLOT.y})`}
@@ -719,14 +719,14 @@ export function Office2D({
                   );
                 })}
 
-              {/* Roaming, interactive animated Office Cat in Zona Café */}
+              {/* Roaming, interactive animated Office Cat in Café Zone */}
               <OfficeCat />
             </svg>
           </div>
 
           {/* Interactive Hotspot Buttons & Overflow Badges (Room Title Plaques are scale-locked inside SVG!) */}
           <div className="pointer-events-none absolute inset-0 z-10">
-            {/* ROOM 1: DESPACHO DIRECTOR */}
+            {/* ROOM 1: DIRECTOR OFFICE */}
             {extraDirectorRunsCount > 0 && (
               <button
                 type="button"
@@ -763,7 +763,7 @@ export function Office2D({
               {t("office.hotspot.lessons")}
             </button>
 
-            {/* ROOM 2: SALA DE REUNIONES */}
+            {/* ROOM 2: MEETING ROOM */}
             <button
               type="button"
               onMouseEnter={() => handleEnterHotspot("contracts")}
@@ -778,7 +778,7 @@ export function Office2D({
               {t("office.hotspot.boardAndChat")}
             </button>
 
-            {/* ROOM 3: SEGURIDAD · SOC */}
+            {/* ROOM 3: SECURITY · SOC */}
             {extraSecurityRunsCount > 0 && (
               <button
                 type="button"
@@ -806,7 +806,7 @@ export function Office2D({
               {t("office.hotspot.securityAudit")}
             </button>
 
-            {/* ROOM 4: CONTABILIDAD */}
+            {/* ROOM 4: ACCOUNTING */}
             <button
               type="button"
               onMouseEnter={() => handleEnterHotspot("accounting")}
@@ -821,7 +821,7 @@ export function Office2D({
               {t("office.hotspot.accountingQuotas")}
             </button>
 
-            {/* ROOM 5: ZONA DE DESARROLLO */}
+            {/* ROOM 5: DEVELOPMENT ZONE */}
             {hiddenActiveCount > 0 && (
               <button
                 type="button"
@@ -867,7 +867,7 @@ export function Office2D({
               )}
             </button>
 
-            {/* ROOM 7: RRHH */}
+            {/* ROOM 7: HR */}
             <button
               type="button"
               onMouseEnter={() => handleEnterHotspot("hr")}
@@ -882,7 +882,7 @@ export function Office2D({
               {t("office.hotspot.hrHire")}
             </button>
 
-            {/* ROOM 8: ZONA CAFÉ */}
+            {/* ROOM 8: CAFÉ ZONE */}
             {hiddenLoungeCount > 0 && (
               <button
                 type="button"
@@ -1135,7 +1135,7 @@ export function Office2D({
         </div>
       )}
 
-      {/* Bottom clickable full cards (up to 8 recent runs, incl. those grouped into Zona Café history) */}
+      {/* Bottom clickable full cards (up to 8 recent runs, incl. those grouped into Café Zone history) */}
       {cardRuns.length > 0 && (
         <div className="mx-auto grid max-w-[1540px] grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
           {cardRuns.map((run) => {
@@ -1240,7 +1240,7 @@ export function Office2D({
         </div>
       )}
 
-      {/* Interactive Office Pop-Up Modal (5 hotspots incl. RRHH) */}
+      {/* Interactive Office Pop-Up Modal (hotspots incl. HR) */}
       <OfficePopupModal
         hotspot={activeHotspot}
         projectId={activeProjectId}

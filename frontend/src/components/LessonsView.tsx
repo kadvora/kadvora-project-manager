@@ -128,8 +128,8 @@ export function LessonsView({ projectId, refreshKey, onOpenRunById }: LessonsVie
   const pageLessons = filteredLessons.slice(pageStart, pageEnd);
   const pageSlots = buildPaginationSlots(safePage, totalPages);
 
-  // Reserva la altura de la lista (la página más alta vista con tarjetas colapsadas) para que la
-  // última página, con menos tarjetas, no encoja el contenedor ni desplace la barra de paginación.
+  // Reserve list height (tallest page seen with collapsed cards) so that a shorter
+  // final page does not shrink the container or shift the pagination bar.
   const hasExpandedOnPage = pageLessons.some((l) => expandedIds.has(l.id));
   const confirmingOnPage = pageLessons.some((l) => l.id === confirmTarget?.id);
   const { ref: listRef, minHeight: listMinHeight } = useReservedListHeight(
@@ -542,7 +542,7 @@ export function LessonsView({ projectId, refreshKey, onOpenRunById }: LessonsVie
             })}
           </div>
 
-          {/* Pagination Bar: sticky + ancho acotado => posición predecible en cualquier página */}
+          {/* Pagination Bar: sticky + bounded width => predictable position on any page */}
           <nav
             aria-label={t("lessons.paginationAria")}
             className="ui-card sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl px-4 py-2.5 text-xs"

@@ -868,14 +868,14 @@ const state: {
     },
   ],
   kanbanColumns: [
-    { id: "col_acme_q", project_id: "prj_acme", slug: "queued", title: "En cola", subtitle: "Esperando turno", color: "slate", position: 10, is_system: true, created_by: "Sistema", created_at: isoAgo(1440) },
-    { id: "col_acme_r", project_id: "prj_acme", slug: "running", title: "Trabajando", subtitle: "En ejecución", color: "sky", position: 20, is_system: true, created_by: "Sistema", created_at: isoAgo(1440) },
-    { id: "col_acme_a", project_id: "prj_acme", slug: "attention", title: "Error / Revisar", subtitle: "Requiere atención", color: "rose", position: 30, is_system: true, created_by: "Sistema", created_at: isoAgo(1440) },
-    { id: "col_acme_d", project_id: "prj_acme", slug: "done", title: "Completado", subtitle: "Listo para revisar o mergear", color: "emerald", position: 40, is_system: true, created_by: "Sistema", created_at: isoAgo(1440) },
-    { id: "col_pulse_q", project_id: "prj_pulse", slug: "queued", title: "En cola", subtitle: "Esperando turno", color: "slate", position: 10, is_system: true, created_by: "Sistema", created_at: isoAgo(2880) },
-    { id: "col_pulse_r", project_id: "prj_pulse", slug: "running", title: "Trabajando", subtitle: "En ejecución", color: "sky", position: 20, is_system: true, created_by: "Sistema", created_at: isoAgo(2880) },
-    { id: "col_pulse_a", project_id: "prj_pulse", slug: "attention", title: "Error / Revisar", subtitle: "Requiere atención", color: "rose", position: 30, is_system: true, created_by: "Sistema", created_at: isoAgo(2880) },
-    { id: "col_pulse_d", project_id: "prj_pulse", slug: "done", title: "Completado", subtitle: "Listo para revisar o mergear", color: "emerald", position: 40, is_system: true, created_by: "Sistema", created_at: isoAgo(2880) },
+    { id: "col_acme_q", project_id: "prj_acme", slug: "queued", title: "Queued", subtitle: "Waiting for turn", color: "slate", position: 10, is_system: true, created_by: "System", created_at: isoAgo(1440) },
+    { id: "col_acme_r", project_id: "prj_acme", slug: "running", title: "Running", subtitle: "In progress", color: "sky", position: 20, is_system: true, created_by: "System", created_at: isoAgo(1440) },
+    { id: "col_acme_a", project_id: "prj_acme", slug: "attention", title: "Attention / Review", subtitle: "Needs review", color: "rose", position: 30, is_system: true, created_by: "System", created_at: isoAgo(1440) },
+    { id: "col_acme_d", project_id: "prj_acme", slug: "done", title: "Done", subtitle: "Ready to review or merge", color: "emerald", position: 40, is_system: true, created_by: "System", created_at: isoAgo(1440) },
+    { id: "col_pulse_q", project_id: "prj_pulse", slug: "queued", title: "Queued", subtitle: "Waiting for turn", color: "slate", position: 10, is_system: true, created_by: "System", created_at: isoAgo(2880) },
+    { id: "col_pulse_r", project_id: "prj_pulse", slug: "running", title: "Running", subtitle: "In progress", color: "sky", position: 20, is_system: true, created_by: "System", created_at: isoAgo(2880) },
+    { id: "col_pulse_a", project_id: "prj_pulse", slug: "attention", title: "Attention / Review", subtitle: "Needs review", color: "rose", position: 30, is_system: true, created_by: "System", created_at: isoAgo(2880) },
+    { id: "col_pulse_d", project_id: "prj_pulse", slug: "done", title: "Done", subtitle: "Ready to review or merge", color: "emerald", position: 40, is_system: true, created_by: "System", created_at: isoAgo(2880) },
   ],
   lessons: [
     {
@@ -1635,7 +1635,7 @@ export const demoApi = {
     const followTitle =
       run.task_title.startsWith("Continuación:") || run.task_title.startsWith("Follow-up:")
         ? run.task_title
-        : `Continuación: ${run.task_title}`;
+        : `Follow-up: ${run.task_title}`;
     const nextTurn: RunRecord = {
       ...run,
       id: newId,

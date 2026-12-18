@@ -379,7 +379,7 @@ export function RosterView({ rosterData, onUpdated }: RosterViewProps) {
         )}
       </div>
 
-      {/* Inline "+ Añadir API" composer for any custom OpenAI-compatible provider */}
+      {/* Inline "+ Add API" composer for any custom OpenAI-compatible provider */}
       {addingApi && (
         <form
           onSubmit={handleAddApiProvider}

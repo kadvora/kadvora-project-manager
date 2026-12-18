@@ -181,7 +181,7 @@ class AgyDriver(BaseDriver):
 
         if ev_type in {"init", "session", "start"}:
             model_info = _first_str(inner, "model") or _first_str(obj, "model")
-            title = f"Sesión Antigravity iniciada ({model_info})" if model_info else "Sesión Antigravity iniciada"
+            title = f"Antigravity session started ({model_info})" if model_info else "Antigravity session started"
             events.append(
                 ParsedEvent(
                     kind="status",
@@ -197,7 +197,7 @@ class AgyDriver(BaseDriver):
             events.append(
                 ParsedEvent(
                     kind="thinking",
-                    title="Razonando",
+                    title="Thinking",
                     payload={"text": text[:600]},
                     session_id=session_id,
                 )
@@ -216,7 +216,7 @@ class AgyDriver(BaseDriver):
                 events.append(
                     ParsedEvent(
                         kind="thinking",
-                        title="Razonando",
+                        title="Thinking",
                         payload={"text": text[:600]},
                         session_id=session_id,
                     )
@@ -240,7 +240,7 @@ class AgyDriver(BaseDriver):
             if tool_name:
                 kind = "subagent_spawn" if tool_name in SUBAGENT_TOOLS else "tool_call"
                 title = (
-                    f"Lanzó subagente ({tool_name})"
+                    f"Spawned subagent ({tool_name})"
                     if kind == "subagent_spawn"
                     else f"Tool: {tool_name}"
                 )
@@ -259,7 +259,7 @@ class AgyDriver(BaseDriver):
                 events.append(
                     ParsedEvent(
                         kind="text",
-                        title="Respuesta",
+                        title="Response",
                         text_delta=text_delta,
                         session_id=session_id,
                         **usage,
@@ -269,7 +269,7 @@ class AgyDriver(BaseDriver):
 
             step_msg = (
                 _first_str(src, "status", "message", "summary", "step", "step_type")
-                or "Actualización"
+                or "Update"
             )
             events.append(
                 ParsedEvent(kind="status", title=step_msg[:120], session_id=session_id, payload=src, **usage)
@@ -283,7 +283,7 @@ class AgyDriver(BaseDriver):
             events.append(
                 ParsedEvent(
                     kind="error" if is_err else "tool_result",
-                    title=f"Resultado: {tool_name}",
+                    title=f"Result: {tool_name}",
                     is_error=is_err,
                     session_id=session_id,
                     payload={"tool": tool_name, "error": src.get("error")},
@@ -298,14 +298,14 @@ class AgyDriver(BaseDriver):
                 events.append(
                     ParsedEvent(
                         kind="text",
-                        title="Respuesta",
+                        title="Response",
                         text_delta=text,
                         session_id=session_id,
                         **usage,
                     )
                 )
             elif usage:
-                events.append(ParsedEvent(kind="metrics", title="Uso actualizado", session_id=session_id, **usage))
+                events.append(ParsedEvent(kind="metrics", title="Usage updated", session_id=session_id, **usage))
             return events
 
         if ev_type in {"result", "done", "complete", "completed", "final"}:
@@ -317,7 +317,7 @@ class AgyDriver(BaseDriver):
             events.append(
                 ParsedEvent(
                     kind="error" if is_err else "done",
-                    title="Error en Antigravity" if is_err else "Completado",
+                    title="Antigravity error" if is_err else "Completed",
                     final_summary=resp,
                     session_id=session_id,
                     is_error=is_err,
@@ -348,7 +348,7 @@ class AgyDriver(BaseDriver):
             events.append(
                 ParsedEvent(
                     kind="text" if text else "metrics",
-                    title=ev_type or "evento",
+                    title=ev_type or "event",
                     text_delta=text,
                     session_id=session_id,
                     payload=src,

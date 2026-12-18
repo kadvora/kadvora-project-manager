@@ -101,7 +101,7 @@ def test_api_full_lifecycle_usage_postmortem_lessons_and_sse(tmp_path: Path, mon
     apply_res = client.post(f"/api/lessons/{lesson_id}/apply")
     assert apply_res.status_code == 200
     agents_text = (project_dir / "AGENTS.md").read_text(encoding="utf-8")
-    assert "Lecciones aprendidas" in agents_text
+    assert "Lessons Learned" in agents_text
     assert "TypeError" in agents_text
 
     # 4. Mission tree + messages + board

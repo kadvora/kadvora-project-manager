@@ -81,7 +81,7 @@ describe("Director Quick Bar deterministic local triage", () => {
     makeProvider({ id: "codex", kind: "cli", available: false, default_model: "gpt-6.3-astra" }),
   ];
 
-  it("routes Security SOC audits to security + readonly automatically (ES & EN, incl. auth+JWT & secretos)", () => {
+  it("routes Security SOC audits to security + readonly automatically (ES & EN, incl. auth+JWT & secrets)", () => {
     const es = triageDirectorPrompt("Por favor audita seguridad OWASP y posibles fugas de secretos en auth", providers);
     assert.equal(es.roleName, "security");
     assert.equal(es.isolation, "readonly");

@@ -15,15 +15,15 @@ from .config import CLI_BINARIES, get_repo_root
 MARKER_START = "<!-- KADVORA-PM:START -->"
 MARKER_END = "<!-- KADVORA-PM:END -->"
 
-BASE_MANAGED_LINES = """## Orquestación Multi-CLI (`pm` — Kadvora Project Manager)
+BASE_MANAGED_LINES = """## Multi-CLI Orchestration (`pm` — Kadvora Project Manager)
 
-Tienes instalado el despachador local `pm` (dashboard en `http://127.0.0.1:4310`).
-- Al arrancar un proyecto nuevo o una feature mediana/grande, consulta `pm roster --json` para ver qué proveedores y modelos están activos hoy (no asumas suscripciones fijas) y sigue la skill `kadvora-orchestrator`.
-- **No delegues** cambios pequeños (1–3 archivos); **sí delega** con `pm delegate` módulos paralelos (`--isolation worktree`), tareas mecánicas a modelos rápidos/económicos o revisiones cruzadas con otro proveedor (`--isolation readonly`).
-- Si un especialista ya trabajó un módulo, continúa su sesión con `pm resume <run_id> "<seguimiento>"` para reutilizar contexto y caché.
-- **Visibilidad en vivo (Director / Infra / Subagentes nativos):** si ejecutas fases directas de infraestructura/setup (Docker, builds, migraciones) o lanzas subagentes nativos (`invoke_subagent`), regístralos en el panel con las herramientas MCP `register_external_run` / `update_external_run` / `complete_external_run` (o `pm activity start|update|done`) para que aparezcan en el Kanban y en la Oficina 2D.
-- Comparte acuerdos técnicos con `pm board set`, coordina bloqueos con `pm msg send`, ajusta autonomía del proyecto con `pm project autonomy` y gestiona columnas del tablero Kanban con `pm kanban add` / `pm kanban move`.
-- **Cero fallos huérfanos en «Error / Revisar»:** al reintentar un worker fallido pasa siempre `--supersedes <failed_run_id>` (o `supersedes_run_id` en `delegate_task`) para auto-resolverlo al completar, y si ya fue cubierto o descartado ciérralo con `resolve_failed_run` / `pm resolve` (nunca muevas un fallo a `done`)."""
+You have the local `pm` dispatcher installed (dashboard at `http://127.0.0.1:4310`).
+- When starting a new project or a medium/large feature, check `pm roster --json` to see which providers and models are active today (never assume fixed subscriptions) and follow the `kadvora-orchestrator` skill.
+- **Do not delegate** small changes (1–3 files); **do delegate** with `pm delegate` parallel modules (`--isolation worktree`), mechanical tasks to fast/low-cost models, or cross-provider reviews (`--isolation readonly`).
+- When a specialist already worked on a module, continue their session with `pm resume <run_id> "<follow-up>"` to reuse context and prompt caching.
+- **Live visibility (Director / Infra / Native subagents):** when running direct infrastructure/setup phases (Docker, builds, migrations) or launching native subagents (`invoke_subagent`), register them in the dashboard via MCP tools `register_external_run` / `update_external_run` / `complete_external_run` (or `pm activity start|update|done`) so they appear on the Kanban board and 2D Office.
+- Share technical agreements with `pm board set`, coordinate blockers with `pm msg send`, adjust project autonomy with `pm project autonomy`, and manage Kanban columns with `pm kanban add` / `pm kanban move`.
+- **Zero orphan failures in «Attention / Review»:** when retrying a failed worker always pass `--supersedes <failed_run_id>` (or `supersedes_run_id` in `delegate_task`) so it auto-resolves on completion, and if it was already covered or discarded close it with `resolve_failed_run` / `pm resolve` (never move a failure to `done`)."""
 
 
 def get_global_lessons_path(home_dir: Path | None = None) -> Path:
@@ -39,7 +39,7 @@ def append_global_lesson(rule_snippet: str, home_dir: Path | None = None) -> Pat
     snippet = rule_snippet.strip()
     if snippet and snippet not in existing:
         sep = "\n" if existing.endswith("\n") or not existing else "\n"
-        prefix = existing if existing else "# Lecciones globales (Kadvora Agent Hub)\n\n"
+        prefix = existing if existing else "# Global Lessons (Kadvora Agent Hub)\n\n"
         path.write_text(f"{prefix.rstrip()}{sep}{snippet}\n", encoding="utf-8")
     return path
 
@@ -55,7 +55,7 @@ def build_managed_block(home_dir: Path | None = None) -> str:
                 if ln.strip() and not ln.strip().startswith("#")
             ]
             if lines:
-                extra = "\n\n### Lecciones globales activas (todas las oficinas)\n" + "\n".join(lines)
+                extra = "\n\n### Active Global Lessons (All Offices)\n" + "\n".join(lines)
         except OSError:
             extra = ""
     return f"{MARKER_START}\n{BASE_MANAGED_LINES}{extra}\n{MARKER_END}"
@@ -95,7 +95,7 @@ def _sync_instruction_file(path: Path, dry_run: bool, block: str) -> tuple[str, 
     existing = path.read_text(encoding="utf-8") if path.exists() else ""
     updated, status = _upsert_marked_block(existing, block)
     if dry_run:
-        return ("unchanged" if status == "unchanged" else "dry_run"), f"Se aplicaría: {status}"
+        return ("unchanged" if status == "unchanged" else "dry_run"), f"Would apply: {status}"
     if status != "unchanged":
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(updated, encoding="utf-8")
@@ -110,16 +110,16 @@ def _sync_skill_symlink(source_dir: Path, link_path: Path, dry_run: bool) -> tup
         except OSError:
             pass
         if dry_run:
-            return "dry_run", f"Actualizaría symlink -> {source_dir}"
+            return "dry_run", f"Would update symlink -> {source_dir}"
         link_path.unlink()
         link_path.symlink_to(source_dir, target_is_directory=True)
         return "updated", f"-> {source_dir}"
 
     if link_path.exists():
-        return "skipped", "Ya existe un directorio/archivo real (no sobrescrito por seguridad)"
+        return "skipped", "Real directory/file already exists (not overwritten for safety)"
 
     if dry_run:
-        return "dry_run", f"Crearía symlink -> {source_dir}"
+        return "dry_run", f"Would create symlink -> {source_dir}"
 
     link_path.parent.mkdir(parents=True, exist_ok=True)
     link_path.symlink_to(source_dir, target_is_directory=True)
@@ -137,7 +137,7 @@ def sync_all_clis(
     home = (home_dir or Path.home()).expanduser().resolve()
     skill_source = get_repo_root() / "skills" / "kadvora-orchestrator"
     if not skill_source.exists():
-        raise FileNotFoundError(f"No se encontró la skill fuente en {skill_source}")
+        raise FileNotFoundError(f"Source skill not found at {skill_source}")
 
     skills_to_sync: list[tuple[str, Path]] = [("kadvora-orchestrator", skill_source)]
     extra_dirs_raw = os.environ.get("KADVORA_PM_EXTRA_SKILLS_DIRS", "").strip()
@@ -196,7 +196,7 @@ def sync_all_clis(
                     kind="instructions",
                     path=str(instr_path),
                     status="skipped",
-                    detail="CLI no instalado (usa --all para prepararlo de antemano)",
+                    detail="CLI not installed (use --all to prepare it in advance)",
                 )
             )
             continue
@@ -257,7 +257,7 @@ def sync_all_clis(
         if agy_bin:
             if dry_run:
                 actions.append(
-                    SyncAction("agy", "mcp_server", f"{pm_bin} mcp", "dry_run", "Registraría MCP kadvora-pm")
+                    SyncAction("agy", "mcp_server", f"{pm_bin} mcp", "dry_run", "Would register kadvora-pm MCP")
                 )
             else:
                 try:
@@ -270,7 +270,7 @@ def sync_all_clis(
                     )
                     if chk.returncode == 0 and "kadvora-pm" in chk.stdout:
                         actions.append(
-                            SyncAction("agy", "mcp_server", f"{pm_bin} mcp", "unchanged", "kadvora-pm ya registrado")
+                            SyncAction("agy", "mcp_server", f"{pm_bin} mcp", "unchanged", "kadvora-pm already registered")
                         )
                     else:
                         add = subprocess.run(
@@ -282,7 +282,7 @@ def sync_all_clis(
                         )
                         if add.returncode == 0:
                             actions.append(
-                                SyncAction("agy", "mcp_server", f"{pm_bin} mcp", "created", "MCP kadvora-pm registrado en agy")
+                                SyncAction("agy", "mcp_server", f"{pm_bin} mcp", "created", "kadvora-pm MCP registered in agy")
                             )
                         else:
                             actions.append(
@@ -291,7 +291,7 @@ def sync_all_clis(
                                     "mcp_server",
                                     f"{pm_bin} mcp",
                                     "skipped",
-                                    (add.stderr or add.stdout or "No se pudo registrar MCP").strip()[:120],
+                                    (add.stderr or add.stdout or "Could not register MCP").strip()[:120],
                                 )
                             )
                 except (subprocess.SubprocessError, OSError) as exc:
@@ -322,7 +322,7 @@ def sync_all_clis(
                                 "mcp_server",
                                 str(oc_cfg_path),
                                 "unchanged",
-                                "kadvora-pm ya registrado en opencode.json",
+                                "kadvora-pm already registered in opencode.json",
                             )
                         )
                     elif dry_run:
@@ -332,7 +332,7 @@ def sync_all_clis(
                                 "mcp_server",
                                 str(oc_cfg_path),
                                 "dry_run",
-                                "Registraría MCP kadvora-pm en opencode.json",
+                                "Would register kadvora-pm MCP in opencode.json",
                             )
                         )
                     else:
@@ -347,7 +347,7 @@ def sync_all_clis(
                                 "mcp_server",
                                 str(oc_cfg_path),
                                 "created",
-                                "MCP kadvora-pm registrado en opencode.json",
+                                "kadvora-pm MCP registered in opencode.json",
                             )
                         )
         except (OSError, json.JSONDecodeError) as exc:

@@ -93,7 +93,7 @@ class ClaudeDriver(BaseDriver):
                         events.append(
                             ParsedEvent(
                                 kind="thinking",
-                                title="Razonando (Claude)",
+                                title="Thinking (Claude)",
                                 session_id=session_id,
                                 payload={"text": str(block.get("thinking") or "")[:600]},
                             )
@@ -104,7 +104,7 @@ class ClaudeDriver(BaseDriver):
                         events.append(
                             ParsedEvent(
                                 kind=kind,
-                                title=f"Lanzó subagente ({tname})" if kind == "subagent_spawn" else f"Tool: {tname}",
+                                title=f"Spawned subagent ({tname})" if kind == "subagent_spawn" else f"Tool: {tname}",
                                 session_id=session_id,
                                 payload={"tool": tname, "input": block.get("input", {})},
                             )
@@ -115,14 +115,14 @@ class ClaudeDriver(BaseDriver):
                             events.append(
                                 ParsedEvent(
                                     kind="text",
-                                    title="Respuesta Claude",
+                                    title="Claude response",
                                     text_delta=txt,
                                     session_id=session_id,
                                     **combined_usage,
                                 )
                             )
             elif combined_usage:
-                events.append(ParsedEvent(kind="metrics", title="Uso Claude", session_id=session_id, **combined_usage))
+                events.append(ParsedEvent(kind="metrics", title="Claude usage", session_id=session_id, **combined_usage))
             return events
 
         if ev_type == "result":
@@ -131,7 +131,7 @@ class ClaudeDriver(BaseDriver):
             events.append(
                 ParsedEvent(
                     kind="error" if is_err else "done",
-                    title="Error Claude Code" if is_err else "Completado (Claude Code)",
+                    title="Claude Code error" if is_err else "Completed (Claude Code)",
                     final_summary=result_txt,
                     is_error=is_err,
                     session_id=session_id,

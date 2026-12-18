@@ -7,7 +7,7 @@ interface HorizontalScrollRailProps {
   /** Fixed outer height class so columns stay completely stable and scroll vertically inside */
   heightClass?: string;
   hintText?: string;
-  /** Optional toolbar action rendered next to Left/Right buttons (e.g. "+ Nueva columna") */
+  /** Optional toolbar action rendered next to Left/Right buttons (e.g. "+ New column") */
   toolbarAction?: ReactNode;
 }
 

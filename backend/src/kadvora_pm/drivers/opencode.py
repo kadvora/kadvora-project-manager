@@ -50,7 +50,7 @@ class OpenCodeDriver(BaseDriver):
         usage = extract_usage_fields(part or obj)
 
         if ev_type == "step_start":
-            return [ParsedEvent(kind="status", title="Paso iniciado (OpenCode)", session_id=session_id, payload=obj)]
+            return [ParsedEvent(kind="status", title="Step started (OpenCode)", session_id=session_id, payload=obj)]
 
         if ev_type == "tool_use":
             tname = str(part.get("tool") or obj.get("tool") or "tool")
@@ -69,7 +69,7 @@ class OpenCodeDriver(BaseDriver):
                 return [
                     ParsedEvent(
                         kind="text",
-                        title="Respuesta OpenCode",
+                        title="OpenCode response",
                         text_delta=txt,
                         session_id=session_id,
                     )
@@ -79,7 +79,7 @@ class OpenCodeDriver(BaseDriver):
             return [
                 ParsedEvent(
                     kind="metrics",
-                    title="Paso finalizado (OpenCode)",
+                    title="Step finished (OpenCode)",
                     session_id=session_id,
                     payload=part,
                     **usage,
@@ -87,7 +87,7 @@ class OpenCodeDriver(BaseDriver):
             ]
 
         if ev_type == "error":
-            msg = str(obj.get("error") or obj.get("message") or "Error en OpenCode")
+            msg = str(obj.get("error") or obj.get("message") or "OpenCode error")
             return [ParsedEvent(kind="error", title=msg[:140], is_error=True, session_id=session_id, payload=obj)]
 
         return []

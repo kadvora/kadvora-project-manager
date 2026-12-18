@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS runs (
     parent_run_id TEXT,
     depth INTEGER NOT NULL DEFAULT 0,
     call_chain TEXT NOT NULL DEFAULT '',
-    caller_label TEXT NOT NULL DEFAULT 'Usuario',
+    caller_label TEXT NOT NULL DEFAULT 'User',
     role_name TEXT NOT NULL DEFAULT 'worker',
     provider TEXT NOT NULL,
     model TEXT NOT NULL DEFAULT '',
@@ -171,7 +171,7 @@ CREATE TABLE IF NOT EXISTS kanban_columns (
     color TEXT NOT NULL DEFAULT 'indigo',
     position INTEGER NOT NULL DEFAULT 35,
     is_system INTEGER NOT NULL DEFAULT 0,
-    created_by TEXT NOT NULL DEFAULT 'Sistema',
+    created_by TEXT NOT NULL DEFAULT 'System',
     created_at TEXT NOT NULL,
     UNIQUE(project_id, slug)
 );
@@ -203,18 +203,18 @@ INSERT OR IGNORE INTO hub_meta (key, int_val, text_val) VALUES ('db_epoch', 0, l
 BUILTIN_MISSION_TEMPLATES: list[dict[str, Any]] = [
     {
         "id": "tpl_fullstack_feature",
-        "name": "Feature Full-Stack Completa",
-        "description": "Arquitecto fija el contrato en la pizarra → Backend y Frontend desarrollan en paralelo en worktrees aislados → QA valida tests → Seguridad audita antes del merge.",
+        "name": "Full-Stack Feature Pipeline",
+        "description": "Architect pins the shared contract on the board → Backend and Frontend build in parallel in isolated worktrees → QA validates tests → Security audits before merge.",
         "category": "feature",
         "default_budget_usd": 3.0,
         "kanban_columns": [
-            {"title": "Revisión QA", "subtitle": "Tests y verificación", "color": "cyan"},
-            {"title": "Seguridad", "subtitle": "Auditoría previa a merge", "color": "rose"},
+            {"title": "QA Review", "subtitle": "Tests & verification", "color": "cyan"},
+            {"title": "Security", "subtitle": "Pre-merge audit", "color": "rose"},
         ],
         "board_agreements": [
             {
                 "key": "pipeline_policy",
-                "value": "Trabajar siempre en ramas agents/* aisladas. Publicar contratos antes de implementar y verificar tests antes de cerrar.",
+                "value": "Always work in isolated agents/* branches. Publish contracts before implementing and verify tests before closing.",
             }
         ],
         "steps": [
@@ -224,8 +224,8 @@ BUILTIN_MISSION_TEMPLATES: list[dict[str, Any]] = [
                 "model": "",
                 "isolation": "readonly",
                 "parallel_group": 1,
-                "task_title": "Diseño y contrato: {{goal}}",
-                "prompt_template": "Analiza el proyecto para implementar: {{goal}}. Diseña la arquitectura, identifica los archivos exactos a tocar y publica el contrato de datos/API en la pizarra compartida.",
+                "task_title": "Design & contract: {{goal}}",
+                "prompt_template": "Analyze the project to implement: {{goal}}. Design the architecture, identify the exact files to change, and publish the data/API contract on the shared mission board.",
             },
             {
                 "role_name": "backend",
@@ -234,7 +234,7 @@ BUILTIN_MISSION_TEMPLATES: list[dict[str, Any]] = [
                 "isolation": "worktree",
                 "parallel_group": 2,
                 "task_title": "Backend: {{goal}}",
-                "prompt_template": "Implementa la capa backend/API para: {{goal}} siguiendo los acuerdos de la pizarra. Añade tests unitarios y verifica lint/pytest.",
+                "prompt_template": "Implement the backend/API layer for: {{goal}} following the shared board agreements. Add unit tests and verify lint/pytest.",
             },
             {
                 "role_name": "frontend",
@@ -243,7 +243,7 @@ BUILTIN_MISSION_TEMPLATES: list[dict[str, Any]] = [
                 "isolation": "worktree",
                 "parallel_group": 2,
                 "task_title": "Frontend: {{goal}}",
-                "prompt_template": "Implementa la interfaz frontend para: {{goal}} siguiendo el contrato publicado. Ejecuta typecheck y build sin errores.",
+                "prompt_template": "Implement the frontend UI for: {{goal}} following the published contract. Run typecheck and build with zero errors.",
             },
             {
                 "role_name": "qa",
@@ -251,8 +251,8 @@ BUILTIN_MISSION_TEMPLATES: list[dict[str, Any]] = [
                 "model": "",
                 "isolation": "readonly",
                 "parallel_group": 3,
-                "task_title": "QA y regresión: {{goal}}",
-                "prompt_template": "Revisa el alcance de {{goal}}, detecta edge cases, comprueba la suite de tests y redacta el veredicto de calidad para merge.",
+                "task_title": "QA & regression: {{goal}}",
+                "prompt_template": "Review the scope of {{goal}}, uncover edge cases, verify the test suite, and write the quality verdict for merge.",
             },
             {
                 "role_name": "security",
@@ -260,19 +260,19 @@ BUILTIN_MISSION_TEMPLATES: list[dict[str, Any]] = [
                 "model": "",
                 "isolation": "readonly",
                 "parallel_group": 3,
-                "task_title": "Auditoría Seguridad: {{goal}}",
-                "prompt_template": "Audita en solo lectura los riesgos de seguridad (OWASP, autenticación, validación de entradas y secretos) para: {{goal}}.",
+                "task_title": "Security audit: {{goal}}",
+                "prompt_template": "Audit security risks in read-only mode (OWASP, authentication, input validation, and secrets) for: {{goal}}.",
             },
         ],
     },
     {
         "id": "tpl_security_qa_audit",
-        "name": "Auditoría Cruzada (Seguridad + QA)",
-        "description": "Dos especialistas en paralelo y solo lectura: Seguridad revisa vulnerabilidades y secretos mientras QA analiza tests, rendimiento y deuda técnica.",
+        "name": "Cross-Audit (Security + QA)",
+        "description": "Two read-only specialists in parallel: Security audits vulnerabilities and secrets while QA reviews test coverage, performance, and technical debt.",
         "category": "audit",
         "default_budget_usd": 1.5,
         "kanban_columns": [
-            {"title": "Hallazgos", "subtitle": "Priorizar fixes", "color": "amber"},
+            {"title": "Findings", "subtitle": "Prioritize fixes", "color": "amber"},
         ],
         "board_agreements": [],
         "steps": [
@@ -282,8 +282,8 @@ BUILTIN_MISSION_TEMPLATES: list[dict[str, Any]] = [
                 "model": "",
                 "isolation": "readonly",
                 "parallel_group": 1,
-                "task_title": "Auditoría Seguridad: {{goal}}",
-                "prompt_template": "Realiza una auditoría de seguridad en solo lectura centrada en: {{goal}}. Prioriza hallazgos (Crítica/Alta/Media) con archivo y línea exacta.",
+                "task_title": "Security audit: {{goal}}",
+                "prompt_template": "Perform a read-only security audit focused on: {{goal}}. Prioritize findings (Critical/High/Medium) with exact file and line references.",
             },
             {
                 "role_name": "qa",
@@ -291,15 +291,15 @@ BUILTIN_MISSION_TEMPLATES: list[dict[str, Any]] = [
                 "model": "",
                 "isolation": "readonly",
                 "parallel_group": 1,
-                "task_title": "Auditoría QA y Rendimiento: {{goal}}",
-                "prompt_template": "Revisa en solo lectura cobertura de tests, condiciones de carrera, rendimiento y deuda técnica alrededor de: {{goal}}.",
+                "task_title": "QA & performance audit: {{goal}}",
+                "prompt_template": "Review test coverage, race conditions, performance, and technical debt in read-only mode around: {{goal}}.",
             },
         ],
     },
     {
         "id": "tpl_bugfix_regression",
-        "name": "Bugfix Rápido + Test de Regresión",
-        "description": "Un desarrollador diagnostica y corrige en worktree aislado, seguido de QA validando que el bug no pueda volver a producirse.",
+        "name": "Quick Bugfix + Regression Test",
+        "description": "A developer diagnoses and fixes the issue in an isolated worktree, followed by QA verifying that the bug cannot regress.",
         "category": "bugfix",
         "default_budget_usd": 1.0,
         "kanban_columns": [],
@@ -311,8 +311,8 @@ BUILTIN_MISSION_TEMPLATES: list[dict[str, Any]] = [
                 "model": "",
                 "isolation": "worktree",
                 "parallel_group": 1,
-                "task_title": "Corregir bug: {{goal}}",
-                "prompt_template": "Diagnostica la causa raíz de: {{goal}}. Aplica un arreglo mínimo y seguro con test de regresión en tu worktree.",
+                "task_title": "Fix bug: {{goal}}",
+                "prompt_template": "Diagnose the root cause of: {{goal}}. Apply a minimal, safe fix with a regression test in your worktree.",
             },
             {
                 "role_name": "qa",
@@ -320,8 +320,8 @@ BUILTIN_MISSION_TEMPLATES: list[dict[str, Any]] = [
                 "model": "",
                 "isolation": "readonly",
                 "parallel_group": 2,
-                "task_title": "Verificar fix: {{goal}}",
-                "prompt_template": "Comprueba que la corrección para '{{goal}}' cubre casos límite y no introduce regresiones.",
+                "task_title": "Verify fix: {{goal}}",
+                "prompt_template": "Verify that the fix for '{{goal}}' covers edge cases and introduces no regressions.",
             },
         ],
     },
@@ -330,32 +330,32 @@ BUILTIN_MISSION_TEMPLATES: list[dict[str, Any]] = [
 DEFAULT_KANBAN_COLUMNS: list[dict[str, Any]] = [
     {
         "slug": "queued",
-        "title": "En cola / Plan",
-        "subtitle": "Esperando turno",
+        "title": "Queued / Plan",
+        "subtitle": "Waiting for turn",
         "color": "slate",
         "position": 10,
         "is_system": 1,
     },
     {
         "slug": "running",
-        "title": "Trabajando",
-        "subtitle": "En ejecución ahora",
+        "title": "Working",
+        "subtitle": "Running now",
         "color": "sky",
         "position": 20,
         "is_system": 1,
     },
     {
         "slug": "attention",
-        "title": "Error / Revisar",
-        "subtitle": "Requiere Post-Mortem",
+        "title": "Attention / Review",
+        "subtitle": "Needs Post-Mortem",
         "color": "rose",
         "position": 30,
         "is_system": 1,
     },
     {
         "slug": "done",
-        "title": "Completado",
-        "subtitle": "Listo para revisar / Merge",
+        "title": "Done",
+        "subtitle": "Ready to review / Merge",
         "color": "emerald",
         "position": 40,
         "is_system": 1,
@@ -403,7 +403,7 @@ def normalize_task_title_for_matching(title: str) -> str:
     # Strip common retry/continuation prefixes repeatedly
     while True:
         updated = re.sub(
-            r"^(reintento|retry|continuaci[oó]n|re-?lanzamiento|relaunch)\s*[:\-–—]\s*",
+            r"^(reintento|retry|continuaci[oó]n|follow-?up|re-?lanzamiento|relaunch)\s*[:\-–—]\s*",
             "",
             clean,
             flags=re.IGNORECASE,
@@ -626,7 +626,7 @@ class HubDB:
                 UPDATE runs
                 SET resolution_status = 'superseded',
                     resolution_note = CASE
-                        WHEN resolution_note = '' THEN 'Migrado desde columna legacy done (fallo cerrado previamente).'
+                        WHEN resolution_note = '' THEN 'Migrated from legacy done column (previously closed failure).'
                         ELSE resolution_note
                     END,
                     kanban_column = NULL,
@@ -794,27 +794,27 @@ class HubDB:
         if name is not None:
             clean_name = name.strip()
             if not clean_name or len(clean_name) > 80:
-                raise ValueError("El nombre del proyecto debe tener entre 1 y 80 caracteres.")
+                raise ValueError("Project name must be between 1 and 80 characters.")
             updates["name"] = clean_name
         if icon is not None:
             clean_icon = icon.strip().lower()
             if clean_icon and clean_icon not in ALLOWED_PROJECT_ICONS:
                 raise ValueError(
-                    f"Icono de proyecto inválido '{icon}'. Usa uno del catálogo permitido o cadena vacía para automático."
+                    f"Invalid project icon '{icon}'. Use one from the allowed catalog or an empty string for automatic."
                 )
             updates["icon"] = clean_icon
         if color is not None:
             clean_color = color.strip().lower()
             if clean_color and clean_color not in ALLOWED_PROJECT_COLORS:
                 raise ValueError(
-                    f"Color de proyecto inválido '{color}'. Usa: {', '.join(sorted(ALLOWED_PROJECT_COLORS))} o vacío."
+                    f"Invalid project color '{color}'. Use: {', '.join(sorted(ALLOWED_PROJECT_COLORS))} or empty."
                 )
             updates["color"] = clean_color
         if autonomy_profile is not None:
             clean = (autonomy_profile or "").strip().lower()
             if clean not in ALLOWED_AUTONOMY_PROFILES:
                 raise ValueError(
-                    f"Perfil de autonomía inválido '{autonomy_profile}'. Usa: {', '.join(sorted(ALLOWED_AUTONOMY_PROFILES))}."
+                    f"Invalid autonomy profile '{autonomy_profile}'. Use: {', '.join(sorted(ALLOWED_AUTONOMY_PROFILES))}."
                 )
             updates["autonomy_profile"] = clean
         if auto_retry_on_recoverable_failure is not None:
@@ -823,7 +823,7 @@ class HubDB:
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
             if not row:
-                raise KeyError(f"Proyecto no encontrado: {project_id}")
+                raise KeyError(f"Project not found: {project_id}")
             if updates:
                 updates["last_seen_at"] = utc_now()
                 assignments = ", ".join(f"{k} = ?" for k in updates)
@@ -842,7 +842,7 @@ class HubDB:
                 """
                 INSERT OR IGNORE INTO kanban_columns
                 (id, project_id, slug, title, subtitle, color, position, is_system, created_by, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Sistema', ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'System', ?)
                 """,
                 (
                     short_id("kcol_"),
@@ -892,7 +892,7 @@ class HubDB:
             "parent_run_id": data.get("parent_run_id"),
             "depth": int(data.get("depth", 0)),
             "call_chain": str(data.get("call_chain", "")),
-            "caller_label": str(data.get("caller_label", "Usuario")),
+            "caller_label": str(data.get("caller_label", "User")),
             "role_name": str(data.get("role_name", "worker")),
             "provider": str(data["provider"]),
             "model": str(data.get("model", "")),
@@ -1125,7 +1125,7 @@ class HubDB:
                 return self._hydrate_run(row), False
             if curr_status not in ACTIVE_RUN_STATUSES_SET:
                 raise ValueError(
-                    f"No se puede detener el run {run_id}: ya está en estado terminal '{curr_status}'."
+                    f"Cannot stop run {run_id}: already in terminal status '{curr_status}'."
                 )
             conn.execute(
                 """
@@ -1313,25 +1313,25 @@ class HubDB:
         - already has an active (`running`/`queued`) or completed (`done`) substitute.
         """
         now_iso = utc_now()
-        note = f"Reintento en curso: {retry_run_id}"
+        note = f"Retry in progress: {retry_run_id}"
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (target_run_id,)).fetchone()
             if not row:
                 if strict:
-                    raise KeyError(f"Run no encontrado: {target_run_id}")
+                    raise KeyError(f"Run not found: {target_run_id}")
                 return None
             if row["status"] not in {"failed", "killed"}:
                 if strict:
                     raise ValueError(
-                        f"El run {target_run_id} está en estado '{row['status']}' y no puede reclamarse como reintento."
+                        f"Run {target_run_id} has status '{row['status']}' and cannot be claimed for retry."
                     )
                 return self._hydrate_run(row)
             if row["resolution_status"] in FINAL_RESOLUTION_STATUSES:
                 if strict:
                     raise ValueError(
-                        f"El run {target_run_id} ya fue cerrado como '{row['resolution_status']}' "
-                        f"(sustituto: {row['superseded_by_run_id'] or 'ninguno'})."
+                        f"Run {target_run_id} was already closed as '{row['resolution_status']}' "
+                        f"(substitute: {row['superseded_by_run_id'] or 'none'})."
                     )
                 return self._hydrate_run(row)
             cur = conn.execute(
@@ -1363,7 +1363,7 @@ class HubDB:
                 if strict:
                     existing_sub = row["superseded_by_run_id"]
                     raise ValueError(
-                        f"Ya existe un sustituto activo o completado ({existing_sub}) para {target_run_id}."
+                        f"An active or completed substitute ({existing_sub}) already exists for {target_run_id}."
                     )
                 return self._hydrate_run(row)
             self._bump_revision(conn)
@@ -1371,7 +1371,7 @@ class HubDB:
         self.append_event(
             target_run_id,
             "status",
-            f"Reintento lanzado ({retry_run_id})",
+            f"Retry launched ({retry_run_id})",
             {"retry_run_id": retry_run_id, "resolution_status": "retried"},
         )
         return self.get_run(target_run_id) or (self._hydrate_run(updated) if updated else None)
@@ -1571,7 +1571,7 @@ class HubDB:
             tree_cnt = int(cnt_row["cnt"]) if cnt_row else 0
             if tree_cnt >= max_runs_per_tree:
                 raise AdmissionConflictError(
-                    f"Límite anti-bucle: la misión {root_run_id} ya alcanzó max_runs_per_tree={max_runs_per_tree}."
+                    f"Anti-loop limit: mission {root_run_id} already reached max_runs_per_tree={max_runs_per_tree}."
                 )
 
             # 2. Anti-duplicate active task check
@@ -1595,9 +1595,9 @@ class HubDB:
                 ).fetchall():
                     if normalize_task_title_for_matching(str(drow["task_title"] or "")) == norm_title:
                         raise AdmissionConflictError(
-                            f"Ya existe un run activo ({drow['id']}) ejecutando esta misma tarea "
-                            f"({data.get('role_name', 'worker')} · '{drow['task_title']}'). Si está atascado, relanza con "
-                            f"`--supersedes {drow['id']}` para detenerlo y sustituirlo automáticamente sin duplicar trabajo."
+                            f"An active run ({drow['id']}) is already executing this same task "
+                            f"({data.get('role_name', 'worker')} · '{drow['task_title']}'). If it is stuck, relaunch with "
+                            f"`--supersedes {drow['id']}` to stop and replace it automatically without duplicating work."
                         )
 
             # 3. Concurrent `inplace` protection
@@ -1620,26 +1620,26 @@ class HubDB:
                 ).fetchone()
                 if inp_row:
                     raise AdmissionConflictError(
-                        f"Ya hay un agente activo ({inp_row['id']}) editando en modo `inplace` en este proyecto. "
-                        f"Usa `--isolation worktree` o sustitúyelo con `--supersedes {inp_row['id']}`."
+                        f"An active agent ({inp_row['id']}) is already editing this project in `inplace` mode. "
+                        f"Use `--isolation worktree` or supersede it with `--supersedes {inp_row['id']}`."
                     )
 
             # 4. Multi-turn resume safety (covers readonly, inplace, and worktree atomically)
             if resume_run_id:
                 prev = conn.execute("SELECT * FROM runs WHERE id = ?", (resume_run_id,)).fetchone()
                 if not prev:
-                    raise ValueError(f"No existe el run '{resume_run_id}' para reanudar.")
+                    raise ValueError(f"Run '{resume_run_id}' does not exist for resuming.")
                 if prev["status"] in ACTIVE_RUN_STATUSES_SET:
                     raise AdmissionConflictError(
-                        f"El run '{resume_run_id}' sigue activo ({prev['status']}). "
-                        "Detenlo primero o sustitúyelo con `--supersedes` en lugar de reanudarlo en paralelo."
+                        f"Run '{resume_run_id}' is still active ({prev['status']}). "
+                        "Stop it first or supersede it with `--supersedes` instead of resuming in parallel."
                     )
                 if prev["resolution_status"] in FINAL_RESOLUTION_STATUSES:
                     sub_id = prev["superseded_by_run_id"]
-                    hint = f" Continúa desde el run sustituto '{sub_id}'." if sub_id else ""
+                    hint = f" Continue from substitute run '{sub_id}'." if sub_id else ""
                     raise AdmissionConflictError(
-                        f"No se puede reanudar el run '{resume_run_id}' porque ya fue cerrado como "
-                        f"'{prev['resolution_status']}'. Reanudarlo ejecutaría trabajo duplicado.{hint}"
+                        f"Cannot resume run '{resume_run_id}' because it was already closed as "
+                        f"'{prev['resolution_status']}'. Resuming it would duplicate work.{hint}"
                     )
                 if prev["superseded_by_run_id"]:
                     sub_row = conn.execute(
@@ -1648,8 +1648,8 @@ class HubDB:
                     ).fetchone()
                     if sub_row and sub_row["status"] in (ACTIVE_RUN_STATUSES_SET | {"done"}):
                         raise AdmissionConflictError(
-                            f"No se puede reanudar '{resume_run_id}': ya existe un sustituto "
-                            f"'{prev['superseded_by_run_id']}' en estado '{sub_row['status']}'."
+                            f"Cannot resume '{resume_run_id}': substitute "
+                            f"'{prev['superseded_by_run_id']}' already exists with status '{sub_row['status']}'."
                         )
                 # Prevent double-resume AND illegal multi-turn thread forking (only tip turn can be resumed!)
                 existing_child = conn.execute(
@@ -1671,12 +1671,12 @@ class HubDB:
                 if existing_child:
                     if existing_child["status"] in ACTIVE_RUN_STATUSES_SET:
                         raise AdmissionConflictError(
-                            f"No se puede reanudar '{resume_run_id}': ya existe una continuación activa ({existing_child['id']})."
+                            f"Cannot resume '{resume_run_id}': an active follow-up already exists ({existing_child['id']})."
                         )
                     tip_hint = existing_child["superseded_by_run_id"] or existing_child["id"]
                     raise AdmissionConflictError(
-                        f"No se puede reanudar '{resume_run_id}': este turno ya fue continuado en '{existing_child['id']}' "
-                        f"(estado '{existing_child['status']}'). Reanuda desde el último turno del hilo ('{tip_hint}')."
+                        f"Cannot resume '{resume_run_id}': this turn was already continued in '{existing_child['id']}' "
+                        f"(status '{existing_child['status']}'). Resume from the latest turn in the thread ('{tip_hint}')."
                     )
                 if resume_session_id:
                     active_sess = conn.execute(
@@ -1690,21 +1690,21 @@ class HubDB:
                     ).fetchone()
                     if active_sess:
                         raise AdmissionConflictError(
-                            f"No se puede reanudar '{resume_run_id}': la sesión '{resume_session_id}' ya está "
-                            f"en uso por el run activo {active_sess['id']}."
+                            f"Cannot resume '{resume_run_id}': session '{resume_session_id}' is already "
+                            f"in use by active run {active_sess['id']}."
                         )
                 if prev["isolation"] == "worktree":
                     merged_peer = self._find_merged_run_in_lineage_in_conn(conn, resume_run_id)
                     if merged_peer:
                         raise AdmissionConflictError(
-                            f"No se puede reanudar el worktree de '{resume_run_id}': el trabajo de este hilo ya fue "
-                            f"mergeado en {merged_peer['id']}. Lanza una tarea nueva desde la rama base actualizada."
+                            f"Cannot resume worktree for '{resume_run_id}': this thread's work was already "
+                            f"merged in {merged_peer['id']}. Start a new task from the updated base branch."
                         )
                     prev_wt = str(prev["worktree_path"] or "").strip()
                     if not prev_wt or not Path(prev_wt).exists():
                         raise AdmissionConflictError(
-                            f"No se puede reanudar '{resume_run_id}': su worktree original ya fue descartado o no existe en disco. "
-                            "Lanza una tarea nueva desde la rama base."
+                            f"Cannot resume '{resume_run_id}': its original worktree was discarded or no longer exists on disk. "
+                            "Start a new task from the base branch."
                         )
                     wt_active = conn.execute(
                         """
@@ -1718,8 +1718,8 @@ class HubDB:
                     ).fetchone()
                     if wt_active:
                         raise AdmissionConflictError(
-                            f"No se puede reanudar '{resume_run_id}': otro run activo ({wt_active['id']}) "
-                            "está escribiendo en ese mismo worktree."
+                            f"Cannot resume '{resume_run_id}': another active run ({wt_active['id']}) "
+                            "is writing in the same worktree."
                         )
 
             # 5. Supersede target check
@@ -1730,27 +1730,27 @@ class HubDB:
                     (supersedes_run_id,),
                 ).fetchone()
                 if not target_sup_row:
-                    raise ValueError(f"No existe el run '{supersedes_run_id}' para sustituir.")
+                    raise ValueError(f"Run '{supersedes_run_id}' does not exist to supersede.")
                 if target_sup_row["project_id"] != project_id:
                     raise ValueError(
-                        f"El run '{supersedes_run_id}' pertenece a otro proyecto y no puede ser sustituido aquí."
+                        f"Run '{supersedes_run_id}' belongs to another project and cannot be superseded here."
                     )
                 if target_sup_row["status"] == "done":
                     raise AdmissionConflictError(
-                        f"El run '{supersedes_run_id}' ya terminó en 'done'; no es necesario sustituirlo."
+                        f"Run '{supersedes_run_id}' already finished in 'done'; no need to supersede it."
                     )
                 if target_sup_row["resolution_status"] in FINAL_RESOLUTION_STATUSES:
                     sub_id = target_sup_row["superseded_by_run_id"]
-                    hint = f" (sustituto: {sub_id})" if sub_id else ""
+                    hint = f" (substitute: {sub_id})" if sub_id else ""
                     raise AdmissionConflictError(
-                        f"El run '{supersedes_run_id}' ya fue cerrado como '{target_sup_row['resolution_status']}'{hint}."
+                        f"Run '{supersedes_run_id}' was already closed as '{target_sup_row['resolution_status']}'{hint}."
                     )
                 existing_sub = target_sup_row["superseded_by_run_id"]
                 if existing_sub and existing_sub != run_id:
                     es_row = conn.execute("SELECT status FROM runs WHERE id = ?", (existing_sub,)).fetchone()
                     if es_row and es_row["status"] in (ACTIVE_RUN_STATUSES_SET | {"done"}):
                         raise AdmissionConflictError(
-                            f"Ya existe un sustituto '{existing_sub}' ({es_row['status']}) para '{supersedes_run_id}'."
+                            f"Substitute '{existing_sub}' ({es_row['status']}) already exists for '{supersedes_run_id}'."
                         )
                 concurrent_sub = conn.execute(
                     """
@@ -1764,7 +1764,7 @@ class HubDB:
                 ).fetchone()
                 if concurrent_sub:
                     raise AdmissionConflictError(
-                        f"Ya existe un sustituto '{concurrent_sub['id']}' ({concurrent_sub['status']}) para '{supersedes_run_id}'."
+                        f"Substitute '{concurrent_sub['id']}' ({concurrent_sub['status']}) already exists for '{supersedes_run_id}'."
                     )
 
             # 6. Insert successor run row FIRST (atomic with supersede claim when target is already failed/killed)
@@ -1775,7 +1775,7 @@ class HubDB:
                 "parent_run_id": data.get("parent_run_id"),
                 "depth": int(data.get("depth", 0)),
                 "call_chain": str(data.get("call_chain", "")),
-                "caller_label": str(data.get("caller_label", "Usuario")),
+                "caller_label": str(data.get("caller_label", "User")),
                 "role_name": str(data.get("role_name", "worker")),
                 "provider": str(data["provider"]),
                 "model": str(data.get("model", "")),
@@ -1846,9 +1846,9 @@ class HubDB:
 
             if target_sup_row is not None:
                 target_status = str(target_sup_row["status"] or "")
-                note = f"Reintento en curso: {run_id}"
+                note = f"Retry in progress: {run_id}"
                 if target_status in ACTIVE_RUN_STATUSES_SET:
-                    kill_reason = f"Detenido automáticamente al ser sustituido por {run_id}"
+                    kill_reason = f"Automatically stopped because it was superseded by {run_id}"
                     cur = conn.execute(
                         """
                         UPDATE runs
@@ -1868,7 +1868,7 @@ class HubDB:
                     )
                     if cur.rowcount == 0:
                         raise AdmissionConflictError(
-                            f"No se pudo reclamar el run activo '{supersedes_run_id}' para sustitución (estado cambió concurrentemente)."
+                            f"Could not claim active run '{supersedes_run_id}' for superseding (status changed concurrently)."
                         )
                 elif target_status in {"failed", "killed"}:
                     conn.execute(
@@ -2046,58 +2046,58 @@ class HubDB:
         """Authoritative safety gate before merging a worktree branch (used by REST API and CLI)."""
         run = self.get_run(run_id)
         if not run:
-            raise KeyError(f"Run no encontrado: {run_id}")
+            raise KeyError(f"Run not found: {run_id}")
         if run.get("status") in ACTIVE_RUN_STATUSES_SET:
             raise MergeValidationError(
                 "run_not_done",
-                "No puedes mergear mientras el agente sigue trabajando. Detenlo primero o espera a que termine.",
+                "Cannot merge while the agent is still working. Stop it first or wait until it finishes.",
                 status=str(run.get("status") or ""),
             )
         if run.get("status") != "done":
             raise MergeValidationError(
                 "run_not_done",
-                f"Solo se pueden mergear runs completados en estado 'done' (estado actual: '{run.get('status')}').",
+                f"Only completed runs in 'done' status can be merged (current status: '{run.get('status')}').",
                 status=str(run.get("status") or ""),
             )
         if run.get("resolution_status") in {"superseded", "dismissed", "retried"}:
             sub = run.get("superseded_by_run_id")
-            hint = f" Usa el run sustituto {sub}." if sub else ""
+            hint = f" Use substitute run {sub}." if sub else ""
             raise MergeValidationError(
                 "closed_resolution",
-                f"Este run está marcado como '{run.get('resolution_status')}' y no puede mergearse para evitar pisar trabajo posterior.{hint}",
+                f"This run is marked as '{run.get('resolution_status')}' and cannot be merged to avoid overwriting newer work.{hint}",
                 resolution=str(run.get("resolution_status") or ""),
                 sub=str(sub or ""),
             )
         if not run.get("branch_name") or not run.get("base_branch"):
             raise MergeValidationError(
                 "no_active_worktree",
-                "Este run no tiene una rama de worktree para mergear.",
+                "This run has no worktree branch to merge.",
             )
         if run.get("base_branch") == "HEAD":
             raise MergeValidationError(
                 "no_target_branch",
-                "La tarea se creó desde un HEAD desacoplado (sin rama destino explícita). "
-                "Crea o selecciona una rama concreta antes de mergear.",
+                "Task was created from a detached HEAD (no explicit target branch). "
+                "Create or check out a concrete branch before merging.",
             )
         merged_peer = self.find_merged_run_in_lineage(run_id)
         if merged_peer:
             raise MergeValidationError(
                 "already_merged_lineage",
-                f"El trabajo de esta cadena ya fue mergeado en {merged_peer['id']} ({merged_peer['merged_at']}).",
+                f"This thread's work was already merged in {merged_peer['id']} ({merged_peer['merged_at']}).",
                 runId=str(merged_peer["id"]),
             )
         wt_raw = str(run.get("worktree_path") or "").strip()
         if not wt_raw or not Path(wt_raw).is_dir():
             raise MergeValidationError(
                 "no_active_worktree",
-                "El worktree de esta tarea ya no existe. Restaura el worktree antes de revisar y mergear.",
+                "This task's worktree no longer exists. Restore the worktree before reviewing and merging.",
             )
         if run.get("worktree_path"):
             active_wt = self.find_active_runs_by_worktree(run["worktree_path"], exclude_run_id=run_id)
             if active_wt:
                 raise MergeValidationError(
                     "active_sibling",
-                    f"Otro run activo ({active_wt[0]['id']}) está escribiendo en este mismo worktree.",
+                    f"Another active run ({active_wt[0]['id']}) is writing in this same worktree.",
                     runId=str(active_wt[0]["id"]),
                 )
         # Prevent merging an earlier turn when a newer turn already ran on the same resume thread / shared worktree
@@ -2126,13 +2126,13 @@ class HubDB:
             if newer_turn["status"] == "done":
                 raise MergeValidationError(
                     "newer_turn_done",
-                    f"Este turno fue continuado en {newer_turn['id']}; haz el merge desde el último turno completado del hilo.",
+                    f"This turn was continued in {newer_turn['id']}; merge from the latest completed turn in the thread.",
                     runId=str(newer_turn["id"]),
                 )
             raise MergeValidationError(
                 "newer_turn_dirty",
-                f"El worktree compartido fue ejecutado después por el turno {newer_turn['id']} "
-                f"(estado '{newer_turn['status']}'). Reanúdalo para dejar el worktree limpio o descártalo.",
+                f"The shared worktree was later used by turn {newer_turn['id']} "
+                f"(status '{newer_turn['status']}'). Resume it to leave the worktree clean or discard it.",
                 runId=str(newer_turn["id"]),
                 status=str(newer_turn["status"]),
             )
@@ -2140,7 +2140,7 @@ class HubDB:
         if active_inplace:
             raise MergeValidationError(
                 "active_inplace_run",
-                f"Hay un agente activo en modo inplace ({active_inplace[0]['id']}) sobre este proyecto; espera o detenlo antes de mergear.",
+                f"An active agent in inplace mode ({active_inplace[0]['id']}) is running on this project; wait or stop it before merging.",
                 runId=str(active_inplace[0]["id"]),
             )
         return run
@@ -2149,16 +2149,16 @@ class HubDB:
         """Authoritative safety gate before discarding a worktree (used by REST API and CLI)."""
         run = self.get_run(run_id)
         if not run:
-            raise KeyError(f"Run no encontrado: {run_id}")
+            raise KeyError(f"Run not found: {run_id}")
         if run.get("status") in ACTIVE_RUN_STATUSES_SET:
             raise ValueError(
-                "No puedes descartar el worktree mientras el agente sigue trabajando. Detenlo primero."
+                "Cannot discard the worktree while the agent is still working. Stop it first."
             )
         if run.get("worktree_path"):
             active_wt = self.find_active_runs_by_worktree(run["worktree_path"], exclude_run_id=run_id)
             if active_wt:
                 raise ValueError(
-                    f"No puedes descartar este worktree porque el run activo {active_wt[0]['id']} lo está usando."
+                    f"Cannot discard this worktree because active run {active_wt[0]['id']} is using it."
                 )
         # Prevent discarding an earlier turn when a newer non-closed turn exists on the same thread / shared worktree
         # (matches frontend `getThreadDiscardTip` so API and CLI enforce the exact same safety invariant).
@@ -2189,8 +2189,8 @@ class HubDB:
             ).fetchone()
         if newer_turn:
             raise ValueError(
-                f"El worktree compartido contiene trabajo posterior del turno {newer_turn['id']} "
-                f"(estado '{newer_turn['status']}'); descarta desde el último turno del hilo."
+                f"The shared worktree contains later work from turn {newer_turn['id']} "
+                f"(status '{newer_turn['status']}'); discard from the latest turn in the thread."
             )
         return run
 
@@ -2207,34 +2207,34 @@ class HubDB:
         clean_res = (resolution or "").strip().lower()
         if clean_res not in FINAL_RESOLUTION_STATUSES:
             raise ValueError(
-                f"Estado de resolución inválido '{resolution}'. Usa: {', '.join(sorted(FINAL_RESOLUTION_STATUSES))}."
+                f"Invalid resolution status '{resolution}'. Use: {', '.join(sorted(FINAL_RESOLUTION_STATUSES))}."
             )
         target = self.get_run(run_id)
         if not target:
-            raise KeyError(f"Run no encontrado: {run_id}")
+            raise KeyError(f"Run not found: {run_id}")
         if target["status"] not in {"failed", "killed"}:
             raise ValueError(
-                f"Solo se pueden resolver runs fallidos o detenidos (el run {run_id} está en estado '{target['status']}')."
+                f"Only failed or killed runs can be resolved (run {run_id} has status '{target['status']}')."
             )
 
         clean_sub_id = (superseded_by_run_id or "").strip() or None
         if clean_sub_id:
             if clean_sub_id == run_id:
-                raise ValueError("Un run no puede sustituirse a sí mismo.")
+                raise ValueError("A run cannot supersede itself.")
             sub_run = self.get_run(clean_sub_id)
             if not sub_run:
-                raise KeyError(f"Run sustituto no encontrado: {clean_sub_id}")
+                raise KeyError(f"Substitute run not found: {clean_sub_id}")
         elif clean_res == "superseded" and target.get("superseded_by_run_id"):
             clean_sub_id = str(target["superseded_by_run_id"])
 
         clean_note = note.strip()[:500]
         if not clean_note:
             if clean_res == "superseded" and clean_sub_id:
-                clean_note = f"Superada por {clean_sub_id} ({actor_label})."
+                clean_note = f"Superseded by {clean_sub_id} ({actor_label})."
             elif clean_res == "superseded":
-                clean_note = f"Marcada como superada ({actor_label})."
+                clean_note = f"Marked as superseded ({actor_label})."
             else:
-                clean_note = f"Descartada manualmente ({actor_label})."
+                clean_note = f"Manually dismissed ({actor_label})."
 
         self.update_run(
             run_id,
@@ -2248,7 +2248,7 @@ class HubDB:
         self.append_event(
             run_id,
             "status",
-            f"Fallo resuelto ({clean_res}): {clean_note[:120]}",
+            f"Failure resolved ({clean_res}): {clean_note[:120]}",
             {
                 "resolution_status": clean_res,
                 "superseded_by_run_id": clean_sub_id,
@@ -2310,7 +2310,7 @@ class HubDB:
             self.append_event(
                 oid,
                 "status",
-                f"Auto-resuelta (superada por {completed_run_id})",
+                f"Auto-resolved (superseded by {completed_run_id})",
                 {
                     "resolution_status": "superseded",
                     "superseded_by_run_id": completed_run_id,
@@ -2332,7 +2332,7 @@ class HubDB:
                 break
             _mark_superseded(
                 prev,
-                f"Superada automáticamente por {completed_run_id} ({completed['task_title'][:80]}).",
+                f"Automatically superseded by {completed_run_id} ({completed['task_title'][:80]}).",
             )
             curr_sup = prev.get("supersedes_run_id")
 
@@ -2377,7 +2377,7 @@ class HubDB:
                     if normalize_task_title_for_matching(cand.get("task_title", "")) == norm_title:
                         _mark_superseded(
                             cand,
-                            f"Auto-resuelta por coincidencia exacta con {completed_run_id} (completado).",
+                            f"Auto-resolved by exact match with {completed_run_id} (done).",
                             allow_override_retried_by_other=False,
                         )
 
@@ -2756,11 +2756,11 @@ class HubDB:
         color: str = "indigo",
         slug: str | None = None,
         position: int | None = None,
-        created_by: str = "Usuario",
+        created_by: str = "User",
     ) -> dict[str, Any]:
         clean_title = title.strip()
         if not clean_title:
-            raise ValueError("El título de la columna no puede estar vacío.")
+            raise ValueError("Column title cannot be empty.")
         col_slug = _slugify_column(slug or clean_title)
         col_color = color if color in ALLOWED_KANBAN_COLORS else "indigo"
         now = utc_now()
@@ -2821,9 +2821,9 @@ class HubDB:
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM kanban_columns WHERE id = ?", (column_id,)).fetchone()
             if not row:
-                raise KeyError(f"Columna no encontrada: {column_id}")
+                raise KeyError(f"Column not found: {column_id}")
             if row["is_system"]:
-                raise ValueError("Las columnas base del sistema no se pueden eliminar.")
+                raise ValueError("System base columns cannot be deleted.")
             conn.execute(
                 "UPDATE runs SET kanban_column = NULL, updated_at = ? WHERE project_id = ? AND kanban_column = ?",
                 (utc_now(), row["project_id"], row["slug"]),
@@ -2841,8 +2841,8 @@ class HubDB:
             return None
         if clean_slug == "done" and existing.get("status") in {"failed", "killed"}:
             raise ValueError(
-                "No se puede mover un run fallido o detenido a 'done' (Completado). "
-                "Usa `resolve_failed_run` / `pm resolve` o `--supersedes` para marcarlo como 'superseded' o 'dismissed'."
+                "Cannot move a failed or killed run to 'done'. "
+                "Use `resolve_failed_run` / `pm resolve` or `--supersedes` to mark it as 'superseded' or 'dismissed'."
             )
         return self.update_run(run_id, {"kanban_column": clean_slug})
 
@@ -2924,8 +2924,8 @@ class HubDB:
             raw_role = infer_specialist_role(task_title, prompt)
             role_low = raw_role.lower()
             reclassified_reason = (
-                f"Un subagente nativo no puede usar el rol '{reclassified_from}'; "
-                f"reclasificado automáticamente como '{raw_role}'."
+                f"A native subagent cannot use executive role '{reclassified_from}'; "
+                f"automatically reclassified as '{raw_role}'."
             )
         elif role_low in EXECUTIVE_ROLE_NAMES:
             active_director = self.get_active_director_run(proj["id"])
@@ -2936,8 +2936,8 @@ class HubDB:
                 if not effective_parent_id:
                     effective_parent_id = active_director["id"]
                 reclassified_reason = (
-                    f"Ya existe un Director activo ({active_director['id']}); "
-                    f"subtarea reclasificada automáticamente como '{raw_role}' bajo ese Director."
+                    f"An active Director ({active_director['id']}) already exists; "
+                    f"subtask automatically reclassified as '{raw_role}' under that Director."
                 )
 
         depth = 0
@@ -2954,17 +2954,17 @@ class HubDB:
         if clean_supersedes:
             sup_target = self.get_run(clean_supersedes)
             if not sup_target:
-                raise ValueError(f"No existe el run a sustituir: '{clean_supersedes}'.")
+                raise ValueError(f"Run to supersede does not exist: '{clean_supersedes}'.")
             if sup_target["project_id"] != proj["id"]:
-                raise ValueError("No se puede sustituir un run que pertenece a otro proyecto.")
+                raise ValueError("Cannot supersede a run belonging to another project.")
             if sup_target["status"] in ACTIVE_RUN_STATUSES_SET:
-                self.claim_run_kill(clean_supersedes, "Detenido automáticamente al ser sustituido por actividad externa")
+                self.claim_run_kill(clean_supersedes, "Automatically stopped because it was superseded by external activity")
             elif sup_target.get("resolution_status") in FINAL_RESOLUTION_STATUSES:
                 raise ValueError(
-                    f"El run '{clean_supersedes}' ya fue cerrado como '{sup_target['resolution_status']}'."
+                    f"Run '{clean_supersedes}' was already closed as '{sup_target['resolution_status']}'."
                 )
 
-        preview_tag = "Actividad directa Director" if clean_origin == "director" else "Subagente nativo supervisado"
+        preview_tag = "Direct Director Activity" if clean_origin == "director" else "Supervised Native Subagent"
         run = self.create_run(
             {
                 "project_id": proj["id"],
@@ -3000,7 +3000,7 @@ class HubDB:
         self.append_event(
             run["id"],
             "status",
-            f"Iniciado ({preview_tag} · {raw_role}): {task_title.strip()[:110]}",
+            f"Started ({preview_tag} · {raw_role}): {task_title.strip()[:110]}",
             event_payload,
         )
         created = self.get_run(run["id"]) or run
@@ -3026,7 +3026,7 @@ class HubDB:
         """Update progress, title, column, or metrics of a tracked Director/subagent activity."""
         existing = self.get_run(run_id)
         if not existing:
-            raise KeyError(f"Run no encontrado: {run_id}")
+            raise KeyError(f"Run not found: {run_id}")
 
         updates: dict[str, Any] = {}
         if task_title is not None and task_title.strip():
@@ -3076,14 +3076,14 @@ class HubDB:
         """Mark a tracked Director/subagent activity as done/failed/killed so Office & Kanban update live."""
         existing = self.get_run(run_id)
         if not existing:
-            raise KeyError(f"Run no encontrado: {run_id}")
+            raise KeyError(f"Run not found: {run_id}")
         if existing.get("origin") not in {"director", "subagent"} and existing.get("isolation") != "external":
             raise ValueError(
-                f"El run {run_id} es un worker delegado (origin={existing.get('origin')}) y no puede cerrarse con complete_external_run."
+                f"Run {run_id} is a delegated worker (origin={existing.get('origin')}) and cannot be closed with complete_external_run."
             )
         if existing.get("status") not in ACTIVE_RUN_STATUSES_SET:
             raise ValueError(
-                f"El run externo {run_id} ya está en estado terminal '{existing.get('status')}'."
+                f"External run {run_id} is already in terminal status '{existing.get('status')}'."
             )
 
         final_status = status if status in {"done", "failed", "killed"} else "done"
@@ -3371,9 +3371,9 @@ class HubDB:
     ) -> dict[str, Any]:
         clean_name = name.strip()
         if not clean_name:
-            raise ValueError("El nombre de la plantilla no puede estar vacío.")
+            raise ValueError("Template name cannot be empty.")
         if not steps:
-            raise ValueError("La plantilla debe tener al menos un paso/agente.")
+            raise ValueError("Template must include at least one step/agent.")
         tid = short_id("tpl_")
         now = utc_now()
         with self.connect() as conn:
@@ -3403,9 +3403,9 @@ class HubDB:
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM mission_templates WHERE id = ?", (template_id,)).fetchone()
             if not row:
-                raise KeyError(f"Plantilla no encontrada: {template_id}")
+                raise KeyError(f"Template not found: {template_id}")
             if row["is_builtin"]:
-                raise ValueError("Las plantillas integradas del sistema no se pueden eliminar.")
+                raise ValueError("Built-in system templates cannot be deleted.")
             conn.execute("DELETE FROM mission_templates WHERE id = ?", (template_id,))
             self._bump_revision(conn)
             return self._hydrate_template(row)

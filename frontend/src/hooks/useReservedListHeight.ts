@@ -2,12 +2,12 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { nextReservedHeight, type ReservedHeight } from "../pagination";
 
 /**
- * Reserva la altura (min-height) de una lista paginada para que la última página, con menos
- * elementos, no encoja el contenedor y desplace los controles de paginación.
+ * Reserves the minimum height (`min-height`) of a paginated list so that a shorter
+ * final page does not shrink the container and shift the pagination controls.
  *
- * - `layoutKey`: cambia cuando cambia la maquetación (filtro, búsqueda, tamaño de página, idioma…).
- * - `measurable`: false mientras la muestra esté distorsionada (tarjetas expandidas, confirmaciones…).
- * - `contentSignature`: cambia cuando cambia el contenido (página actual, ids) para re-medir.
+ * - `layoutKey`: changes when the layout context changes (filter, search, page size, language, etc.).
+ * - `measurable`: false while the height sample is distorted (expanded cards, inline confirmations, etc.).
+ * - `contentSignature`: changes when the visible items change (current page, item IDs) to remeasure.
  */
 export function useReservedListHeight(
   layoutKey: string,

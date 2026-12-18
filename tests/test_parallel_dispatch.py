@@ -300,7 +300,7 @@ def test_multiturn_resume_guards_and_discard_snapshot_clears_all_siblings(tmp_pa
     )
     assert prep_t2.run_record["status"] == "queued"
 
-    with pytest.raises(GuardrailError, match="continuación activa|sesión"):
+    with pytest.raises(GuardrailError, match="active follow-up|session"):
         prepare_delegation(
             DelegateRequest(
                 provider="agy",
@@ -336,7 +336,7 @@ def test_multiturn_resume_guards_and_discard_snapshot_clears_all_siblings(tmp_pa
             "merged_at": "2026-12-17T12:00:00+00:00",
         }
     )
-    with pytest.raises(GuardrailError, match="ya fue mergeado"):
+    with pytest.raises(GuardrailError, match="already merged"):
         prepare_delegation(
             DelegateRequest(
                 provider="agy",
@@ -425,7 +425,7 @@ def test_multiturn_resume_guards_and_discard_snapshot_clears_all_siblings(tmp_pa
     assert db.get_run(sib2["id"])["worktree_path"] is None
 
     # Resuming a discarded worktree is blocked cleanly (Opus N5)
-    with pytest.raises(GuardrailError, match="descartado|no existe"):
+    with pytest.raises(GuardrailError, match="discarded|no longer exists"):
         prepare_delegation(
             DelegateRequest(
                 provider="agy",
@@ -493,7 +493,7 @@ def test_async_dispatch_db_id_isolation_and_parent_forwarding(tmp_path: Path, mo
         isolation="readonly",
         role_name="qa",
     )
-    with pytest.raises(RuntimeError, match="otra base de datos"):
+    with pytest.raises(RuntimeError, match="different database"):
         dispatch_async_via_daemon(req, db=db, hub_url="http://127.0.0.1:4310")
 
     # 2. Matching `db_id` forwards explicit PM_PARENT_RUN_ID over HTTP with X-Kadvora-Token
@@ -716,7 +716,7 @@ def test_audit_hardening_dead_fifo_ssrf_forking_atomic_supersede_and_recovery(tm
         "http://169.254.169.254",
         "http://127.0.0.1:4310/extra",
     ):
-        with pytest.raises(ValueError, match="rechazada por seguridad"):
+        with pytest.raises(ValueError, match="rejected for security"):
             dispatch_async_via_daemon(req_ssrf, db=db, hub_url=bad_url)
 
     # 2. `dispatch_async_via_daemon` preserves `isolation=None` & normalizes `httpx.ConnectError` -> RuntimeError;
@@ -766,7 +766,7 @@ def test_audit_hardening_dead_fifo_ssrf_forking_atomic_supersede_and_recovery(tm
         "kadvora_pm.runner.httpx.post",
         lambda *a, **kw: (_ for _ in ()).throw(httpx.ConnectError("refused")),
     )
-    with pytest.raises(RuntimeError, match="Error de conexión"):
+    with pytest.raises(RuntimeError, match="Connection error"):
         dispatch_async_via_daemon(req_ssrf, db=db, hub_url="http://127.0.0.1:4310")
 
     # 3. Dead-owner FIFO head-of-line deadlock recovery inside `_wait_for_slot`!
@@ -894,7 +894,7 @@ def test_audit_hardening_dead_fifo_ssrf_forking_atomic_supersede_and_recovery(tm
         to_target="backend",
         body="Important unread note",
     )
-    with pytest.raises(GuardrailError, match="sustituto"):
+    with pytest.raises(GuardrailError, match="Substitute"):
         prepare_delegation(
             DelegateRequest(
                 provider="agy",

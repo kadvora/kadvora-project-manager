@@ -75,17 +75,17 @@ class OpenAICompatDriver(BaseDriver):
         api_key, _ = self.resolve_api_key(spec.extra_env or None)
         if not api_key:
             env_hint = (
-                f"{self.api_key_env} (o {', '.join(self.api_key_env_fallbacks)})"
+                f"{self.api_key_env} (or {', '.join(self.api_key_env_fallbacks)})"
                 if self.api_key_env_fallbacks
                 else self.api_key_env
             )
             yield ParsedEvent(
                 kind="error",
-                title=f"{self.api_key_env} no configurada ({self.display_name})",
+                title=f"{self.api_key_env} not configured ({self.display_name})",
                 is_error=True,
                 payload={
                     "provider": self.provider_id,
-                    "error": f"Define {env_hint} en ~/.config/kadvora-pm/.env y ejecuta `pm restart`.",
+                    "error": f"Set {env_hint} in ~/.config/kadvora-pm/.env and run `pm restart`.",
                 },
             )
             return
@@ -93,9 +93,9 @@ class OpenAICompatDriver(BaseDriver):
         if not self.base_url:
             yield ParsedEvent(
                 kind="error",
-                title=f"Base URL no configurada para {self.display_name}",
+                title=f"Base URL not configured for {self.display_name}",
                 is_error=True,
-                payload={"provider": self.provider_id, "error": "Configura base_url en roster.yaml."},
+                payload={"provider": self.provider_id, "error": "Configure base_url in roster.yaml."},
             )
             return
 
@@ -104,7 +104,7 @@ class OpenAICompatDriver(BaseDriver):
         except ValueError as exc:
             yield ParsedEvent(
                 kind="error",
-                title=f"URL bloqueada por seguridad ({self.display_name})",
+                title=f"URL blocked for security ({self.display_name})",
                 is_error=True,
                 payload={"provider": self.provider_id, "error": str(exc)},
             )
@@ -114,9 +114,9 @@ class OpenAICompatDriver(BaseDriver):
         if not model:
             yield ParsedEvent(
                 kind="error",
-                title=f"Modelo no especificado para {self.display_name}",
+                title=f"Model not specified for {self.display_name}",
                 is_error=True,
-                payload={"provider": self.provider_id, "error": "Selecciona un modelo o define default_model."},
+                payload={"provider": self.provider_id, "error": "Select a model or set default_model."},
             )
             return
 
@@ -135,7 +135,7 @@ class OpenAICompatDriver(BaseDriver):
 
         yield ParsedEvent(
             kind="status",
-            title=f"Conectando con {self.display_name} ({model})",
+            title=f"Connecting to {self.display_name} ({model})",
             payload={"provider": self.provider_id, "base_url": self.base_url, "model": model},
         )
 
@@ -195,7 +195,7 @@ class OpenAICompatDriver(BaseDriver):
                                 if isinstance(reasoning, str) and reasoning:
                                     yield ParsedEvent(
                                         kind="thinking",
-                                        title="Razonando",
+                                        title="Thinking",
                                         payload={"text": reasoning[:400]},
                                     )
                                 content = delta.get("content")
@@ -206,7 +206,7 @@ class OpenAICompatDriver(BaseDriver):
             full_text = "".join(chunks)
             yield ParsedEvent(
                 kind="done",
-                title=f"Completado ({self.display_name})",
+                title=f"Completed ({self.display_name})",
                 final_summary=full_text,
                 input_tokens=int(last_usage["input_tokens"]) if "input_tokens" in last_usage else None,
                 output_tokens=int(last_usage["output_tokens"]) if "output_tokens" in last_usage else None,
@@ -216,7 +216,7 @@ class OpenAICompatDriver(BaseDriver):
         except Exception as exc:
             yield ParsedEvent(
                 kind="error",
-                title=f"Error {self.display_name}: {exc}",
+                title=f"{self.display_name} error: {exc}",
                 is_error=True,
                 payload={"provider": self.provider_id, "error": str(exc)},
             )

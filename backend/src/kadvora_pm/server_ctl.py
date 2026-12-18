@@ -126,7 +126,7 @@ def build_frontend() -> None:
     repo = get_repo_root()
     frontend_dir = repo / "frontend"
     if not (frontend_dir / "package.json").exists():
-        raise FileNotFoundError(f"No se encontró frontend/package.json en {frontend_dir}")
+        raise FileNotFoundError(f"frontend/package.json not found in {frontend_dir}")
 
     env = os.environ.copy()
     fnm_bin = Path.home() / ".local" / "share" / "fnm" / "aliases" / "default" / "bin"
@@ -135,7 +135,7 @@ def build_frontend() -> None:
 
     npm_bin = shutil.which("npm", path=env.get("PATH"))
     if not npm_bin:
-        raise RuntimeError("No se encontró `npm` en PATH (ni en fnm).")
+        raise RuntimeError("`npm` was not found in PATH (nor in fnm).")
 
     proc = subprocess.run(
         [npm_bin, "run", "build"],
@@ -146,7 +146,7 @@ def build_frontend() -> None:
         check=False,
     )
     if proc.returncode != 0:
-        raise RuntimeError(f"Error compilando frontend:\n{proc.stderr or proc.stdout}")
+        raise RuntimeError(f"Error building frontend:\n{proc.stderr or proc.stdout}")
 
 
 def stop_server(port: int = DEFAULT_PORT) -> dict[str, Any]:
@@ -156,7 +156,7 @@ def stop_server(port: int = DEFAULT_PORT) -> dict[str, Any]:
 
     if not pids:
         pid_file.unlink(missing_ok=True)
-        return {"stopped": False, "pids": [], "port": port, "message": f"No había servidor activo en el puerto {port}."}
+        return {"stopped": False, "pids": [], "port": port, "message": f"No active server running on port {port}."}
 
     for pid in pids:
         try:
@@ -189,7 +189,7 @@ def stop_server(port: int = DEFAULT_PORT) -> dict[str, Any]:
         "stopped": True,
         "pids": pids,
         "port": port,
-        "message": f"Servidor detenido en puerto {port} (PID {', '.join(map(str, pids))}).",
+        "message": f"Server stopped on port {port} (PID {', '.join(map(str, pids))}).",
     }
 
 
@@ -281,7 +281,7 @@ def start_server(
     if not healthy and proc.poll() is not None:
         pid_file.unlink(missing_ok=True)
         tail = read_server_logs(port=port, lines=20)
-        raise RuntimeError(f"El servidor se cerró al arrancar (código {proc.returncode}).\n{tail}")
+        raise RuntimeError(f"Server exited on startup (code {proc.returncode}).\n{tail}")
 
     return {
         "running": True,
@@ -323,7 +323,7 @@ def ensure_server_running(
             res = start_server(host=host, port=port, build=False, reload=False)
             if not res.get("healthy"):
                 raise RuntimeError(
-                    f"El Hub daemon arrancó en http://{host}:{port} pero /api/health no respondió a tiempo."
+                    f"Hub daemon started on http://{host}:{port} but /api/health did not respond in time."
                 )
             res["started_now"] = True
             return res
@@ -350,9 +350,9 @@ def server_status(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> dict[st
 def read_server_logs(port: int = DEFAULT_PORT, lines: int = 50) -> str:
     log_file = get_log_file(port)
     if not log_file.exists():
-        return "(Sin logs todavía)"
+        return "(No logs yet)"
     try:
         all_lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
         return "\n".join(all_lines[-max(1, lines) :])
     except OSError as exc:
-        return f"(No se pudo leer {log_file}: {exc})"
+        return f"(Could not read {log_file}: {exc})"

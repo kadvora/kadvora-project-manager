@@ -92,20 +92,20 @@ time.sleep(10)
     )
 
     assert run["status"] == "killed"
-    assert "presupuesto" in run["error_message"].lower()
+    assert "budget" in run["error_message"].lower()
 
     events = db.list_events(run["id"])
-    assert any(e["kind"] == "warning" and "80" not in e["title"] or "presupuesto" in e["title"].lower() for e in events)
+    assert any(e["kind"] == "warning" and "budget" in e["title"].lower() for e in events)
     assert any(e["kind"] == "warning" for e in events)
     msgs = db.list_messages(root_run_id=run["root_run_id"])
-    assert any(m["from_label"] == "Contabilidad · Presupuesto" for m in msgs)
+    assert any(m["from_label"] == "Accounting · Budget" for m in msgs)
 
     budget = db.get_tree_budget_status(run["root_run_id"])
     assert budget["status"] == "exceeded"
     assert budget["max_budget_usd"] == pytest.approx(0.05)
 
     # Attempting to launch another child in the same exceeded mission tree MUST be blocked
-    with pytest.raises(GuardrailError, match="Presupuesto máximo"):
+    with pytest.raises(GuardrailError, match="Maximum mission budget"):
         await execute_delegation(
             DelegateRequest(
                 provider="agy",

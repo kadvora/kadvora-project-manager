@@ -206,7 +206,7 @@ if "CASE_NORMAL_SHORT_OK" in prompt:
         )
     )
     assert t3["status"] == "failed"
-    assert "abortó silenciosamente tras invocar 'run_command'" in t3["error_message"]
+    assert "silently aborted after invoking 'run_command'" in t3["error_message"]
     assert t3["auto_triage"] is not None
     assert t3["auto_triage"]["failure_category"] == "headless_permission_denied"
     assert t3["auto_triage"]["recoverable"] is True
@@ -230,7 +230,7 @@ if "CASE_NORMAL_SHORT_OK" in prompt:
     )
     assert t5["status"] == "failed"
     assert t5["git_diff_stat"]
-    assert "permiso interactivo de MCP" in t5["error_message"]
+    assert "interactive MCP permission" in t5["error_message"]
     assert "project_autonomous" not in t5["error_message"]
     assert t5["auto_triage"] is not None
     assert t5["auto_triage"]["failure_category"] == "headless_mcp_permission_denied"
@@ -397,7 +397,7 @@ def test_p1_async_dispatch_auto_starts_local_daemon_when_down(tmp_path: Path, mo
         "kadvora_pm.runner.httpx.get",
         lambda url, timeout=2.0: (_ for _ in ()).throw(httpx.ConnectError("down")),
     )
-    with pytest.raises(RuntimeError, match="No hay un Hub daemon activo"):
+    with pytest.raises(RuntimeError, match="No active Hub daemon"):
         dispatch_async_via_daemon(req, db=other_db, hub_url="http://127.0.0.1:4310")
     assert boot_calls == []
 

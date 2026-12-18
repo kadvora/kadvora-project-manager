@@ -728,7 +728,7 @@ export const PixelChibi = memo(function PixelChibi({
   );
 });
 
-/** Resident 16-bit Security Officer NPC in Seguridad · SOC */
+/** Resident 16-bit Security Officer NPC in Security · SOC */
 function PixelSecurityNpc() {
   return (
     <g transform={`translate(${SECURITY_NPC_POS.x}, ${SECURITY_NPC_POS.y})`}>
@@ -997,7 +997,7 @@ const CAT_ROUTINE: CatWaypoint[] = [
   { x: 1298, y: 424, activity: "lounging", durationMs: 3800 },
 ];
 
-/** Living, roaming, interactive 16-bit ginger tabby Office Cat inside Zona Café! */
+/** Living, roaming, interactive 16-bit ginger tabby Office Cat inside Café Zone! */
 export const OfficeCat = memo(function OfficeCat() {
   const { t } = useI18n();
   const [catState, setCatState] = useState<{
@@ -1599,7 +1599,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       <rect x="46" y="327" width="1428" height="2" fill="#6366f1" opacity="0.32" />
 
       {/* ============================================================
-          ROOM 1 (Top-Left): DESPACHO DEL DIRECTOR (x: 22..414)
+          ROOM 1 (Top-Left): DIRECTOR OFFICE (x: 22..414)
       ============================================================ */}
       <rect x="22" y="22" width="392" height="272" fill="url(#woodPlanks)" stroke="#475569" strokeWidth="3" />
       <rect x="24" y="24" width="388" height="44" fill="#1e293b" />
@@ -1732,7 +1732,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       </g>
       <rect x="218" y="26" width="4" height="38" fill="#64748b" />
 
-      {/* Bookshelf (Lecciones — interactive hitbox handled in OfficeRoomHotspots) */}
+      {/* Bookshelf (Lessons — interactive hitbox handled in OfficeRoomHotspots) */}
       <g>
         <rect x="34" y="125" width="74" height="5" fill="rgba(2,6,23,0.45)" />
         <rect x="34" y="90" width="74" height="36" fill="#5c3a21" stroke="#2d1b0e" strokeWidth="2" />
@@ -1804,7 +1804,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       <rect x="46" y="210" width="6" height="6" fill="#86efac" opacity="0.6" />
 
       {/* ============================================================
-          ROOM 2 (Top-Mid-Left): SALA DE REUNIONES (x: 430..802)
+          ROOM 2 (Top-Mid-Left): MEETING ROOM (x: 430..802)
       ============================================================ */}
       <rect
         x="430"
@@ -1828,7 +1828,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
 
       <rect x="492" y="102" width="248" height="148" fill="#1e1b4b" opacity="0.38" stroke="#6366f1" strokeWidth="1.5" />
 
-      {/* Presentation Screen (Acuerdos y Chat — whole room interactive via OfficeRoomHotspots) */}
+      {/* Presentation Screen (Board & Chat — whole room interactive via OfficeRoomHotspots) */}
       <g>
         <rect x="540" y="26" width="152" height="38" fill="#0f172a" stroke="#64748b" strokeWidth="3" />
         <rect x="550" y="33" width="68" height="5" fill="#818cf8" className="anim-screen" />
@@ -1873,7 +1873,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       ))}
 
       {/* ============================================================
-          ROOM 3 (Top-Mid-Right): SEGURIDAD · SOC (x: 818..1156)
+          ROOM 3 (Top-Mid-Right): SECURITY · SOC (x: 818..1156)
       ============================================================ */}
       <g>
         <rect
@@ -1953,7 +1953,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       </g>
 
       {/* ============================================================
-          ROOM 4 (Top-Right): DESPACHO DE CONTABILIDAD (x: 1172..1498)
+          ROOM 4 (Top-Right): ACCOUNTING OFFICE (x: 1172..1498)
       ============================================================ */}
       <g>
         <rect
@@ -2045,7 +2045,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       </g>
 
       {/* ============================================================
-          ROOM 5 (Bottom-Left): ZONA DE DESARROLLO · WORKTREES (x: 22..656)
+          ROOM 5 (Bottom-Left): DEVELOPMENT ZONE · WORKTREES (x: 22..656)
           Wide open vertical entry aisle (x: 178..294) directly below doorway (x = 234)!
       ============================================================ */}
       <rect x="22" y="344" width="634" height="334" fill="url(#woodPlanks)" stroke="#475569" strokeWidth="3" />
@@ -2061,7 +2061,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       <rect x="208" y="384" width="52" height="270" fill="#1e293b" opacity="0.28" />
       <rect x="214" y="388" width="40" height="262" fill="none" stroke="#38bdf8" strokeWidth="1" opacity="0.18" />
 
-      {/* Interior Sprint / System Architecture Board on Desarrollo hallway-facing wall */}
+      {/* Interior Sprint / System Architecture Board on Development hallway-facing wall */}
       <g transform="translate(298, 350)">
         <rect x="0" y="0" width="136" height="18" fill="#0f172a" stroke="#334155" strokeWidth="1.5" />
         {/* Mini architecture diagram (left) */}
@@ -2098,7 +2098,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         <rect x="135" y="6.5" width="5" height="5" fill="#34d399" />
       </g>
 
-      {/* Blinking Infra / DevOps Server Rack flush against right wall of Desarrollo */}
+      {/* Blinking Infra / DevOps Server Rack flush against right wall of Development */}
       <g transform="translate(610, 396)">
         <rect x="0" y="62" width="34" height="5" fill="rgba(2,6,23,0.5)" />
         <rect
@@ -2271,7 +2271,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
       </g>
 
       {/* ============================================================
-          ROOM 7 (Bottom-Mid-Right): DESPACHO RRHH · CONTRATACIÓN (x: 970..1216)
+          ROOM 7 (Bottom-Mid-Right): HR OFFICE · HIRING (x: 970..1216)
           Clear 80px reception foyer inside doorway before recruiter desk!
       ============================================================ */}
       <g>
@@ -2317,14 +2317,14 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
 
         <PixelRecruiterNpc />
 
-        {/* Potted plant bottom-right of RRHH */}
+        {/* Potted plant bottom-right of HR */}
         <rect x="1178" y="630" width="22" height="20" fill="#c2410c" stroke="#431407" strokeWidth="2" />
         <rect x="1173" y="612" width="32" height="20" fill="#15803d" />
         <rect x="1180" y="604" width="18" height="14" fill="#22c55e" />
       </g>
 
       {/* ============================================================
-          ROOM 8 (Bottom-Right): ZONA CAFÉ & DESCANSO (x: 1232..1498)
+          ROOM 8 (Bottom-Right): CAFÉ ZONE & LOUNGE (x: 1232..1498)
           COMPLETELY CLEAR ENTRYWAY (x: 1244..1356, y: 376..470) — ZERO obstacles in front of door!
       ============================================================ */}
       <rect x="1232" y="344" width="266" height="334" fill="url(#cafeTiles)" stroke="#475569" strokeWidth="3" />
@@ -2371,7 +2371,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
         <rect x="10" y="18" width="4" height="3" fill="#3b82f6" />
       </g>
 
-      {/* Warm cozy bistro rug in open center of Zona Café (pendant glow rendered in office-light-layer) */}
+      {/* Warm cozy bistro rug in open center of Café Zone (pendant glow rendered in office-light-layer) */}
       <rect x="1262" y="446" width="142" height="146" fill="#7c2d12" opacity="0.34" stroke="#fb923c" strokeWidth="1.5" />
       <rect x="1270" y="454" width="126" height="130" fill="none" stroke="#fdba74" strokeWidth="1" opacity="0.3" />
 
@@ -2756,7 +2756,7 @@ export const PixelOfficeBackdrop = memo(function PixelOfficeBackdrop({
           />
         )}
 
-        {/* Zona Café: warm overhead bistro pendant pool + espresso/pastry bar amber glow */}
+        {/* Café Zone: warm overhead bistro pendant pool + espresso/pastry bar amber glow */}
         {sky.lampsOn ? (
           <g className="anim-lamp-slow">
             <ellipse

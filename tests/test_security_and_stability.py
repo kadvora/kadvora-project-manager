@@ -298,7 +298,7 @@ async def test_guardrails_derived_from_sqlite_cannot_be_bypassed_by_env(
         "PM_MAX_DEPTH": "99",
         "PM_MAX_RUNS_PER_TREE": "999",
     }
-    with pytest.raises(GuardrailError, match="Profundidad máxima"):
+    with pytest.raises(GuardrailError, match="Maximum delegation depth"):
         await execute_delegation(
             DelegateRequest(
                 provider="agy",
@@ -427,7 +427,7 @@ def test_atomic_finalize_preserves_killed_and_reconciles_orphans(tmp_path: Path)
     reconciled = db.get_run(orphan["id"])
     assert reconciled is not None
     assert reconciled["status"] == "failed"
-    assert "reinició" in reconciled["error_message"].lower()
+    assert "restarted" in reconciled["error_message"].lower()
 
 
 def test_merge_discard_blocked_while_running_and_atomic_event_seq(tmp_path: Path, monkeypatch) -> None:

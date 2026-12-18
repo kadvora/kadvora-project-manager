@@ -3,7 +3,7 @@ interface KadvoraLogoProps {
 }
 
 /**
- * Official Kadvora brand mark ("Sello en Espacio Negativo · La Forja")
+ * Official Kadvora brand mark ("Negative-Space Seal · The Forge")
  * Exact master paths from docs/assets/kadvora-mark-{dark,light}.svg,
  * automatically adapting body (#F5F3EF / #18181B) and forged wedge (#D97706 / #B45309) to theme.
  */

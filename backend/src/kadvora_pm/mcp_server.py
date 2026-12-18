@@ -128,12 +128,12 @@ async def resume_task(
     db = HubDB()
     prev = db.get_run(run_id)
     if not prev:
-        return {"error": f"Run no encontrado: {run_id}"}
+        return {"error": f"Run not found: {run_id}"}
     prev_title = str(prev.get("task_title") or "")
     follow_title = (
         prev_title
         if prev_title.startswith(("Continuación:", "Follow-up:"))
-        else f"Continuación: {prev_title}"
+        else f"Follow-up: {prev_title}"
     )
     req = DelegateRequest(
         provider=prev["provider"],
@@ -237,7 +237,7 @@ def get_run_status(run_id: str, verbose: bool = False) -> dict[str, Any]:
     db = HubDB()
     run = db.get_run(run_id)
     if not run:
-        return {"error": f"Run no encontrado: {run_id}"}
+        return {"error": f"Run not found: {run_id}"}
     events = db.list_events(run_id, limit=40)[-20:]
     if verbose:
         return {"run": run, "recent_events": events}
@@ -278,7 +278,7 @@ def list_project_runs(
 
 
 @mcp.tool()
-def stop_run(run_id: str, reason: str = "Detenido vía MCP") -> dict[str, Any]:
+def stop_run(run_id: str, reason: str = "Stopped via MCP") -> dict[str, Any]:
     """Terminate a running delegated agent cleanly and preserve its worktree for post-mortem."""
     try:
         return kill_run(run_id, reason=reason)
@@ -299,7 +299,7 @@ def resolve_failed_run(
     superseded_by_run_id: str | None = None,
     note: str = "",
 ) -> dict[str, Any]:
-    """Resolve an obsolete failed or killed run as 'superseded' or 'dismissed' so it exits 'Error / Revisar' cleanly without mixing into 'Completado'. Never use move_task_column(..., 'done') for failed runs."""
+    """Resolve an obsolete failed or killed run as 'superseded' or 'dismissed' so it exits 'Attention / Review' cleanly without mixing into 'Done'. Never use move_task_column(..., 'done') for failed runs."""
     db = HubDB()
     try:
         updated = db.resolve_failed_run(
@@ -403,7 +403,7 @@ def create_kanban_column(
     slug: str | None = None,
     created_by: str = "Director",
 ) -> dict[str, Any]:
-    """Create a custom Kanban column (e.g. 'Revisión / QA', 'Bloqueado', 'Listo para Merge') so agents can organize project workflow better."""
+    """Create a custom Kanban column (e.g. 'Review / QA', 'Blocked', 'Ready to Merge') so agents can organize project workflow better."""
     db = HubDB()
     proj = db.upsert_project(project_path)
     return db.create_kanban_column(
@@ -425,7 +425,7 @@ def move_task_column(run_id: str, column_slug: str) -> dict[str, Any]:
     except ValueError as exc:
         return {"error": str(exc)}
     if not updated:
-        return {"error": f"Run no encontrado: {run_id}"}
+        return {"error": f"Run not found: {run_id}"}
     return {"run_id": run_id, "kanban_column": updated.get("kanban_column")}
 
 
@@ -536,7 +536,7 @@ def complete_external_run(
     output_tokens: int | None = None,
     cached_tokens: int | None = None,
 ) -> dict[str, Any]:
-    """Complete a tracked Director or native subagent run (status: 'done'|'failed'|'killed'). Moves the card to Completado and walks the avatar to Zona Café when done."""
+    """Complete a tracked Director or native subagent run (status: 'done'|'failed'|'killed'). Moves the card to Done and walks the avatar to Café when done."""
     db = HubDB()
     try:
         run = db.complete_external_run(
@@ -581,7 +581,7 @@ def set_project_autonomy(
     """Set a project's autonomy profile ('supervised' | 'project_autonomous' | 'full_auto') and optional capped auto-retry policy (max_retries=1). Restricted to top-level Directors (delegated child workers cannot escalate autonomy)."""
     if os.environ.get("PM_PARENT_RUN_ID"):
         return {
-            "error": "Acceso denegado: un worker delegado no puede modificar la autonomía ni la política del proyecto."
+            "error": "Access denied: a delegated worker cannot modify project autonomy or policy."
         }
     db = HubDB()
     proj = db.upsert_project(project_path)

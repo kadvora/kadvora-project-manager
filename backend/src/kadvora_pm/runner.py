@@ -148,7 +148,7 @@ def abandon_prepared_run(
                 "status": "failed",
                 "exit_code": 1,
                 "finished_at": utc_now(),
-                "error_message": f"Fallo al iniciar tarea admitida: {reason[:500]}",
+                "error_message": f"Failed to start admitted task: {reason[:500]}",
             },
         )
     _notify_slot_waiters()
@@ -275,30 +275,30 @@ def check_guardrails(
     """Enforce strict anti-loop, max depth, and tree budget guardrails."""
     if depth > max_depth:
         raise GuardrailError(
-            f"Profundidad máxima excedida (depth={depth} > max_depth={max_depth}). "
-            "En vez de encadenar otro agente, devuelve el bloqueo o usa `pm msg send --to parent`."
+            f"Maximum delegation depth exceeded (depth={depth} > max_depth={max_depth}). "
+            "Instead of chaining another agent, return the blocker or use `pm msg send --to parent`."
         )
 
     if not allow_same_provider_resume and call_chain:
         ancestors = _parse_call_chain_providers(call_chain)
         if provider.lower() in ancestors:
             raise GuardrailError(
-                f"Ciclo bloqueado: '{provider}' ya está activo en la cadena de ancestros ({call_chain}). "
-                "Para evitar bucles infinitos, escala la decisión con `pm msg send --to parent` o devuélvela en tu respuesta."
+                f"Cycle blocked: '{provider}' is already active in the ancestor chain ({call_chain}). "
+                "To avoid infinite loops, escalate the decision via `pm msg send --to parent` or return it in your response."
             )
 
     if root_run_id:
         existing_count = db.count_runs_in_tree(root_run_id)
         if existing_count >= max_runs_per_tree:
             raise GuardrailError(
-                f"Presupuesto de delegaciones de la misión alcanzado ({existing_count}/{max_runs_per_tree}). "
-                "Consolida los resultados actuales o pide autorización al usuario."
+                f"Mission delegation budget reached ({existing_count}/{max_runs_per_tree}). "
+                "Consolidate current results or request authorization from the user."
             )
         budget = db.get_tree_budget_status(root_run_id)
         if budget["status"] == "exceeded":
             raise GuardrailError(
-                f"Presupuesto máximo de la misión alcanzado (${budget['spent_usd']:.4f} / ${budget['max_budget_usd']:.2f}). "
-                "Amplía el límite o revisa los resultados antes de lanzar más agentes."
+                f"Maximum mission budget reached (${budget['spent_usd']:.4f} / ${budget['max_budget_usd']:.2f}). "
+                "Increase the limit or review results before launching more agents."
             )
 
 
@@ -325,25 +325,25 @@ def _compose_mission_context_with_ids(
         return "", []
 
     parts: list[str] = [
-        f"[Contexto de proyecto Kadvora Hub | root={root_run_id} | run={run_id} | rol={role_name}]"
+        f"[Kadvora Hub Project Context | root={root_run_id} | run={run_id} | role={role_name}]"
     ]
     if board:
-        parts.append("Acuerdos técnicos compartidos:")
+        parts.append("Shared technical agreements:")
         for entry in board[:8]:
             val = entry["value"][:500]
             parts.append(f"- {entry['key']}: {val}")
     if custom_cols:
         parts.append(
-            "Columnas Kanban personalizadas disponibles (si tu tarea entra en alguna, muévela con `pm kanban move <run_id> <slug>`):"
+            "Available custom Kanban columns (if your task belongs in one, move it with `pm kanban move <run_id> <slug>`):"
         )
         for col in custom_cols[:8]:
             desc = f" — {col['subtitle']}" if col.get("subtitle") else ""
             parts.append(f"- {col['slug']} ({col['title']}){desc}")
     msg_ids: list[str] = []
     if msgs:
-        parts.append("Avisos dirigidos a tu rol:")
+        parts.append("Notices addressed to your role:")
         for m in msgs:
-            parts.append(f"- De {m['from_label']} ({m['kind']}): {m['body'][:400]}")
+            parts.append(f"- From {m['from_label']} ({m['kind']}): {m['body'][:400]}")
             msg_ids.append(m["id"])
     parts.append("---\n")
     return "\n".join(parts), msg_ids
@@ -390,15 +390,15 @@ def _prepare_delegation_unlocked(
     pstatus = providers_map.get(provider_id)
     if pstatus and not pstatus.available and not driver.is_api_driver:
         raise RuntimeError(
-            f"El proveedor '{provider_id}' no está disponible en esta máquina ({pstatus.note}). "
-            "Ejecuta `pm roster` para ver qué proveedores tienes activos."
+            f"Provider '{provider_id}' is not available on this machine ({pstatus.note}). "
+            "Run `pm roster` to see which providers are active."
         )
     if driver.is_api_driver and hasattr(driver, "resolve_api_key"):
         key_val, key_env = driver.resolve_api_key(proc_env)
         if not key_val:
             raise RuntimeError(
-                f"El proveedor API '{provider_id}' no tiene configurada la clave {key_env}. "
-                "Añádela en ~/.config/kadvora-pm/.env y ejecuta `pm restart`."
+                f"API provider '{provider_id}' is missing the {key_env} key. "
+                "Add it in ~/.config/kadvora-pm/.env and run `pm restart`."
             )
 
     # Resolve model, effort, billing, isolation
@@ -412,43 +412,43 @@ def _prepare_delegation_unlocked(
     if req.resume_run_id:
         prev_run = hub_db.get_run(req.resume_run_id)
         if not prev_run:
-            raise ValueError(f"No existe el run '{req.resume_run_id}' para reanudar.")
+            raise ValueError(f"Run '{req.resume_run_id}' does not exist for resuming.")
         if prev_run["status"] in ACTIVE_RUN_STATUSES_SET:
             raise GuardrailError(
-                f"El run '{req.resume_run_id}' sigue activo ({prev_run['status']}). "
-                "Detenlo primero o sustitúyelo con `--supersedes` en lugar de reanudarlo en paralelo."
+                f"Run '{req.resume_run_id}' is still active ({prev_run['status']}). "
+                "Stop it first or supersede it with `--supersedes` instead of resuming in parallel."
             )
         if prev_run.get("resolution_status") in FINAL_RESOLUTION_STATUSES:
             sub_id = prev_run.get("superseded_by_run_id")
-            hint = f" Continúa desde el run sustituto '{sub_id}'." if sub_id else ""
+            hint = f" Continue from substitute run '{sub_id}'." if sub_id else ""
             raise GuardrailError(
-                f"No se puede reanudar el run '{req.resume_run_id}' porque ya fue cerrado como "
-                f"'{prev_run['resolution_status']}'. Reanudarlo ejecutaría trabajo duplicado.{hint}"
+                f"Cannot resume run '{req.resume_run_id}' because it was already closed as "
+                f"'{prev_run['resolution_status']}'. Resuming it would duplicate work.{hint}"
             )
         prev_sub = prev_run.get("superseded_by_run_id")
         if prev_sub:
             sub_row = hub_db.get_run(prev_sub)
             if sub_row and sub_row["status"] in (ACTIVE_RUN_STATUSES_SET | {"done"}):
                 raise GuardrailError(
-                    f"No se puede reanudar '{req.resume_run_id}': ya existe un sustituto '{prev_sub}' "
-                    f"en estado '{sub_row['status']}'."
+                    f"Cannot resume '{req.resume_run_id}': substitute '{prev_sub}' already exists "
+                    f"with status '{sub_row['status']}'."
                 )
         resume_session_id = prev_run.get("provider_session_id")
         if not resume_session_id:
             raise RuntimeError(
-                f"El run '{req.resume_run_id}' no capturó un session_id reanudable del proveedor '{prev_run['provider']}'."
+                f"Run '{req.resume_run_id}' did not capture a resumable session_id from provider '{prev_run['provider']}'."
             )
         provider_id = prev_run["provider"]
         driver = get_driver(provider_id, roster=roster)
         if not getattr(driver, "supports_resume", True):
-            raise RuntimeError(f"El proveedor '{provider_id}' no soporta reanudación nativa de sesiones.")
+            raise RuntimeError(f"Provider '{provider_id}' does not support native session resume.")
         model = req.model or prev_run["model"]
         effort = req.effort or prev_run["effort"]
 
     # Resolve project upfront so supersede & duplicate checks can validate project ownership
     project_dir = Path(req.project_path).expanduser().resolve()
     if not project_dir.exists() or not project_dir.is_dir():
-        raise ValueError(f"La ruta del proyecto no existe: {project_dir}")
+        raise ValueError(f"Project path does not exist: {project_dir}")
     project = hub_db.upsert_project(project_dir)
 
     # Resolve supersedes target if requested (or when resuming a previously failed/killed run)
@@ -457,27 +457,27 @@ def _prepare_delegation_unlocked(
     if effective_supersedes_id:
         superseded_run = hub_db.get_run(effective_supersedes_id)
         if not superseded_run:
-            raise ValueError(f"No existe el run '{effective_supersedes_id}' para sustituir.")
+            raise ValueError(f"Run '{effective_supersedes_id}' does not exist to supersede.")
         if superseded_run["project_id"] != project["id"]:
             raise ValueError(
-                f"El run '{effective_supersedes_id}' pertenece a otro proyecto y no puede ser sustituido aquí."
+                f"Run '{effective_supersedes_id}' belongs to another project and cannot be superseded here."
             )
         if superseded_run["status"] == "done":
             raise GuardrailError(
-                f"El run '{effective_supersedes_id}' ya terminó en 'done'; no es necesario sustituirlo."
+                f"Run '{effective_supersedes_id}' already finished in 'done'; no need to supersede it."
             )
         if superseded_run.get("resolution_status") in FINAL_RESOLUTION_STATUSES:
             sub_id = superseded_run.get("superseded_by_run_id")
-            hint = f" (sustituto: {sub_id})" if sub_id else ""
+            hint = f" (substitute: {sub_id})" if sub_id else ""
             raise GuardrailError(
-                f"El run '{effective_supersedes_id}' ya fue cerrado como '{superseded_run['resolution_status']}'{hint}."
+                f"Run '{effective_supersedes_id}' was already closed as '{superseded_run['resolution_status']}'{hint}."
             )
         existing_sub = superseded_run.get("superseded_by_run_id")
         if existing_sub:
             existing_sub_row = hub_db.get_run(existing_sub)
             if existing_sub_row and existing_sub_row["status"] in (ACTIVE_RUN_STATUSES_SET | {"done"}):
                 raise GuardrailError(
-                    f"Ya existe un sustituto '{existing_sub}' ({existing_sub_row['status']}) para '{effective_supersedes_id}'."
+                    f"Substitute '{existing_sub}' ({existing_sub_row['status']}) already exists for '{effective_supersedes_id}'."
                 )
     elif prev_run and prev_run.get("status") in {"failed", "killed"}:
         effective_supersedes_id = prev_run["id"]
@@ -494,7 +494,7 @@ def _prepare_delegation_unlocked(
     if parent_run_id:
         parent_row = hub_db.get_run(parent_run_id)
         if req.parent_run_id and not parent_row:
-            raise ValueError(f"El run padre '{req.parent_run_id}' no existe.")
+            raise ValueError(f"Parent run '{req.parent_run_id}' does not exist.")
 
     if parent_row is not None:
         root_run_id = parent_row["root_run_id"]
@@ -536,7 +536,7 @@ def _prepare_delegation_unlocked(
     caller_label = (
         req.caller_label
         or proc_env.get("PM_CALLER_LABEL")
-        or (f"Run {parent_run_id}" if parent_run_id else "Director / Usuario")
+        or (f"Run {parent_run_id}" if parent_run_id else "Director / User")
     )
     isolation = req.isolation or (
         prev_run["isolation"]
@@ -557,9 +557,9 @@ def _prepare_delegation_unlocked(
     if active_dups:
         dup = active_dups[0]
         raise GuardrailError(
-            f"Ya existe un run activo ({dup['id']}) ejecutando esta misma tarea "
-            f"({req.role_name} · '{dup['task_title']}'). Si está atascado, relanza con "
-            f"`--supersedes {dup['id']}` para detenerlo y sustituirlo automáticamente sin duplicar trabajo."
+            f"An active run ({dup['id']}) is already executing this same task "
+            f"({req.role_name} · '{dup['task_title']}'). If it is stuck, relaunch with "
+            f"`--supersedes {dup['id']}` to stop and replace it automatically without duplicating work."
         )
     if isolation == "inplace":
         active_inplace = hub_db.find_active_inplace_runs(
@@ -568,8 +568,8 @@ def _prepare_delegation_unlocked(
         )
         if active_inplace:
             raise GuardrailError(
-                f"Ya hay un agente activo ({active_inplace[0]['id']}) editando en modo `inplace` en este proyecto. "
-                f"Usa `--isolation worktree` o sustitúyelo con `--supersedes {active_inplace[0]['id']}`."
+                f"An active agent ({active_inplace[0]['id']}) is already editing this project in `inplace` mode. "
+                f"Use `--isolation worktree` or supersede it with `--supersedes {active_inplace[0]['id']}`."
             )
 
     effective_autonomy = (
@@ -609,8 +609,8 @@ def _prepare_delegation_unlocked(
         prev_wt = str(prev_run.get("worktree_path") or "").strip()
         if not prev_wt or not Path(prev_wt).exists():
             raise GuardrailError(
-                f"No se puede reanudar '{prev_run['id']}': su worktree original ya fue descartado o no existe en disco. "
-                "Lanza una tarea nueva desde la rama base."
+                f"Cannot resume '{prev_run['id']}': its original worktree was discarded or no longer exists on disk. "
+                "Start a new task from the base branch."
             )
         exec_cwd = Path(prev_wt)
         worktree_path = prev_wt
@@ -621,13 +621,13 @@ def _prepare_delegation_unlocked(
         repo_root = find_repo_root(project_dir)
         if not repo_root:
             raise WorktreeError(
-                f"'{project_dir}' no es un repositorio Git válido (necesario para --isolation worktree)."
+                f"'{project_dir}' is not a valid Git repository (required for --isolation worktree)."
             )
         base_branch = get_current_branch(repo_root)
         base_commit = get_head_commit(repo_root)
         if not base_commit:
             raise WorktreeError(
-                f"El repositorio Git en '{repo_root}' aún no tiene ningún commit en HEAD. Haz un commit inicial antes de usar worktrees."
+                f"Git repository at '{repo_root}' has no commits at HEAD yet. Create an initial commit before using worktrees."
             )
         expected_base_branch = base_branch
         needs_worktree_creation = True
@@ -772,36 +772,41 @@ def _prepare_delegation_unlocked(
         # terminate the target's OS process / async task and capture partial diff!
         if effective_supersedes_id and superseded_run:
             refreshed_sup = hub_db.get_run(effective_supersedes_id)
+            sup_err_low = str((refreshed_sup or {}).get("error_message") or "").lower()
             killed_by_us = bool(
                 refreshed_sup
                 and refreshed_sup["status"] == "killed"
-                and f"sustituido por {run_id}" in str(refreshed_sup.get("error_message") or "")
+                and str(refreshed_sup.get("superseded_by_run_id") or "") == run_id
+                and (
+                    f"superseded by {run_id}".lower() in sup_err_low
+                    or f"sustituido por {run_id}".lower() in sup_err_low
+                )
             )
             if killed_by_us:
                 with contextlib.suppress(ValueError):
                     kill_run(
                         effective_supersedes_id,
-                        reason=f"Detenido automáticamente al ser sustituido por {run_id}",
+                        reason=f"Automatically stopped because it was superseded by {run_id}",
                         db=hub_db,
                     )
                 hub_db.append_event(
                     effective_supersedes_id,
                     "error",
-                    f"Agente detenido automáticamente al ser sustituido por {run_id}",
+                    f"Agent automatically stopped because it was superseded by {run_id}",
                     {"retry_run_id": run_id, "resolution_status": "retried"},
                 )
             else:
                 hub_db.append_event(
                     effective_supersedes_id,
                     "status",
-                    f"Reintento lanzado ({run_id})",
+                    f"Retry launched ({run_id})",
                     {"retry_run_id": run_id, "resolution_status": "retried"},
                 )
 
         hub_db.append_event(
             run_id,
             "status",
-            f"Encolado ({provider_id} · {model or 'default'} · {isolation})",
+            f"Queued ({provider_id} · {model or 'default'} · {isolation})",
             {
                 "provider": provider_id,
                 "model": model,
@@ -826,7 +831,7 @@ def _prepare_delegation_unlocked(
                 from_label=caller_label,
                 to_target=req.role_name,
                 kind="handoff",
-                body=f"Tarea asignada ({provider_id}/{model or 'default'}): {req.task_title}",
+                body=f"Task assigned ({provider_id}/{model or 'default'}): {req.task_title}",
             )
 
         return PreparedDelegation(
@@ -864,7 +869,7 @@ def _prepare_delegation_unlocked(
                     "status": "failed",
                     "exit_code": 1,
                     "finished_at": utc_now(),
-                    "error_message": f"Fallo tras admisión en SQLite: {str(exc)[:500]}",
+                    "error_message": f"Failed after SQLite admission: {str(exc)[:500]}",
                 },
             )
         _notify_slot_waiters()
@@ -1009,7 +1014,7 @@ async def _execute_single_attempt(
                 repo_root = find_repo_root(prepared.project_dir or Path("."))
                 if not repo_root:
                     raise WorktreeError(
-                        f"'{prepared.project_dir}' ya no es un repositorio Git válido al aprovisionar el worktree."
+                        f"'{prepared.project_dir}' is no longer a valid Git repository while provisioning worktree."
                     )
                 with repo_git_lock(repo_root):
                     curr_branch = get_current_branch(repo_root)
@@ -1020,8 +1025,8 @@ async def _execute_single_attempt(
                         and curr_branch != prepared.expected_base_branch
                     ):
                         raise WorktreeError(
-                            f"La rama activa cambió de '{prepared.expected_base_branch}' a '{curr_branch}' mientras la tarea "
-                            "esperaba en cola. Relanza la tarea sobre la rama actual para evitar mezclar cambios."
+                            f"Active branch changed from '{prepared.expected_base_branch}' to '{curr_branch}' while the task "
+                            "was queued. Relaunch the task on the current branch to avoid mixing changes."
                         )
                     wt_info = create_worktree(
                         prepared.project_dir or Path("."),
@@ -1102,7 +1107,7 @@ async def _execute_single_attempt(
                 hub_db.append_event,
                 run_id,
                 "status",
-                f"Iniciado en worktree ({wt.branch_name} desde {wt.base_branch})",
+                f"Started in worktree ({wt.branch_name} from {wt.base_branch})",
                 {"branch_name": wt.branch_name, "base_branch": wt.base_branch, "base_commit": wt.base_commit},
             )
         else:
@@ -1120,13 +1125,13 @@ async def _execute_single_attempt(
                         if not wt_obj.exists():
                             return (
                                 None,
-                                f"El worktree '{worktree_path}' fue eliminado antes de iniciar la ejecución.",
+                                f"Worktree '{worktree_path}' was removed before execution started.",
                             )
                         merged_peer = hub_db.find_merged_run_in_lineage(run_id)
                         if merged_peer:
                             return (
                                 None,
-                                f"La rama de este hilo ya fue mergeada en {merged_peer['id']} antes de iniciar la reanudación.",
+                                f"This thread's branch was already merged in {merged_peer['id']} before resume started.",
                             )
                         return hub_db.transition_starting_to_running(run_id), ""
 
@@ -1168,7 +1173,7 @@ async def _execute_single_attempt(
                 hub_db.append_event,
                 run_id,
                 "status",
-                f"Iniciado ({provider_id} · {model or 'default'} · {spec.isolation})",
+                f"Started ({provider_id} · {model or 'default'} · {spec.isolation})",
                 {"provider": provider_id, "model": model, "isolation": spec.isolation},
             )
 
@@ -1214,10 +1219,10 @@ async def _execute_single_attempt(
                     "status": "killed",
                     "exit_code": -15,
                     "finished_at": utc_now(),
-                    "error_message": "Ejecución cancelada (cliente o servidor interrumpido).",
+                    "error_message": "Execution cancelled (client or server interrupted).",
                 },
             )
-            await asyncio.to_thread(hub_db.append_event, run_id, "error", "Ejecución cancelada", {"cancelled": True})
+            await asyncio.to_thread(hub_db.append_event, run_id, "error", "Execution cancelled", {"cancelled": True})
         raise
     except Exception as exc:
         if created_wt_info is not None and not running_transitioned and prepared.project_dir is not None:
@@ -1379,8 +1384,8 @@ async def _stream_running_attempt(
         if pct >= 80.0 and not budget_warned:
             budget_warned = True
             warn_msg = (
-                f"Alerta de presupuesto ({pct:.0f}%): ${total_spend:.4f} / ${max_budget_usd:.2f} USD "
-                f"en la misión {root_run_id}."
+                f"Budget alert ({pct:.0f}%): ${total_spend:.4f} / ${max_budget_usd:.2f} USD "
+                f"in mission {root_run_id}."
             )
             await _db_call(
                 hub_db.append_event,
@@ -1393,7 +1398,7 @@ async def _stream_running_attempt(
                 hub_db.create_message,
                 root_run_id=root_run_id,
                 from_run_id=run_id,
-                from_label="Contabilidad · Presupuesto",
+                from_label="Accounting · Budget",
                 to_target="director",
                 kind="blocker",
                 body=warn_msg,
@@ -1402,7 +1407,7 @@ async def _stream_running_attempt(
         if total_spend >= max_budget_usd and not budget_exceeded:
             budget_exceeded = True
             budget_exceeded_msg = (
-                f"Corte automático por presupuesto (100%): ${total_spend:.4f} / ${max_budget_usd:.2f} USD."
+                f"Automatic budget cutoff (100%): ${total_spend:.4f} / ${max_budget_usd:.2f} USD."
             )
             final_status = "killed"
             exit_code = -15
@@ -1521,8 +1526,8 @@ async def _stream_running_attempt(
             except TimeoutError:
                 exit_code = -15
                 final_status = "failed"
-                error_lines.append(f"Timeout excedido ({timeout_s}s)")
-                await _db_call(hub_db.append_event, run_id, "error", f"Timeout excedido ({timeout_s}s)", {})
+                error_lines.append(f"Timeout exceeded ({timeout_s}s)")
+                await _db_call(hub_db.append_event, run_id, "error", f"Timeout exceeded ({timeout_s}s)", {})
             except asyncio.CancelledError:
                 latest_cancel = await _db_call(hub_db.get_run, run_id)
                 if api_stream_task.cancelled() and latest_cancel and latest_cancel["status"] == "killed":
@@ -1612,7 +1617,7 @@ async def _stream_running_attempt(
                             stalled_triggered = True
                             exit_code = -15
                             final_status = "failed"
-                            stall_msg = f"Worker atascado sin actividad ({stall_s}s)"
+                            stall_msg = f"Worker stalled with no activity ({stall_s}s)"
                             error_lines.append(stall_msg)
                             await _db_call(
                                 hub_db.append_event,
@@ -1638,8 +1643,8 @@ async def _stream_running_attempt(
                 await _terminate_pid_group_async(proc.pid, expected_starttime=proc_starttime, wait_kill=True)
                 exit_code = -15
                 final_status = "failed"
-                error_lines.append(f"Timeout excedido ({timeout_s}s)")
-                await _db_call(hub_db.append_event, run_id, "error", f"Timeout excedido ({timeout_s}s)", {})
+                error_lines.append(f"Timeout exceeded ({timeout_s}s)")
+                await _db_call(hub_db.append_event, run_id, "error", f"Timeout exceeded ({timeout_s}s)", {})
             finally:
                 if watchdog_task is not None and not watchdog_task.done():
                     watchdog_task.cancel()
@@ -1686,10 +1691,10 @@ async def _stream_running_attempt(
                     "cost_source": cancel_cost.cost_source,
                     "duration_ms": int((time.monotonic() - t0) * 1000),
                     "finished_at": utc_now(),
-                    "error_message": "Ejecución cancelada (cliente o servidor interrumpido).",
+                    "error_message": "Execution cancelled (client or server interrupted).",
                 },
             )
-            await _db_call(hub_db.append_event, run_id, "error", "Ejecución cancelada", {"cancelled": True})
+            await _db_call(hub_db.append_event, run_id, "error", "Execution cancelled", {"cancelled": True})
         raise
     except Exception as exc:
         final_status = "failed"
@@ -1723,12 +1728,12 @@ async def _stream_running_attempt(
             and len(non_empty_turns[-1]) >= 160
             and all(len(prev) < 280 for prev in non_empty_turns[:-1])
         ):
-            # Drop brief pre-tool narration (e.g. OpenCode "Una última comprobación:") when final report is substantive
+            # Drop brief pre-tool narration (e.g. OpenCode "One last check:") when final report is substantive
             summary_text = non_empty_turns[-1]
         else:
             summary_text = "\n\n".join(non_empty_turns)
     if len(summary_text) > 12_000:
-        summary_text = summary_text[:12_000] + "\n... [resumen truncado]"
+        summary_text = summary_text[:12_000] + "\n... [summary truncated]"
 
     # Catch headless `agy` silent exit 0 when a tool requested interactive permission (command OR mcp) or aborted
     # immediately after an unanswered tool_call without producing a final response.
@@ -1760,42 +1765,42 @@ async def _stream_running_attempt(
     ):
         final_status = "failed"
         diff_hint = (
-            " Nota: el worktree conserva cambios en disco; inspecciona el diff antes de relanzar o descartar."
+            " Note: the worktree retains changes on disk; inspect the diff before relaunching or discarding."
             if diff_stat
             else ""
         )
         if aborted_on_mcp_perm or (silent_unanswered_tool_abort and "mcp" in pending_unanswered_tool.lower()):
             msg = (
-                "Antigravity headless abortó la tarea porque una herramienta pidió permiso interactivo de MCP "
-                "(`call_mcp_tool`). Los workers headless no deben invocar herramientas MCP/Playwright; "
-                f"reserva la QA visual para el Director o un subagente QA.{diff_hint}"
+                "Antigravity headless aborted the task because a tool requested interactive MCP permission "
+                "(`call_mcp_tool`). Headless workers must not invoke MCP/Playwright tools; "
+                f"leave browser visual QA to the Director or a QA subagent.{diff_hint}"
             )
         elif aborted_on_cmd_perm:
             if spec.isolation == "readonly":
                 msg = (
-                    "Antigravity headless abortó la tarea porque una herramienta pidió permiso interactivo de "
-                    "comandos en modo `readonly`. Restringe la tarea a lectura de archivos o usa `--isolation worktree`."
+                    "Antigravity headless aborted the task because a tool requested interactive command "
+                    "permission in `readonly` mode. Restrict the task to reading files or use `--isolation worktree`."
                 )
             elif spec.autonomy_profile == "project_autonomous":
                 msg = (
-                    "Antigravity headless abortó la tarea porque una herramienta pidió permiso interactivo de "
-                    f"comandos bloqueado por sandbox/deny en `project_autonomous`.{diff_hint}"
+                    "Antigravity headless aborted the task because a tool requested interactive command "
+                    f"permission blocked by sandbox/deny rules in `project_autonomous`.{diff_hint}"
                 )
             else:
                 msg = (
-                    "Antigravity headless abortó la tarea porque una herramienta pidió permiso interactivo de "
-                    "comandos. Cambia el perfil del proyecto a `project_autonomous` (para worktrees) "
-                    f"o restringe la tarea a lectura de archivos si es `readonly`.{diff_hint}"
+                    "Antigravity headless aborted the task because a tool requested interactive command "
+                    "permission. Switch the project profile to `project_autonomous` (for worktrees) "
+                    f"or restrict the task to reading files if `readonly`.{diff_hint}"
                 )
         elif silent_unanswered_tool_abort:
             msg = (
-                f"Antigravity headless abortó silenciosamente tras invocar '{pending_unanswered_tool}' "
-                f"sin respuesta ni informe final (posible permiso interactivo denegado en modo `{spec.isolation}`).{diff_hint}"
+                f"Antigravity headless silently aborted after invoking '{pending_unanswered_tool}' "
+                f"without a response or final report (likely an interactive permission denial in `{spec.isolation}` mode).{diff_hint}"
             )
         else:
             msg = (
-                "Antigravity headless terminó sin producir salida (`no output produced`), "
-                f"habitualmente por un permiso interactivo denegado en modo `{spec.isolation}`.{diff_hint}"
+                "Antigravity headless exited without output (`no output produced`), "
+                f"typically due to an interactive permission denial in `{spec.isolation}` mode.{diff_hint}"
             )
         error_lines.append(msg)
         await _db_call(
@@ -1839,7 +1844,7 @@ async def _stream_running_attempt(
         hub_db.append_event,
         run_id,
         "done" if effective_status == "done" else "error",
-        f"Estado final: {effective_status} ({duration_ms / 1000:.1f}s)",
+        f"Final status: {effective_status} ({duration_ms / 1000:.1f}s)",
         {
             "exit_code": exit_code,
             "input_tokens": input_tokens,
@@ -1862,7 +1867,7 @@ async def _stream_running_attempt(
                 hub_db.append_event,
                 run_id,
                 "status",
-                f"Auto-resueltas {len(resolved_ids)} tarjeta(s) fallida(s): {', '.join(resolved_ids)}",
+                f"Auto-resolved {len(resolved_ids)} failed card(s): {', '.join(resolved_ids)}",
                 {"auto_resolved_run_ids": resolved_ids},
             )
         latest_done = (await asyncio.to_thread(hub_db.get_run, run_id)) or updated or run_record
@@ -1874,7 +1879,7 @@ async def _stream_running_attempt(
             and not latest_done.get("merged_at")
         ):
             stat_lines = [ln.strip() for ln in diff_stat.strip().splitlines() if ln.strip()]
-            stat_brief = stat_lines[-1][:140] if stat_lines else "cambios pendientes"
+            stat_brief = stat_lines[-1][:140] if stat_lines else "pending changes"
             target_b = latest_done.get("base_branch") or "HEAD"
             await asyncio.to_thread(
                 hub_db.create_message,
@@ -1885,9 +1890,9 @@ async def _stream_running_attempt(
                 to_target="director",
                 kind="handoff",
                 body=(
-                    f"Rama worktree pendiente de merge: `{latest_done['branch_name']}` → `{target_b}` "
-                    f"({stat_brief}). Revisa el Diff Gate en el panel o ejecuta `pm merge {run_id}` "
-                    f"(o `pm discard {run_id}`)."
+                    f"Worktree branch pending merge: `{latest_done['branch_name']}` → `{target_b}` "
+                    f"({stat_brief}). Review the Diff Gate in the dashboard or run `pm merge {run_id}` "
+                    f"(or `pm discard {run_id}`)."
                 ),
             )
         return latest_done, None
@@ -1904,7 +1909,7 @@ async def _stream_running_attempt(
                     run_id,
                     resolution="superseded",
                     superseded_by_run_id=existing_sub_id,
-                    note=f"Superado automáticamente por {existing_sub_id} (ya completado).",
+                    note=f"Automatically superseded by {existing_sub_id} (already completed).",
                     actor_label="Runner",
                 )
                 return ((await asyncio.to_thread(hub_db.get_run, run_id)) or updated or run_record), None
@@ -1936,16 +1941,16 @@ async def _stream_running_attempt(
             retry_prompt = prepared.request.prompt
             if triage.get("failure_category") == "headless_permission_denied" and spec.isolation == "readonly":
                 retry_prompt = (
-                    "[Aviso de reintento automático 1/1: el intento anterior falló al solicitar un comando de terminal "
-                    "en modo readonly headless. NO invoques comandos shell ni herramientas de terminal; lee archivos "
-                    "directamente y entrega tu respuesta.]\n\n"
+                    "[Automatic retry notice 1/1: the previous attempt failed by requesting a terminal command "
+                    "in headless readonly mode. DO NOT invoke shell commands or terminal tools; read files "
+                    "directly and deliver your response.]\n\n"
                     + retry_prompt
                 )
             elif triage.get("failure_category") == "headless_mcp_permission_denied":
                 retry_prompt = (
-                    "[Aviso de reintento automático 1/1: el intento anterior falló al invocar una herramienta MCP "
-                    "(`call_mcp_tool` / Playwright) en headless. NO invoques herramientas MCP; completa tu trabajo "
-                    "usando solo herramientas de archivos/terminal y entrega tu respuesta.]\n\n"
+                    "[Automatic retry notice 1/1: the previous attempt failed by invoking an MCP tool "
+                    "(`call_mcp_tool` / Playwright) in headless mode. DO NOT invoke MCP tools; complete your work "
+                    "using only file/terminal tools and deliver your response.]\n\n"
                     + retry_prompt
                 )
             retry_timeout = triage.get("suggested_timeout_seconds") or timeout_s
@@ -1969,7 +1974,7 @@ async def _stream_running_attempt(
                     hub_db.append_event,
                     run_id,
                     "warning",
-                    f"Auto-retry bloqueado por guardrail: {str(exc)[:130]}",
+                    f"Auto-retry blocked by guardrail: {str(exc)[:130]}",
                     {"auto_retry_blocked": str(exc)},
                 )
             else:
@@ -1982,8 +1987,8 @@ async def _stream_running_attempt(
                     to_target="director",
                     kind="handoff",
                     body=(
-                        f"Reintento automático (1/{MAX_AUTO_RETRIES}) lanzado como {retry_prepared.run_id} "
-                        f"para sustituir al fallo recuperable {run_id} ({triage.get('failure_category')}, "
+                        f"Automatic retry (1/{MAX_AUTO_RETRIES}) launched as {retry_prepared.run_id} "
+                        f"to supersede recoverable failure {run_id} ({triage.get('failure_category')}, "
                         f"timeout={retry_timeout}s)."
                     ),
                 )
@@ -2137,7 +2142,7 @@ def _resolve_daemon_url(hub_url: str | None = None) -> str:
     try:
         port_num = parsed.port
     except ValueError as exc:
-        raise ValueError(f"Puerto inválido en URL de Hub daemon ('{candidate}').") from exc
+        raise ValueError(f"Invalid port in Hub daemon URL ('{candidate}').") from exc
     if (
         parsed.scheme != "http"
         or host_low not in {"127.0.0.1", "localhost", "::1"}
@@ -2149,8 +2154,8 @@ def _resolve_daemon_url(hub_url: str | None = None) -> str:
         or parsed.fragment
     ):
         raise ValueError(
-            f"URL de Hub daemon rechazada por seguridad ('{candidate}'): "
-            "solo se permite http://127.0.0.1:<puerto>, http://localhost:<puerto> o http://[::1]:<puerto>."
+            f"Hub daemon URL rejected for security ('{candidate}'): "
+            "only http://127.0.0.1:<port>, http://localhost:<port>, or http://[::1]:<port> is allowed."
         )
     return candidate
 
@@ -2183,28 +2188,28 @@ def _verify_daemon_db_identity(
         can_boot = auto_start and same_default_db and host in {"127.0.0.1", "localhost"}
         if not can_boot:
             raise RuntimeError(
-                f"No hay un Hub daemon activo en {base_url} para ejecutar tareas en paralelo (`--async` / `wait=False`). "
-                "Arranca el servidor local con `pm start` y vuelve a intentarlo."
+                f"No active Hub daemon found at {base_url} for parallel async tasks (`--async` / `wait=False`). "
+                "Start the local server with `pm start` and try again."
             ) from exc
         try:
             ensure_server_running(host=host, port=port)
             health = _probe_health()
         except Exception as boot_exc:
             raise RuntimeError(
-                f"No hay un Hub daemon activo en {base_url} y el auto-arranque falló ({boot_exc}). "
-                "Arranca el servidor local con `pm start` y vuelve a intentarlo."
+                f"No active Hub daemon found at {base_url} and auto-start failed ({boot_exc}). "
+                "Start the local server with `pm start` and try again."
             ) from boot_exc
     except Exception as exc:
         raise RuntimeError(
-            f"No hay un Hub daemon activo en {base_url} para ejecutar tareas en paralelo (`--async` / `wait=False`). "
-            "Arranca el servidor local con `pm start` y vuelve a intentarlo."
+            f"No active Hub daemon found at {base_url} for parallel async tasks (`--async` / `wait=False`). "
+            "Start the local server with `pm start` and try again."
         ) from exc
 
     remote_db_id = str(health.get("db_id") or "")
     if remote_db_id != expected_db_id:
         raise RuntimeError(
-            f"El Hub daemon en {base_url} usa otra base de datos (db_id={remote_db_id or 'desconocido'} != {expected_db_id}). "
-            "Ejecuta `pm restart` o usa `wait=True` para evitar mezclar instancias."
+            f"Hub daemon at {base_url} uses a different database (db_id={remote_db_id or 'unknown'} != {expected_db_id}). "
+            "Run `pm restart` or use `wait=True` to avoid mixing instances."
         )
 
 
@@ -2260,7 +2265,7 @@ def dispatch_async_via_daemon(
         )
     except httpx.HTTPError as exc:
         raise RuntimeError(
-            f"Error de conexión despachando tarea asíncrona en {base_url}: {exc}"
+            f"Connection error dispatching async task to {base_url}: {exc}"
         ) from exc
     if resp.status_code == 409:
         detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type", "").startswith("application/json") else resp.text
@@ -2269,7 +2274,7 @@ def dispatch_async_via_daemon(
         detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type", "").startswith("application/json") else resp.text
         raise ValueError(str(detail))
     if not resp.is_success:
-        raise RuntimeError(f"Error despachando tarea asíncrona en {base_url} (HTTP {resp.status_code}): {resp.text[:300]}")
+        raise RuntimeError(f"Error dispatching async task to {base_url} (HTTP {resp.status_code}): {resp.text[:300]}")
     body = resp.json()
     body["async"] = True
     return body
@@ -2311,7 +2316,7 @@ def resume_async_via_daemon(
         )
     except httpx.HTTPError as exc:
         raise RuntimeError(
-            f"Error de conexión reanudando tarea asíncrona en {base_url}: {exc}"
+            f"Connection error resuming async task on {base_url}: {exc}"
         ) from exc
     if resp.status_code == 409:
         detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type", "").startswith("application/json") else resp.text
@@ -2320,7 +2325,7 @@ def resume_async_via_daemon(
         detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type", "").startswith("application/json") else resp.text
         raise ValueError(str(detail))
     if not resp.is_success:
-        raise RuntimeError(f"Error reanudando tarea asíncrona en {base_url} (HTTP {resp.status_code}): {resp.text[:300]}")
+        raise RuntimeError(f"Error resuming async task on {base_url} (HTTP {resp.status_code}): {resp.text[:300]}")
     body = resp.json()
     body["async"] = True
     return body
@@ -2406,9 +2411,9 @@ def reconcile_orphan_runs(
             if status == "starting":
                 _cleanup_orphaned_starting_worktree(run)
             msg = (
-                "Encolado interrumpido (el proceso dueño se detuvo antes de iniciar la tarea)."
+                "Queue interrupted (owner process stopped before starting the task)."
                 if status == "queued"
-                else "Proceso interrumpido (el servidor se reinició o cerró mientras el agente seguía activo)."
+                else "Process interrupted (server restarted or shut down while the agent was still active)."
             )
             hub_db.finalize_run(
                 run_id,
@@ -2439,7 +2444,7 @@ def reconcile_orphan_runs(
         if not alive:
             if status == "starting":
                 _cleanup_orphaned_starting_worktree(run)
-            msg = "Proceso interrumpido (el servidor se reinició o cerró mientras el agente seguía activo)."
+            msg = "Process interrupted (server restarted or shut down while the agent was still active)."
             hub_db.finalize_run(
                 run_id,
                 {
@@ -2456,12 +2461,12 @@ def reconcile_orphan_runs(
     return reconciled
 
 
-def kill_run(run_id: str, reason: str = "Detenido por el usuario", *, db: HubDB | None = None) -> dict[str, Any]:
+def kill_run(run_id: str, reason: str = "Stopped by user", *, db: HubDB | None = None) -> dict[str, Any]:
     """Atomically transition an active run to `killed`, terminate its process/API task, and record partial diff."""
     hub_db = db or HubDB()
     claimed, transitioned = hub_db.claim_run_kill(run_id, reason)
     if not claimed:
-        raise ValueError(f"Run no encontrado: {run_id}")
+        raise ValueError(f"Run not found: {run_id}")
 
     proc = _ACTIVE_PROCS.get(run_id)
     terminated = False
@@ -2502,7 +2507,7 @@ def kill_run(run_id: str, reason: str = "Detenido por el usuario", *, db: HubDB 
         hub_db.append_event(
             run_id,
             "error",
-            f"Agente detenido (Kill): {reason}",
+            f"Agent stopped (Kill): {reason}",
             {"terminated_process": terminated, "reason": reason},
         )
 
@@ -2535,6 +2540,7 @@ def _classify_failure(
         for token in (
             'required the "mcp" permission',
             "mcp permission",
+            "interactive mcp permission",
             "permiso interactivo de mcp",
             "call_mcp_tool",
         )
@@ -2546,13 +2552,13 @@ def _classify_failure(
                 "recoverable": False,
                 "suggested_timeout_seconds": None,
                 "recommendation": (
-                    "El worker intentó usar una herramienta MCP (ej. Playwright) en headless tras editar archivos. "
-                    "El worktree conserva cambios en disco: revisa y verifica el diff existente en lugar de re-ejecutarlo "
-                    "desde cero, y cierra esta tarjeta con `resolve_failed_run` tras integrar."
+                    "Worker attempted to invoke an MCP tool (e.g. Playwright) in headless mode after editing files. "
+                    "The worktree retains changes on disk: review and verify the existing diff instead of re-running "
+                    "from scratch, then close this card with `resolve_failed_run` after integrating."
                 ),
                 "rule_hint": (
-                    f"- **No invocar herramientas MCP en workers headless ({provider}/{model})**: "
-                    f"los workers delegados deben validar con tests/build en terminal y dejar Playwright/MCP al Director o subagente QA."
+                    f"- **Do not invoke MCP tools in headless workers ({provider}/{model})**: "
+                    f"delegated workers should validate via terminal tests/builds and leave Playwright/MCP to the Director or a QA subagent."
                 ),
             }
         return {
@@ -2560,12 +2566,12 @@ def _classify_failure(
             "recoverable": True,
             "suggested_timeout_seconds": None,
             "recommendation": (
-                f"El worker intentó usar una herramienta MCP interactiva (`call_mcp_tool`) en headless. "
-                f"Relanza con `--supersedes {run_id}` indicando explícitamente que no invoque MCP/Playwright."
+                f"Worker attempted to invoke an interactive MCP tool (`call_mcp_tool`) in headless mode. "
+                f"Relaunch with `--supersedes {run_id}` explicitly instructing it not to invoke MCP/Playwright."
             ),
             "rule_hint": (
-                f"- **No invocar herramientas MCP en workers headless ({provider}/{model})**: "
-                f"los workers delegados deben evitar `call_mcp_tool`/Playwright en modo headless."
+                f"- **Do not invoke MCP tools in headless workers ({provider}/{model})**: "
+                f"delegated workers must avoid `call_mcp_tool`/Playwright in headless mode."
             ),
         }
 
@@ -2576,7 +2582,10 @@ def _classify_failure(
             'required the "shell" permission',
             'required the "write" permission',
             "no output produced",
+            "interactive command permission",
+            "interactive permission",
             "permiso interactivo",
+            "silently aborted after invoking",
             "abortó silenciosamente tras invocar",
             "auto-denied",
             "not allowed in plan mode",
@@ -2588,12 +2597,12 @@ def _classify_failure(
                 "recoverable": True,
                 "suggested_timeout_seconds": None,
                 "recommendation": (
-                    f"El worker en modo `readonly` intentó ejecutar un comando de terminal en headless (auto-denegado). "
-                    f"Relanza con `--supersedes {run_id}` sin comandos de terminal o cambia a `--isolation worktree` si requiere shell."
+                    f"Worker in `readonly` mode attempted to run a terminal command in headless mode (auto-denied). "
+                    f"Relaunch with `--supersedes {run_id}` without terminal commands or switch to `--isolation worktree` if shell access is required."
                 ),
                 "rule_hint": (
-                    f"- **Evitar comandos de terminal en `--isolation readonly` ({provider}/{model})**: "
-                    f"en headless `plan/readonly` los comandos se auto-deniegan; limitar el prompt a lectura de archivos o delegar en `worktree`."
+                    f"- **Avoid terminal commands in `--isolation readonly` ({provider}/{model})**: "
+                    f"in headless `plan/readonly` mode commands are auto-denied; limit the prompt to file reads or delegate in `worktree`."
                 ),
             }
         autonomy_now = str(run.get("autonomy_profile") or "").strip().lower()
@@ -2603,12 +2612,12 @@ def _classify_failure(
                 "recoverable": False,
                 "suggested_timeout_seconds": None,
                 "recommendation": (
-                    f"Permiso denegado en headless dentro de `project_autonomous` (regla de sandbox/deny o herramienta no cubierta por `command(*)`). "
-                    f"Revisa la última herramienta ejecutada, el diff parcial si existe y relanza acotando el comando con `--supersedes {run_id}`."
+                    f"Permission denied in headless mode under `project_autonomous` (sandbox/deny rule or tool not covered by `command(*)`). "
+                    f"Inspect the last invoked tool and any partial diff, then relaunch with a scoped command using `--supersedes {run_id}`."
                 ),
                 "rule_hint": (
-                    f"- **Permisos headless en {run.get('role_name') or 'worker'} ({provider}/{model})**: "
-                    f"en `project_autonomous` solo están permitidos comandos seguros en el worktree; evitar herramientas interactivas o comandos denegados."
+                    f"- **Headless permissions for {run.get('role_name') or 'worker'} ({provider}/{model})**: "
+                    f"under `project_autonomous` only safe worktree commands are allowed; avoid interactive tools or denied commands."
                 ),
             }
         return {
@@ -2616,17 +2625,22 @@ def _classify_failure(
             "recoverable": False,
             "suggested_timeout_seconds": None,
             "recommendation": (
-                f"Permiso interactivo denegado en headless. Ajusta la autonomía a `project_autonomous` "
-                f"(`pm project autonomy project_autonomous`) y relanza con `--supersedes {run_id}`."
+                f"Interactive permission denied in headless mode. Switch project autonomy to `project_autonomous` "
+                f"(`pm project autonomy project_autonomous`) and relaunch with `--supersedes {run_id}`."
             ),
             "rule_hint": (
-                f"- **Permisos headless en {run.get('role_name') or 'worker'} ({provider}/{model})**: "
-                f"usar perfil `project_autonomous` en worktrees para ejecutar tests/linters sin bloqueos interactivos."
+                f"- **Headless permissions for {run.get('role_name') or 'worker'} ({provider}/{model})**: "
+                f"use the `project_autonomous` profile in worktrees so tests/linters run without interactive blocks."
             ),
         }
 
-    if "worker atascado" in combined or "sin actividad" in combined:
-        match = re.search(r"sin\s+actividad\s*\((\d+)s\)", combined)
+    if (
+        "worker stalled" in combined
+        or "no activity" in combined
+        or "worker atascado" in combined
+        or "sin actividad" in combined
+    ):
+        match = re.search(r"(?:no\s+activity|sin\s+actividad)\s*\((\d+)s\)", combined)
         prev_stall = int(match.group(1)) if match else (timeout_s or 300)
         suggested_timeout = min(max(prev_stall * 2, prev_stall + 180), 1800)
         return {
@@ -2634,21 +2648,24 @@ def _classify_failure(
             "recoverable": True,
             "suggested_timeout_seconds": suggested_timeout,
             "recommendation": (
-                f"Worker detenido automáticamente por atasco sin salida ({prev_stall}s). "
-                f"Relanza con `--supersedes {run_id} --timeout {suggested_timeout}` o divide el alcance."
+                f"Worker was stopped automatically after stalling with no output ({prev_stall}s). "
+                f"Relaunch with `--supersedes {run_id} --timeout {suggested_timeout}` or narrow the task scope."
             ),
             "rule_hint": (
-                f"- **Evitar atascos sin salida en {run.get('role_name') or 'worker'} ({provider}/{model})**: "
-                f"acotar archivos y prompt en '{run['task_title'][:70]}' para que el worker emita progreso continuo."
+                f"- **Prevent output stalls in {run.get('role_name') or 'worker'} ({provider}/{model})**: "
+                f"scope files and prompt in '{run['task_title'][:70]}' so the worker emits continuous progress."
             ),
         }
 
-    if "timeout excedido" in combined or "timed out" in combined or (
-        run.get("exit_code") == -15 and "timeout" in combined
+    if (
+        "timeout exceeded" in combined
+        or "timeout excedido" in combined
+        or "timed out" in combined
+        or (run.get("exit_code") == -15 and "timeout" in combined)
     ):
         detected_timeout = timeout_s
         if detected_timeout is None:
-            match = re.search(r"timeout\s+excedido\s*\((\d+)s\)", combined)
+            match = re.search(r"timeout\s+(?:exceeded|excedido)\s*\((\d+)s\)", combined)
             if match:
                 detected_timeout = int(match.group(1))
         prev_t = detected_timeout if (detected_timeout and detected_timeout > 0) else 300
@@ -2658,12 +2675,12 @@ def _classify_failure(
             "recoverable": True,
             "suggested_timeout_seconds": suggested_timeout,
             "recommendation": (
-                f"Timeout excedido ({prev_t}s). Relanza con `--supersedes {run_id} --timeout {suggested_timeout}` "
-                f"o divide el alcance en subtareas más acotadas."
+                f"Timeout exceeded ({prev_t}s). Relaunch with `--supersedes {run_id} --timeout {suggested_timeout}` "
+                f"or split the scope into smaller subtasks."
             ),
             "rule_hint": (
-                f"- **Ajustar timeout y alcance en {run.get('role_name') or 'worker'} ({provider}/{model})**: "
-                f"la tarea '{run['task_title'][:70]}' agotó {prev_t}s; usar `--timeout {suggested_timeout}` o acotar archivos."
+                f"- **Tune timeout and scope for {run.get('role_name') or 'worker'} ({provider}/{model})**: "
+                f"task '{run['task_title'][:70]}' hit {prev_t}s; use `--timeout {suggested_timeout}` or narrow target files."
             ),
         }
 
@@ -2687,8 +2704,8 @@ def _classify_failure(
             "recoverable": True,
             "suggested_timeout_seconds": None,
             "recommendation": (
-                f"Error transitorio de red o cuota en {provider}/{model}. "
-                f"Relanza con `--supersedes {run_id}` o alterna a otro modelo/proveedor."
+                f"Transient network or quota error on {provider}/{model}. "
+                f"Relaunch with `--supersedes {run_id}` or switch to another model/provider."
             ),
             "rule_hint": None,
         }
@@ -2703,6 +2720,7 @@ def _classify_failure(
             "api key",
             "unrecognized arguments",
             "unknown option",
+            "not found in path",
             "no encontrado en path",
         )
     ):
@@ -2711,20 +2729,26 @@ def _classify_failure(
             "recoverable": False,
             "suggested_timeout_seconds": None,
             "recommendation": (
-                f"Error de modelo, flags o credenciales en {provider}. Verifica `pm roster --json` "
-                f"y relanza con `--supersedes {run_id}` usando un modelo válido."
+                f"Model, flag, or credential error on {provider}. Check `pm roster --json` "
+                f"and relaunch with `--supersedes {run_id}` using a valid model."
             ),
             "rule_hint": None,
         }
 
-    if "proceso interrumpido" in combined or "servidor se reinició" in combined:
+    if (
+        "process interrupted" in combined
+        or "server restarted" in combined
+        or "queue interrupted" in combined
+        or "proceso interrumpido" in combined
+        or "servidor se reinició" in combined
+    ):
         return {
             "failure_category": "process_interrupted",
             "recoverable": False,
             "suggested_timeout_seconds": None,
             "recommendation": (
-                f"Proceso interrumpido por reinicio/cierre del servidor. Relanza con `--supersedes {run_id}` "
-                f"o marca la tarjeta como resuelta con `resolve_failed_run`."
+                f"Process interrupted by server restart or shutdown. Relaunch with `--supersedes {run_id}` "
+                f"or close the card via `resolve_failed_run`."
             ),
             "rule_hint": None,
         }
@@ -2734,8 +2758,8 @@ def _classify_failure(
         "recoverable": False,
         "suggested_timeout_seconds": None,
         "recommendation": (
-            f"Fallo de ejecución en {provider}/{model}. Revisa el Post-Mortem, relanza con `--supersedes {run_id}` "
-            f"o ciérrala limpiamente con `resolve_failed_run` si ya fue cubierta."
+            f"Execution failure on {provider}/{model}. Review the Post-Mortem, relaunch with `--supersedes {run_id}`, "
+            f"or resolve cleanly with `resolve_failed_run` if already covered."
         ),
         "rule_hint": None,
     }
@@ -2753,7 +2777,7 @@ def _build_retry_cli_hint(run: dict[str, Any], suggested_timeout: int | None) ->
         parts.append(f"--model {run['model']}")
     if suggested_timeout:
         parts.append(f"--timeout {suggested_timeout}")
-    parts.append(f"--task {shlex.quote(str(run.get('task_title') or 'Reintento')[:80])}")
+    parts.append(f"--task {shlex.quote(str(run.get('task_title') or 'Retry')[:80])}")
     parts.append('"<prompt>"')
     return " ".join(parts)
 
@@ -2769,7 +2793,7 @@ def generate_postmortem(
     hub_db = db or HubDB()
     run = hub_db.get_run(run_id)
     if not run:
-        raise ValueError(f"Run no encontrado: {run_id}")
+        raise ValueError(f"Run not found: {run_id}")
 
     events = hub_db.list_events(run_id, limit=400)
     error_events = [e for e in events if e["kind"] in {"error", "stderr"}]
@@ -2786,17 +2810,17 @@ def generate_postmortem(
     diagnosis = _classify_failure(run, dedup_errors, timeout_s=timeout_s)
 
     if run["status"] == "killed":
-        root_cause = f"Ejecución detenida manualmente ({run.get('error_message') or 'sin motivo especificado'})."
+        root_cause = f"Manually stopped ({run.get('error_message') or 'no reason specified'})."
     elif dedup_errors:
-        root_cause = f"Fallo en {run['provider']} ({run['model'] or 'default'}): {dedup_errors[0][:240]}"
+        root_cause = f"Failure in {run['provider']} ({run['model'] or 'default'}): {dedup_errors[0][:240]}"
     else:
-        root_cause = f"El run terminó con estado '{run['status']}' (exit_code={run.get('exit_code')})."
+        root_cause = f"Run ended with status '{run['status']}' (exit_code={run.get('exit_code')})."
 
     # Build concise, actionable rule suggestion
-    scope_hint = f"tareas de {run['role_name']}" if run.get("role_name") else "delegaciones"
+    scope_hint = f"{run['role_name']} tasks" if run.get("role_name") else "delegations"
     rule_snippet = diagnosis.get("rule_hint") or (
-        f"- **Evitar en {scope_hint} ({run['provider']}/{run['model'] or 'default'})**: "
-        f"antes de cerrar cambios, validar contexto y comandos porque falló en '{run['task_title']}' "
+        f"- **Avoid in {scope_hint} ({run['provider']}/{run['model'] or 'default'})**: "
+        f"validate context and commands before closing changes after failure in '{run['task_title']}' "
         f"({dedup_errors[0][:140] if dedup_errors else run['status']})."
     )
 
@@ -2858,7 +2882,7 @@ def auto_triage_failed_run(
     hub_db = db or HubDB()
     run = hub_db.get_run(run_id)
     if not run:
-        raise ValueError(f"Run no encontrado: {run_id}")
+        raise ValueError(f"Run not found: {run_id}")
 
     report = generate_postmortem(run_id, save_as_lesson=False, timeout_s=timeout_s, db=hub_db)
     hub_db.append_event(
@@ -2874,10 +2898,10 @@ def auto_triage_failed_run(
 
     if notify_director:
         msg_body = (
-            f"Fallo en worker {run_id} ({run['provider']}/{run['model'] or 'default'} · rol {run.get('role_name') or 'worker'} · "
-            f"proyecto {run.get('project_name') or run['project_id']}): {report['root_cause']} "
-            f"| Recomendación: {report['recommendation']} "
-            f"| Cierre limpio: usa `--supersedes {run_id}` al reintentar o `resolve_failed_run(run_id='{run_id}', resolution='superseded'|'dismissed')`."
+            f"Worker failure {run_id} ({run['provider']}/{run['model'] or 'default'} · role {run.get('role_name') or 'worker'} · "
+            f"project {run.get('project_name') or run['project_id']}): {report['root_cause']} "
+            f"| Recommendation: {report['recommendation']} "
+            f"| Clean closure: pass `--supersedes {run_id}` when retrying or call `resolve_failed_run(run_id='{run_id}', resolution='superseded'|'dismissed')`."
         )
         msg = hub_db.create_message(
             root_run_id=str(run.get("root_run_id") or run_id),
@@ -2927,7 +2951,7 @@ def merge_run_with_lock(
         hub_db.update_run(run_id, updates)
         if res.get("worktree_cleaned"):
             hub_db.clear_worktree_path(run.get("worktree_path"), fallback_run_id=run_id)
-        hub_db.append_event(run_id, "status", f"Merge completado en {run['base_branch']}", res)
+        hub_db.append_event(run_id, "status", f"Merge completed into {run['base_branch']}", res)
         return res
 
 
@@ -2948,7 +2972,7 @@ def discard_run_with_lock(
             branch_name=run.get("branch_name"),
         )
         hub_db.clear_worktree_path(run.get("worktree_path"), fallback_run_id=run_id)
-        hub_db.append_event(run_id, "status", "Worktree descartado (con backup ref)", res)
+        hub_db.append_event(run_id, "status", "Worktree discarded (with backup ref)", res)
         return res
 
 

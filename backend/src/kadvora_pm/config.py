@@ -57,10 +57,10 @@ DEFAULT_ROSTER: dict[str, Any] = {
                 "claude-sonnet-5-5-medium",
             ],
             "strengths": [
-                "Arquitectura y análisis profundo (Gemini 4 Carbon)",
-                "Desarrollo diario y UI (Gemini 4 Neon High/XHigh)",
-                "Ejecución rápida y económica en cuota (Gemini 4 Hydrogen) + Orchestrator",
-                "Modelos partner incluidos (Claude Opus 5.5 / Sonnet 5.5)",
+                "Architecture & deep analysis (Gemini 4 Carbon)",
+                "Daily development & UI (Gemini 4 Neon High/XHigh)",
+                "Fast, quota-efficient execution (Gemini 4 Hydrogen) + Orchestrator",
+                "Included partner models (Claude Opus 5.5 / Sonnet 5.5)",
             ],
         },
         "codex": {
@@ -73,8 +73,8 @@ DEFAULT_ROSTER: dict[str, Any] = {
             "default_effort": "high",
             "models": ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"],
             "strengths": [
-                "Orquestación general y razonamiento complejo (gpt-6.3-astra)",
-                "Debugging y code review independiente",
+                "General orchestration & complex reasoning (gpt-6.3-astra)",
+                "Independent debugging & code review",
             ],
         },
         "claude": {
@@ -87,8 +87,8 @@ DEFAULT_ROSTER: dict[str, Any] = {
             "default_effort": "medium",
             "models": ["opus", "sonnet", "haiku"],
             "strengths": [
-                "Refactors amplios y diseño de arquitectura (opus / sonnet)",
-                "Documentación técnica y auditoría de código",
+                "Large-scale refactors & architecture design (opus / sonnet)",
+                "Technical documentation & code audits",
             ],
         },
         "opencode": {
@@ -101,14 +101,14 @@ DEFAULT_ROSTER: dict[str, Any] = {
             "default_effort": "medium",
             "models": [],
             "strengths": [
-                "Modelos alternativos (GLM, DeepSeek, Qwen) con CLI completo",
+                "Alternative models (GLM, DeepSeek, Qwen) with full CLI",
             ],
         },
         "openrouter": {
             "enabled": "auto",
             "display_name": "OpenRouter API",
             "billing": "api",
-            "subscription_label": "Pago por uso (API)",
+            "subscription_label": "Pay-as-you-go (API)",
             "monthly_subscription_usd": 0.0,
             "base_url": "https://openrouter.ai/api/v1",
             "api_key_env": "OPENROUTER_API_KEY",
@@ -122,15 +122,15 @@ DEFAULT_ROSTER: dict[str, Any] = {
                 "moonshotai/kimi-k3.1-pro",
             ],
             "strengths": [
-                "Catálogo unificado de 300+ modelos y control de saldo en vivo",
-                "Automatizaciones 24/7 y tareas masivas de bajo coste",
+                "Unified 300+ model catalog with live balance tracking",
+                "24/7 automations & high-volume low-cost tasks",
             ],
         },
         "lutheos": {
             "enabled": "auto",
             "display_name": "Lutheos API",
             "billing": "api",
-            "subscription_label": "Prepago por token · Sin retención (API)",
+            "subscription_label": "Prepaid per token · Zero retention (API)",
             "monthly_subscription_usd": 0.0,
             "base_url": "https://lutheos.com/v1",
             "api_key_env": "LUTHEOS_API_KEY",
@@ -146,15 +146,15 @@ DEFAULT_ROSTER: dict[str, Any] = {
                 "kimi-k3.1-pro-abliterated",
             ],
             "strengths": [
-                "Modelos abliterated sin rechazos y zero data retention",
-                "Compatible OpenAI/Anthropic SDK pago por token",
+                "Abliterated models with zero data retention",
+                "OpenAI/Anthropic SDK compatible pay-per-token",
             ],
         },
         "openuncensored": {
             "enabled": "auto",
             "display_name": "OpenUncensored API",
             "billing": "api",
-            "subscription_label": "Pago por uso · Uncensored (API)",
+            "subscription_label": "Pay-as-you-go · Uncensored (API)",
             "monthly_subscription_usd": 0.0,
             "base_url": "https://api.openuncensored.com/v1",
             "api_key_env": "OPENUNCENSORED_API_KEY",
@@ -171,8 +171,8 @@ DEFAULT_ROSTER: dict[str, Any] = {
                 "gemma-4-uncensored",
             ],
             "strengths": [
-                "Catálogo dedicado de modelos abliterated/uncensored (DeepSeek, GLM, Kimi, Qwen)",
-                "Descubrimiento automático de modelos desde /v1/models",
+                "Dedicated abliterated/uncensored model catalog (DeepSeek, GLM, Kimi, Qwen)",
+                "Automatic model discovery from /v1/models",
             ],
         },
     },
@@ -365,7 +365,7 @@ def detect_providers(
             if installed and probe_versions and binary_path:
                 version = _probe_version(binary_path)
             if not installed:
-                note = f"Binario '{CLI_BINARIES[pid]}' no encontrado en PATH"
+                note = f"Binary '{CLI_BINARIES[pid]}' not found in PATH"
         else:
             matched_env = ""
             for cand in [api_env, *api_env_fallbacks]:
@@ -374,13 +374,13 @@ def detect_providers(
                     break
             installed = bool(matched_env)
             if matched_env:
-                note = f"API key activa ({matched_env})"
+                note = f"Active API key ({matched_env})"
             else:
-                note = f"Define {api_env} en ~/.config/kadvora-pm/.env"
+                note = f"Set {api_env} in ~/.config/kadvora-pm/.env"
 
         if enabled_setting is False:
             available = False
-            note = "Desactivado manualmente en roster.yaml"
+            note = "Manually disabled in roster.yaml"
         elif enabled_setting is True:
             available = installed
         else:

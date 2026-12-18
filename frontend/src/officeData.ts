@@ -1153,7 +1153,7 @@ export function explainLessonPlain(
             "Los agentes validarán siempre que los datos existan antes de usarlos o mostrarlos en pantalla.",
         };
   }
-  if (raw.includes("detenida manualmente") || raw.includes("killed")) {
+  if (raw.includes("manually stopped") || raw.includes("detenida manualmente") || raw.includes("killed")) {
     return lang === "en"
       ? {
           whatHappened:

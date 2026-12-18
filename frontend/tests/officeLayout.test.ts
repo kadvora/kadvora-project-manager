@@ -128,7 +128,7 @@ function assertNoPairwiseOverlap(points: Point[], context: string) {
 }
 
 describe("Department-first office routing", () => {
-  it("routes AcmeApp direct frontend run (origin='director') to Desarrollo, NEVER Director's office", () => {
+  it("routes AcmeApp direct frontend run (origin='director') to Development, NEVER Director's office", () => {
     const run = makeRun({
       id: "run_075f7b3721",
       role_name: "frontend",
@@ -147,7 +147,7 @@ describe("Department-first office routing", () => {
     assert.equal(plan.targetActors[0].zone, "desk");
   });
 
-  it("routes architect, backend, frontend, reviewer, and infra to Desarrollo (never stealing Director chair)", () => {
+  it("routes architect, backend, frontend, reviewer, and infra to Development (never stealing Director chair)", () => {
     for (const role_name of ["architect", "backend", "frontend", "reviewer", "infra", "devops", "docker"]) {
       for (const origin of ["delegated", "director", "subagent"] as const) {
         const run = makeRun({ role_name, origin, status: "running" });
@@ -155,13 +155,13 @@ describe("Department-first office routing", () => {
         assert.equal(
           cls.preferredZone,
           "desk",
-          `role=${role_name} origin=${origin} must route to Desarrollo (desk), got ${cls.preferredZone}`,
+          `role=${role_name} origin=${origin} must route to Development (desk), got ${cls.preferredZone}`,
         );
       }
     }
   });
 
-  it("seats Infra/DevOps at DESK 03 beside the Desarrollo Server Rack and lights infraActive", () => {
+  it("seats Infra/DevOps at DESK 03 beside the Development Server Rack and lights infraActive", () => {
     const run = makeRun({
       id: "run_infra",
       role_name: "infra",
@@ -176,7 +176,7 @@ describe("Department-first office routing", () => {
     assert.deepEqual(plan.targetActors[0].target, DESK_BAYS[2].seat);
   });
 
-  it("routes only true executive director runs to Despacho Director (replacing resident Director)", () => {
+  it("routes only true executive director runs to Director Office (replacing resident Director)", () => {
     const dirRun = makeRun({
       id: "run_dir",
       role_name: "director",
@@ -198,7 +198,7 @@ describe("Department-first office routing", () => {
     assert.equal(plan.targetActors.find((a) => a.id === "r_qa")?.zone, "qa");
   });
 
-  it("NEVER clones multiple Director runs into Desarrollo desks or Zona Café", () => {
+  it("NEVER clones multiple Director runs into Development desks or Café Zone", () => {
     const runs: RunRecord[] = [
       makeRun({
         id: "dir_umbrella",
@@ -244,7 +244,7 @@ describe("Department-first office routing", () => {
     assert.equal(plan.hasActiveDirectorRun, true);
     assert.equal(plan.extraDirectorRunsCount, 1);
 
-    // Zero Director clones in Desarrollo or Zona Café
+    // Zero Director clones in Development or Café Zone
     assert.equal(plan.targetActors.filter((a) => a.zone === "desk").length, 0);
     assert.equal(plan.targetActors.filter((a) => a.zone === "director").length, 1);
     const loungeActors = plan.targetActors.filter((a) => a.zone === "lounge");
@@ -325,7 +325,7 @@ describe("Spatial & personal space invariants across all rooms", () => {
     );
   });
 
-  it("caps AcmeApp's 7 completed runs in Zona Café to 3 spaced avatars + 4 history badge with ZERO stacking", () => {
+  it("caps AcmeApp's 7 completed runs in Café Zone to 3 spaced avatars + 4 history badge with ZERO stacking", () => {
     const runs: RunRecord[] = [
       makeRun({
         id: "run_active_fe",
@@ -392,7 +392,7 @@ describe("Spatial & personal space invariants across all rooms", () => {
     assert.equal(plan.extraQaRunsCount, 1);
     assert.ok(plan.hiddenActiveCount > 0, "Overflow active runs must be counted rather than stacked");
 
-    // Strictly at most 1 Director, 1 Security, and 1 QA avatar across the ENTIRE office (NEVER spilled to Desarrollo!)
+    // Strictly at most 1 Director, 1 Security, and 1 QA avatar across the ENTIRE office (NEVER spilled to Development!)
     const directorActors = plan.targetActors.filter((a) => a.run.role_name === "director");
     assert.equal(directorActors.length, 1);
     assert.equal(directorActors[0].zone, "director");
@@ -405,11 +405,11 @@ describe("Spatial & personal space invariants across all rooms", () => {
     assert.equal(qaActors.length, 1);
     assert.equal(qaActors[0].zone, "qa");
 
-    // Desarrollo desks only host development roles (never security/qa/director)
+    // Development desks only host development roles (never security/qa/director)
     const deskActors = plan.targetActors.filter((a) => a.zone === "desk");
     assert.ok(
       deskActors.every((a) => a.run.role_name === "frontend" || a.run.role_name === "backend"),
-      "Security/QA/Director must NEVER spill into Desarrollo desks",
+      "Security/QA/Director must NEVER spill into Development desks",
     );
 
     // Verify 100% unique (x, y) coordinates & personal space within every room
@@ -455,7 +455,7 @@ describe("Spatial & personal space invariants across all rooms", () => {
       "2-agent meeting must sit diagonally across the table",
     );
 
-    // Path from top-left chair to Desarrollo must walk around the conference table (x: 508..724, y: 150..196)
+    // Path from top-left chair to Development must walk around the conference table (x: 508..724, y: 150..196)
     const path = buildWalkPath(MEETING_CHAIRS[0], "meeting", DESK_BAYS[0].seat, "desk");
     const full = [MEETING_CHAIRS[0], ...path];
     for (let i = 0; i < full.length - 1; i++) {
@@ -518,7 +518,7 @@ describe("Spatial & personal space invariants across all rooms", () => {
     assert.equal(failActor?.status, "failed");
     assert.equal(failActor?.zone, "desk");
 
-    // A running task with stale `kanban_column: "done"` MUST stay on an active desk, never Zona Café!
+    // A running task with stale `kanban_column: "done"` MUST stay on an active desk, never Café Zone!
     const runningStaleCol = makeRun({
       id: "run_running_stale",
       role_name: "backend",
@@ -531,7 +531,7 @@ describe("Spatial & personal space invariants across all rooms", () => {
     assert.equal(runningActor?.zone, "desk");
   });
 
-  it("hides retried QA/Security failures from the office floor and NEVER spills QA or Security into Desarrollo", () => {
+  it("hides retried QA/Security failures from the office floor and NEVER spills QA or Security into Development", () => {
     // Exact reproduction of observed bug: failed QA run_d436958588 with active substitute run_dadeb41c09
     const failedQaRetried = makeRun({
       id: "run_d436958588",
@@ -573,7 +573,7 @@ describe("Spatial & personal space invariants across all rooms", () => {
       createEmptySeatMemory("qa_retry_repro"),
     );
 
-    // Only the live substitutes occupy QA & Security; zero failed ghosts; zero avatars in Desarrollo
+    // Only the live substitutes occupy QA & Security; zero failed ghosts; zero avatars in Development
     assert.equal(plan.targetActors.length, 2);
     assert.equal(plan.targetActors.find((a) => a.id === "run_dadeb41c09")?.zone, "qa");
     assert.equal(plan.targetActors.find((a) => a.id === "run_sec_new")?.zone, "security");
@@ -826,7 +826,7 @@ describe("Spatial & personal space invariants across all rooms", () => {
     assert.equal(plan.hasActiveDirectorRun, false, "Queued director must NOT displace Resident Director");
     assert.equal(plan.queuedRunsCount, 2);
     assert.equal(plan.activeRunningCount, 1);
-    assert.equal(plan.occupiedDeskIndices.length, 1, "Only starting/running run lights a Desarrollo desk");
+    assert.equal(plan.occupiedDeskIndices.length, 1, "Only starting/running run lights a Development desk");
     assert.equal(plan.targetActors.length, 1);
     assert.equal(plan.targetActors[0].id, "run_s_be");
     assert.equal(plan.cardRuns.length, 3, "Queued runs remain visible in bottom office cards");
@@ -845,7 +845,7 @@ describe("Spatial & personal space invariants across all rooms", () => {
   });
 
   it("collapses multi-turn resumed threads to 1 avatar in 2D Office, keeps sticky desk continuity, and handles rho-cycles & QA tips", () => {
-    // 1. Active Turn 2 collapses completed Turn 1 (no duplicate avatar in Zona Café!)
+    // 1. Active Turn 2 collapses completed Turn 1 (no duplicate avatar in Café Zone!)
     //    AND keeps `actor.id === threadRootId` so appearance, motionRef & sticky seat persist across turns!
     const t1 = makeRun({
       id: "run_thread_t1",
@@ -890,7 +890,7 @@ describe("Spatial & personal space invariants across all rooms", () => {
     assert.deepEqual(threadActor.target, DESK_BAYS[1].seat, "Multi-turn thread keeps its exact sticky desk!");
     assert.equal(planActive.hiddenLoungeCount, 0);
 
-    // 2. When T1 is `done` and T2 is `queued`, T1 keeps resting in Zona Café while queuedRunsCount === 1
+    // 2. When T1 is `done` and T2 is `queued`, T1 keeps resting in Café Zone while queuedRunsCount === 1
     const t2Queued = { ...t2, status: "queued" as const };
     const planQueued = planOfficeFloor([t1, t2Queued], [], createEmptySeatMemory("thread_test_q"));
     assert.equal(planQueued.targetActors.length, 1);
@@ -898,7 +898,7 @@ describe("Spatial & personal space invariants across all rooms", () => {
     assert.equal(planQueued.targetActors[0].zone, "lounge");
     assert.equal(planQueued.queuedRunsCount, 1);
 
-    // 3. When Turn 2 finishes `done`, only Turn 2 sits in Zona Café (Turn 1 does NOT take a 2nd lounge spot)
+    // 3. When Turn 2 finishes `done`, only Turn 2 sits in Café Zone (Turn 1 does NOT take a 2nd lounge spot)
     const t2Done = { ...t2, status: "done" as const };
     const planDone = planOfficeFloor([t1, t2Done], [], createEmptySeatMemory("thread_test_2"));
     assert.equal(planDone.targetActors.length, 1);

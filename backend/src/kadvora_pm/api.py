@@ -62,7 +62,7 @@ class CreateRunPayload(BaseModel):
     isolation: str | None = None
     sandbox: bool = True
     role_name: str = "worker"
-    caller_label: str = "Panel Web"
+    caller_label: str = "Web Dashboard"
     root_run_id: str | None = None
     parent_run_id: str | None = None
     supersedes_run_id: str | None = None
@@ -95,7 +95,7 @@ class ResolveRunPayload(BaseModel):
     resolution: str = Field(default="superseded", min_length=1, max_length=32)
     superseded_by_run_id: str | None = None
     note: str = Field(default="", max_length=500)
-    actor_label: str = Field(default="Panel Web", max_length=80)
+    actor_label: str = Field(default="Web Dashboard", max_length=80)
 
 
 class RegisterExternalRunPayload(BaseModel):
@@ -138,13 +138,13 @@ class CompleteExternalRunPayload(BaseModel):
 
 class ResumeRunPayload(BaseModel):
     prompt: str = Field(min_length=1)
-    caller_label: str = "Panel Web"
+    caller_label: str = "Web Dashboard"
     parent_run_id: str | None = None
     root_run_id: str | None = None
 
 
 class KillRunPayload(BaseModel):
-    reason: str = "Detenido desde el panel"
+    reason: str = "Stopped from dashboard"
 
 
 class PostMortemPayload(BaseModel):
@@ -191,7 +191,7 @@ class KanbanColumnPayload(BaseModel):
     color: str = "indigo"
     slug: str | None = None
     position: int | None = None
-    created_by: str = "Usuario"
+    created_by: str = "User"
 
 
 class MoveRunColumnPayload(BaseModel):
@@ -232,7 +232,7 @@ class LaunchTemplatePayload(BaseModel):
     max_budget_usd: float | None = Field(default=None, gt=0, le=10000)
     provider_override: str | None = None
     autonomy_profile: str | None = None
-    caller_label: str = "Director · Plantilla"
+    caller_label: str = "Director · Template"
 
 
 # Keep strong references to background tasks spawned from the UI
@@ -267,7 +267,7 @@ def create_app(
             hub_db = await asyncio.to_thread(get_db)
             await asyncio.to_thread(reconcile_orphan_runs, hub_db)
         except Exception:
-            logger.exception("Error reconciliando runs huérfanos al arrancar")
+            logger.exception("Error reconciling orphan runs on startup")
         try:
             yield
         finally:
@@ -278,7 +278,7 @@ def create_app(
                 _done, still_pending = await asyncio.wait(pending, timeout=2.2)
                 if still_pending:
                     logger.warning(
-                        "Algunas tareas en segundo plano (%d) no terminaron en 2.2s durante el apagado.",
+                        "Some background tasks (%d) did not finish within 2.2s during shutdown.",
                         len(still_pending),
                     )
 
@@ -313,7 +313,7 @@ def create_app(
 
         return JSONResponse(
             status_code=401,
-            content={"detail": "No autorizado: falta o es inválido X-Kadvora-Token."},
+            content={"detail": "Unauthorized: missing or invalid X-Kadvora-Token."},
         )
 
     app.add_middleware(
@@ -555,7 +555,7 @@ def create_app(
         hub_db = get_db()
         run = hub_db.get_run(run_id)
         if not run:
-            raise HTTPException(status_code=404, detail=f"Run no encontrado: {run_id}")
+            raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
         events = hub_db.list_events(run_id, limit=500)
         return {"run": run, "events": events}
 
@@ -604,7 +604,7 @@ def create_app(
             try:
                 await run_prepared_delegation(prepared, db=hub_db)
             except Exception as exc:
-                logger.exception("Error inesperado ejecutando run %s", prepared.run_id)
+                logger.exception("Unexpected error running %s", prepared.run_id)
                 await asyncio.to_thread(
                     hub_db.finalize_run,
                     prepared.run_id,
@@ -731,18 +731,18 @@ def create_app(
         hub_db = get_db()
         prev = await asyncio.to_thread(hub_db.get_run, run_id)
         if not prev:
-            raise HTTPException(status_code=404, detail=f"Run no encontrado: {run_id}")
+            raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
         if not prev.get("provider_session_id"):
             raise HTTPException(
                 status_code=400,
-                detail="Este run no capturó un session_id reanudable del proveedor.",
+                detail="This run did not capture a resumable provider session_id.",
             )
 
         prev_title = str(prev.get("task_title") or "")
         follow_title = (
             prev_title
             if prev_title.startswith(("Continuación:", "Follow-up:"))
-            else f"Continuación: {prev_title}"
+            else f"Follow-up: {prev_title}"
         )
         req = DelegateRequest(
             provider=prev["provider"],
@@ -795,7 +795,7 @@ def create_app(
             return kill_run(run_id, reason=payload.reason, db=get_db())
         except ValueError as exc:
             msg = str(exc)
-            if "no encontrado" in msg.lower():
+            if "not found" in msg.lower() or "no encontrado" in msg.lower():
                 raise HTTPException(status_code=404, detail=msg) from exc
             raise HTTPException(status_code=409, detail=msg) from exc
 
@@ -815,7 +815,7 @@ def create_app(
         hub_db = get_db()
         run = hub_db.get_run(run_id)
         if not run:
-            raise HTTPException(status_code=404, detail=f"Run no encontrado: {run_id}")
+            raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
         proj_root = Path(run["project_root_path"]) if run.get("project_root_path") else Path(".")
         already_merged = bool(run.get("merged_at") or hub_db.find_merged_run_in_lineage(run_id))
         # Once integrated, render the persisted historical diff rather than live post-merge edits from a kept worktree
@@ -951,7 +951,7 @@ def create_app(
     def create_kanban_column_endpoint(payload: KanbanColumnPayload) -> dict[str, Any]:
         hub_db = get_db()
         if not hub_db.get_project(payload.project_id):
-            raise HTTPException(status_code=404, detail=f"Proyecto no encontrado: {payload.project_id}")
+            raise HTTPException(status_code=404, detail=f"Project not found: {payload.project_id}")
         try:
             return hub_db.create_kanban_column(
                 project_id=payload.project_id,
@@ -979,7 +979,7 @@ def create_app(
     def move_run_kanban_endpoint(run_id: str, payload: MoveRunColumnPayload) -> dict[str, Any]:
         hub_db = get_db()
         if not hub_db.get_run(run_id):
-            raise HTTPException(status_code=404, detail=f"Run no encontrado: {run_id}")
+            raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
         try:
             updated = hub_db.move_run_kanban_column(run_id, payload.column_slug)
         except ValueError as exc:
@@ -990,7 +990,7 @@ def create_app(
     def archive_run_endpoint(run_id: str, payload: ArchiveRunPayload | None = None) -> dict[str, Any]:
         hub_db = get_db()
         if not hub_db.get_run(run_id):
-            raise HTTPException(status_code=404, detail=f"Run no encontrado: {run_id}")
+            raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
         archived = payload.archived if payload is not None else True
         updated = hub_db.set_run_archived(run_id, archived=archived)
         return {"status": "archived" if archived else "restored", "run": updated}
@@ -1021,7 +1021,7 @@ def create_app(
         hub_db = get_db()
         lesson = hub_db.get_lesson(lesson_id)
         if not lesson:
-            raise HTTPException(status_code=404, detail=f"Lección no encontrada: {lesson_id}")
+            raise HTTPException(status_code=404, detail=f"Lesson not found: {lesson_id}")
         target_scope = payload.scope if payload is not None else "project"
 
         if target_scope == "global":
@@ -1031,7 +1031,7 @@ def create_app(
             except OSError as exc:
                 raise HTTPException(
                     status_code=500,
-                    detail=f"No se pudo guardar/sincronizar la lección global: {exc}",
+                    detail=f"Could not save/sync global lesson: {exc}",
                 ) from exc
             hub_db.mark_lesson_applied_global(lesson_id)
             return {
@@ -1045,15 +1045,16 @@ def create_app(
         if not project_root.exists() or not project_root.is_dir():
             raise HTTPException(
                 status_code=400,
-                detail=f"El directorio del proyecto ya no existe: {project_root}",
+                detail=f"Project directory no longer exists: {project_root}",
             )
         agents_md = project_root / "AGENTS.md"
         try:
             existing = agents_md.read_text(encoding="utf-8") if agents_md.exists() else "# AGENTS.md\n"
             snippet = lesson["rule_snippet"].strip()
             if snippet not in existing:
-                section_header = "## Lecciones aprendidas (Kadvora Hub)"
-                if section_header in existing:
+                section_header = "## Lessons Learned (Kadvora Hub)"
+                legacy_header = "## Lecciones aprendidas (Kadvora Hub)"
+                if section_header in existing or legacy_header in existing:
                     new_text = existing.rstrip() + f"\n{snippet}\n"
                 else:
                     new_text = existing.rstrip() + f"\n\n{section_header}\n\n{snippet}\n"
@@ -1061,7 +1062,7 @@ def create_app(
         except OSError as exc:
             raise HTTPException(
                 status_code=500,
-                detail=f"No se pudo escribir en {agents_md}: {exc}",
+                detail=f"Could not write to {agents_md}: {exc}",
             ) from exc
         hub_db.mark_lesson_applied(lesson_id)
         return {"status": "applied", "scope": "project", "path": str(agents_md)}
@@ -1103,7 +1104,7 @@ def create_app(
         hub_db = get_db()
         tpl = await asyncio.to_thread(hub_db.get_template, template_id)
         if not tpl:
-            raise HTTPException(status_code=404, detail=f"Plantilla no encontrada: {template_id}")
+            raise HTTPException(status_code=404, detail=f"Template not found: {template_id}")
 
         roster = await asyncio.to_thread(load_roster)
         try:
@@ -1115,7 +1116,7 @@ def create_app(
 
         steps = tpl.get("steps") or []
         if not steps:
-            raise HTTPException(status_code=400, detail="La plantilla no contiene pasos ejecutables.")
+            raise HTTPException(status_code=400, detail="Template contains no executable steps.")
 
         detected = await asyncio.to_thread(detect_providers, roster=roster)
         available_ids = {p.id for p in detected if p.available}
@@ -1124,7 +1125,7 @@ def create_app(
         if not fallback_any:
             raise HTTPException(
                 status_code=400,
-                detail="No hay ningún proveedor CLI o API disponible hoy. Revisa la pestaña Proveedores.",
+                detail="No CLI or API provider is available today. Check the Providers tab.",
             )
 
         proj = await asyncio.to_thread(hub_db.upsert_project, safe_dir)
@@ -1136,7 +1137,7 @@ def create_app(
                     title=str(col["title"]),
                     subtitle=str(col.get("subtitle") or ""),
                     color=str(col.get("color") or "indigo"),
-                    created_by=f"Plantilla · {tpl['name'][:24]}",
+                    created_by=f"Template · {tpl['name'][:24]}",
                 )
 
         effective_budget = (
@@ -1198,7 +1199,7 @@ def create_app(
                     root_run_id=mission_root_id,
                     key=str(agr["key"]),
                     value=str(agr["value"]).replace("{{goal}}", goal_clean),
-                    updated_by_label=f"Plantilla · {tpl['name']}",
+                    updated_by_label=f"Template · {tpl['name']}",
                 )
 
         async def _pipeline_runner() -> None:
@@ -1215,10 +1216,10 @@ def create_app(
                             await asyncio.to_thread(
                                 hub_db.create_message,
                                 root_run_id=mission_root_id,
-                                from_label="Contabilidad · Presupuesto",
+                                from_label="Accounting · Budget",
                                 to_target="director",
                                 kind="blocker",
-                                body=f"Pipeline detenido antes de la siguiente oleada: presupuesto agotado (${b['spent_usd']:.4f} / ${b['max_budget_usd']:.2f}).",
+                                body=f"Pipeline stopped before next wave: budget exceeded (${b['spent_usd']:.4f} / ${b['max_budget_usd']:.2f}).",
                             )
                             return
                     if any(
@@ -1242,10 +1243,10 @@ def create_app(
                             await asyncio.to_thread(
                                 hub_db.create_message,
                                 root_run_id=mission_root_id,
-                                from_label=f"Plantilla · {tpl['name']}",
+                                from_label=f"Template · {tpl['name']}",
                                 to_target="director",
                                 kind="blocker",
-                                body=f"Paso '{step.get('role_name')}' omitido: {exc}",
+                                body=f"Step '{step.get('role_name')}' skipped: {exc}",
                             )
                     if not next_preps:
                         return
@@ -1254,7 +1255,7 @@ def create_app(
                         return_exceptions=True,
                     )
             except Exception:
-                logger.exception("Error ejecutando pipeline de plantilla %s", template_id)
+                logger.exception("Error running template pipeline %s", template_id)
 
         task = asyncio.create_task(_pipeline_runner())
         _track_task(task)
@@ -1311,7 +1312,7 @@ def create_app(
         assets_root = (STATIC_DIR / "assets").resolve()
         candidate = (assets_root / asset_path).resolve()
         if not candidate.is_relative_to(assets_root) or not candidate.is_file():
-            raise HTTPException(status_code=404, detail="Asset no encontrado")
+            raise HTTPException(status_code=404, detail="Asset not found")
         return FileResponse(str(candidate), headers={"Cache-Control": "no-cache, must-revalidate"})
 
     @app.get("/brand/{asset_path:path}")
@@ -1319,7 +1320,7 @@ def create_app(
         brand_root = (STATIC_DIR / "brand").resolve()
         candidate = (brand_root / asset_path).resolve()
         if not candidate.is_relative_to(brand_root) or not candidate.is_file():
-            raise HTTPException(status_code=404, detail="Asset de marca no encontrado")
+            raise HTTPException(status_code=404, detail="Brand asset not found")
         return FileResponse(str(candidate), headers={"Cache-Control": "no-cache, must-revalidate"})
 
     _ROOT_PUBLIC_FILES: dict[str, str] = {
@@ -1339,7 +1340,7 @@ def create_app(
     @app.get("/{full_path:path}")
     def spa_fallback(full_path: str) -> Any:
         if full_path.startswith("api/"):
-            raise HTTPException(status_code=404, detail="Endpoint API no encontrado")
+            raise HTTPException(status_code=404, detail="API endpoint not found")
         if full_path in _ROOT_PUBLIC_FILES:
             public_file = (STATIC_DIR / full_path).resolve()
             if public_file.is_relative_to(STATIC_DIR.resolve()) and public_file.is_file():
@@ -1348,7 +1349,7 @@ def create_app(
                     media_type=_ROOT_PUBLIC_FILES[full_path],
                     headers={"Cache-Control": "no-cache, must-revalidate"},
                 )
-            raise HTTPException(status_code=404, detail="Archivo público no encontrado")
+            raise HTTPException(status_code=404, detail="Public file not found")
         index_html = STATIC_DIR / "index.html"
         if index_html.exists():
             html = index_html.read_text(encoding="utf-8")
@@ -1361,7 +1362,7 @@ def create_app(
         return {
             "service": "Kadvora Project Manager",
             "status": "api-only",
-            "hint": "Compila el frontend con `cd frontend && npm run build` o `./start.sh --build`.",
+            "hint": "Build the frontend with `cd frontend && npm run build` or `./start.sh --build`.",
         }
 
     return app

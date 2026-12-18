@@ -110,22 +110,22 @@ def validate_provider_url(url: str, *, resolve_dns: bool = False) -> str:
     """Validate an external provider base_url against SSRF (HTTPS only, public hosts only)."""
     cleaned = (url or "").strip().rstrip("/")
     if not cleaned:
-        raise ValueError("base_url no puede estar vacío para un proveedor API.")
+        raise ValueError("base_url cannot be empty for an API provider.")
 
     parsed = urlparse(cleaned)
     if parsed.scheme.lower() != "https":
         raise ValueError(
-            f"base_url insegura ('{cleaned}'): solo se permiten endpoints HTTPS públicos."
+            f"Insecure base_url ('{cleaned}'): only public HTTPS endpoints are allowed."
         )
     host = (parsed.hostname or "").strip().lower()
     if not host:
-        raise ValueError(f"base_url sin host válido: '{cleaned}'.")
+        raise ValueError(f"base_url has no valid host: '{cleaned}'.")
     if parsed.username or parsed.password:
-        raise ValueError("base_url no puede incluir credenciales embebidas en la URL.")
+        raise ValueError("base_url must not include embedded credentials.")
     if host in {"localhost", "localhost.localdomain", "metadata.google.internal"} or host.endswith(
         (".local", ".internal", ".localhost")
     ):
-        raise ValueError(f"Host interno no permitido en base_url: '{host}'.")
+        raise ValueError(f"Internal host not allowed in base_url: '{host}'.")
 
     # Reject literal private/loopback/link-local/metadata IPs
     try:
@@ -134,18 +134,18 @@ def validate_provider_url(url: str, *, resolve_dns: bool = False) -> str:
         pass
     else:
         if _is_forbidden_ip(host):
-            raise ValueError(f"Dirección IP privada/interna bloqueada en base_url: '{host}'.")
+            raise ValueError(f"Private/internal IP address blocked in base_url: '{host}'.")
 
     if resolve_dns:
         try:
             infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
         except OSError as exc:
-            raise ValueError(f"No se pudo resolver el host '{host}': {exc}") from exc
+            raise ValueError(f"Could not resolve host '{host}': {exc}") from exc
         for info in infos:
             ip_str = info[4][0]
             if _is_forbidden_ip(ip_str):
                 raise ValueError(
-                    f"El host '{host}' resuelve a una IP interna/privada bloqueada ({ip_str})."
+                    f"Host '{host}' resolves to a blocked internal/private IP ({ip_str})."
                 )
 
     return cleaned
@@ -155,18 +155,18 @@ def validate_api_key_env(env_name: str) -> str:
     """Validate an api_key_env reference to prevent arbitrary environment secret exfiltration."""
     cleaned = (env_name or "").strip()
     if not cleaned:
-        raise ValueError("api_key_env no puede estar vacío.")
+        raise ValueError("api_key_env cannot be empty.")
     if cleaned in FORBIDDEN_ENV_EXACT or any(cleaned.startswith(p) for p in FORBIDDEN_ENV_PREFIXES):
         raise ValueError(
-            f"Variable '{cleaned}' bloqueada por seguridad: no puede usarse como api_key_env."
+            f"Environment variable '{cleaned}' is blocked for security: cannot be used as api_key_env."
         )
     if "MANAGEMENT" in cleaned:
         raise ValueError(
-            f"Variable de administración '{cleaned}' bloqueada como api_key_env."
+            f"Management variable '{cleaned}' is blocked as api_key_env."
         )
     if not ALLOWED_API_KEY_ENV_RE.match(cleaned):
         raise ValueError(
-            f"Nombre de variable api_key_env inválido ('{cleaned}'): usa formato MAYÚSCULAS terminado en _API_KEY (ej. MI_PROVEEDOR_API_KEY)."
+            f"Invalid api_key_env variable name ('{cleaned}'): use UPPERCASE ending in _API_KEY (e.g. MY_PROVIDER_API_KEY)."
         )
     return cleaned
 
@@ -174,17 +174,17 @@ def validate_api_key_env(env_name: str) -> str:
 def validate_roster_payload(roster: dict[str, Any]) -> dict[str, Any]:
     """Strictly validate a PUT /api/roster payload before writing to roster.yaml."""
     if not isinstance(roster, dict):
-        raise ValueError("El payload de roster debe ser un objeto JSON.")
+        raise ValueError("Roster payload must be a JSON object.")
 
     allowed_top_keys = {"guardrails", "providers", "custom_pricing_per_mtok", "security"}
     unknown_top = set(roster.keys()) - allowed_top_keys
     if unknown_top:
-        raise ValueError(f"Claves no permitidas en roster: {', '.join(sorted(unknown_top))}")
+        raise ValueError(f"Disallowed top-level roster keys: {', '.join(sorted(unknown_top))}")
 
     guardrails = roster.get("guardrails")
     if guardrails is not None:
         if not isinstance(guardrails, dict):
-            raise ValueError("guardrails debe ser un objeto.")
+            raise ValueError("guardrails must be an object.")
         for int_key, lo, hi in (
             ("max_depth", 1, 6),
             ("max_runs_per_tree", 1, 50),
@@ -196,25 +196,25 @@ def validate_roster_payload(roster: dict[str, Any]) -> dict[str, Any]:
             if int_key in guardrails:
                 val = guardrails[int_key]
                 if not isinstance(val, int) or isinstance(val, bool) or not (lo <= val <= hi):
-                    raise ValueError(f"guardrails.{int_key} debe ser un entero entre {lo} y {hi}.")
+                    raise ValueError(f"guardrails.{int_key} must be an integer between {lo} and {hi}.")
 
     providers = roster.get("providers")
     if providers is not None:
         if not isinstance(providers, dict):
-            raise ValueError("providers debe ser un diccionario de proveedores.")
+            raise ValueError("providers must be a provider dictionary.")
         for pid, pcfg in providers.items():
             if not isinstance(pid, str) or not re.match(r"^[a-z0-9][a-z0-9_-]{0,40}$", pid):
-                raise ValueError(f"ID de proveedor inválido: '{pid}'.")
+                raise ValueError(f"Invalid provider ID: '{pid}'.")
             if not isinstance(pcfg, dict):
-                raise ValueError(f"Configuración inválida para el proveedor '{pid}'.")
+                raise ValueError(f"Invalid configuration for provider '{pid}'.")
 
             enabled = pcfg.get("enabled", "auto")
             if enabled not in ("auto", True, False):
-                raise ValueError(f"providers.{pid}.enabled debe ser 'auto', true o false.")
+                raise ValueError(f"providers.{pid}.enabled must be 'auto', true, or false.")
 
             billing = pcfg.get("billing")
             if billing is not None and billing not in ("subscription", "api"):
-                raise ValueError(f"providers.{pid}.billing debe ser 'subscription' o 'api'.")
+                raise ValueError(f"providers.{pid}.billing must be 'subscription' or 'api'.")
 
             base_url = pcfg.get("base_url")
             if base_url is not None and str(base_url).strip():
@@ -227,7 +227,7 @@ def validate_roster_payload(roster: dict[str, Any]) -> dict[str, Any]:
             fallbacks = pcfg.get("api_key_env_fallbacks")
             if fallbacks is not None:
                 if not isinstance(fallbacks, list):
-                    raise ValueError(f"providers.{pid}.api_key_env_fallbacks debe ser una lista.")
+                    raise ValueError(f"providers.{pid}.api_key_env_fallbacks must be a list.")
                 for fb in fallbacks:
                     if str(fb).strip():
                         validate_api_key_env(str(fb))
@@ -235,18 +235,18 @@ def validate_roster_payload(roster: dict[str, Any]) -> dict[str, Any]:
             extra_headers = pcfg.get("extra_headers")
             if extra_headers is not None:
                 if not isinstance(extra_headers, dict):
-                    raise ValueError(f"providers.{pid}.extra_headers debe ser un objeto.")
+                    raise ValueError(f"providers.{pid}.extra_headers must be an object.")
                 for hk, hv in extra_headers.items():
                     if str(hk).strip().lower() in {"authorization", "host", "cookie"}:
                         raise ValueError(
-                            f"Cabecera '{hk}' no permitida en providers.{pid}.extra_headers."
+                            f"Header '{hk}' is not allowed in providers.{pid}.extra_headers."
                         )
                     if not isinstance(hv, str) or len(hv) > 512:
-                        raise ValueError(f"Valor inválido para cabecera '{hk}'.")
+                        raise ValueError(f"Invalid value for header '{hk}'.")
 
     pricing = roster.get("custom_pricing_per_mtok")
     if pricing is not None and not isinstance(pricing, dict):
-        raise ValueError("custom_pricing_per_mtok debe ser un diccionario.")
+        raise ValueError("custom_pricing_per_mtok must be a dictionary.")
 
     return roster
 
@@ -300,7 +300,7 @@ def validate_project_path(
     """Resolve and validate that an HTTP-submitted project_path is a safe, authorized directory."""
     resolved = Path(project_path).expanduser().resolve()
     if not resolved.exists() or not resolved.is_dir():
-        raise ValueError(f"Ruta de proyecto no válida: {project_path}")
+        raise ValueError(f"Invalid project path: {project_path}")
 
     resolved_str = str(resolved)
     home = Path.home().resolve()
@@ -315,15 +315,15 @@ def validate_project_path(
     if resolved == Path("/") or any(
         resolved_str == p or resolved_str.startswith(p + "/") for p in SENSITIVE_PATH_PREFIXES
     ):
-        raise PermissionError(f"Ruta del sistema bloqueada por seguridad: {resolved}")
+        raise PermissionError(f"System path blocked for security: {resolved}")
     if any(resolved == s or resolved.is_relative_to(s) for s in sensitive_home):
-        raise PermissionError(f"Directorio sensible bloqueado por seguridad: {resolved}")
+        raise PermissionError(f"Sensitive directory blocked for security: {resolved}")
 
     allowed_roots = get_allowed_project_roots(db=db, roster=roster)
     if not any(resolved == root or resolved.is_relative_to(root) for root in allowed_roots):
         raise PermissionError(
-            f"Ruta fuera de las raíces de proyectos autorizadas ({resolved}). "
-            "Usa un directorio dentro de ~/projects o regístralo en roster.yaml (security.allowed_project_roots)."
+            f"Path outside authorized project roots ({resolved}). "
+            "Use a directory inside ~/projects or register it in roster.yaml (security.allowed_project_roots)."
         )
     return resolved
 

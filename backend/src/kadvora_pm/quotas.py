@@ -243,7 +243,7 @@ def fetch_agy_quota() -> dict[str, Any]:
             "source": "agy usage --json",
             "status": "not_installed",
             "groups": [],
-            "note": "CLI 'agy' no encontrado en PATH.",
+            "note": "CLI 'agy' not found in PATH.",
         }
     try:
         proc = subprocess.run(
@@ -255,14 +255,14 @@ def fetch_agy_quota() -> dict[str, Any]:
         )
         out = proc.stdout.strip()
         if proc.returncode != 0 or not out:
-            err = (proc.stderr or out or "sin salida").strip().splitlines()[-1][:160]
+            err = (proc.stderr or out or "no output").strip().splitlines()[-1][:160]
             return {
                 "provider": "agy",
                 "display_name": "Antigravity (Google AI)",
                 "source": "agy usage --json",
                 "status": "error",
                 "groups": [],
-                "note": f"No se pudo consultar cuota: {err}",
+                "note": f"Could not fetch quota: {err}",
             }
         # Find JSON object in stdout (skip any non-JSON preamble)
         json_start = out.find("{")
@@ -289,7 +289,7 @@ def fetch_openrouter_quota() -> dict[str, Any]:
             "source": "OpenRouter REST API",
             "status": "unconfigured",
             "balance": None,
-            "note": "Define OPENROUTER_API_KEY (y opcionalmente OPENROUTER_MANAGEMENT_KEY) en .env.",
+            "note": "Set OPENROUTER_API_KEY (and optionally OPENROUTER_MANAGEMENT_KEY) in .env.",
         }
 
     balance: dict[str, Any] = {}
@@ -370,8 +370,8 @@ def fetch_claude_quota() -> dict[str, Any]:
                 rl = raw.get("rate_limits", raw) if isinstance(raw, dict) else {}
                 buckets: list[dict[str, Any]] = []
                 for key, label, win in (
-                    ("five_hour", "Ventana 5 horas", "5h"),
-                    ("seven_day", "Límite semanal", "weekly"),
+                    ("five_hour", "5-hour window", "5h"),
+                    ("seven_day", "Weekly limit", "weekly"),
                 ):
                     item = rl.get(key)
                     if isinstance(item, dict) and isinstance(item.get("used_percentage"), (int, float)):
@@ -391,7 +391,7 @@ def fetch_claude_quota() -> dict[str, Any]:
                                 "remaining_pct": rem,
                                 "used_pct": used,
                                 "reset_time": reset_iso,
-                                "description": f"Capturado desde statusLine local ({path.name})",
+                                "description": f"Captured from local statusLine ({path.name})",
                             }
                         )
                 if buckets:
@@ -413,9 +413,9 @@ def fetch_claude_quota() -> dict[str, Any]:
         "status": "setup_hint" if installed else "not_installed",
         "groups": [],
         "note": (
-            "Activa el hook oficial `statusLine` en ~/.claude/settings.json para leer 5h y 7d automáticamente."
+            "Enable the official `statusLine` hook in ~/.claude/settings.json to read 5h and 7d quotas automatically."
             if installed
-            else "CLI 'claude' no instalado aún."
+            else "CLI 'claude' is not installed yet."
         ),
     }
 
@@ -445,8 +445,8 @@ def fetch_codex_quota() -> dict[str, Any]:
                         continue
                     buckets: list[dict[str, Any]] = []
                     for key, label, win in (
-                        ("primary", "Ventana 5 horas", "5h"),
-                        ("secondary", "Límite semanal", "weekly"),
+                        ("primary", "5-hour window", "5h"),
+                        ("secondary", "Weekly limit", "weekly"),
                     ):
                         item = rl.get(key)
                         if isinstance(item, dict) and isinstance(item.get("used_percent"), (int, float)):
@@ -466,7 +466,7 @@ def fetch_codex_quota() -> dict[str, Any]:
                                     "remaining_pct": rem,
                                     "used_pct": used,
                                     "reset_time": reset_iso,
-                                    "description": f"Leído de sesión local ({jf.name})",
+                                    "description": f"Read from local session ({jf.name})",
                                 }
                             )
                     if buckets:
@@ -488,9 +488,9 @@ def fetch_codex_quota() -> dict[str, Any]:
         "status": "setup_hint" if installed else "not_installed",
         "groups": [],
         "note": (
-            "Se actualizará automáticamente en cuanto Codex registre su primera sesión local (o consulta `/status`)."
+            "Updates automatically once Codex records its first local session (or check `/status`)."
             if installed
-            else "CLI 'codex' no instalado aún."
+            else "CLI 'codex' is not installed yet."
         ),
     }
 
@@ -507,7 +507,7 @@ def fetch_generic_api_quota(pid: str, pcfg: dict[str, Any]) -> dict[str, Any]:
             "source": base_url or f"API ({env_name})",
             "status": "unconfigured",
             "balance": None,
-            "note": f"Define {env_name} en ~/.config/kadvora-pm/.env y ejecuta `pm restart`.",
+            "note": f"Set {env_name} in ~/.config/kadvora-pm/.env and run `pm restart`.",
         }
 
     models_count = len(pcfg.get("models") or [])
@@ -518,8 +518,8 @@ def fetch_generic_api_quota(pid: str, pcfg: dict[str, Any]) -> dict[str, Any]:
         "status": "live",
         "balance": None,
         "note": (
-            f"Clave activa ({env_name}) · {models_count} modelos configurados · "
-            "Pago por token registrado por prompt en el hub."
+            f"Active key ({env_name}) · {models_count} configured models · "
+            "Pay-per-token usage tracked per prompt in the hub."
         ),
         "updated_at": datetime.now(UTC).isoformat(),
     }

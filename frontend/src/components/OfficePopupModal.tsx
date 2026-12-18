@@ -270,10 +270,10 @@ export function OfficePopupModal({
     if (list.length > 0) return list;
     const systemAuthor = t("common.system");
     return [
-      { id: "q", project_id: "", slug: "queued", title: "En cola", subtitle: "", color: "slate", position: 10, is_system: true, created_by: systemAuthor, created_at: "" },
-      { id: "r", project_id: "", slug: "running", title: "Trabajando", subtitle: "", color: "sky", position: 20, is_system: true, created_by: systemAuthor, created_at: "" },
-      { id: "a", project_id: "", slug: "attention", title: "Error / Revisar", subtitle: "", color: "rose", position: 30, is_system: true, created_by: systemAuthor, created_at: "" },
-      { id: "d", project_id: "", slug: "done", title: "Completado", subtitle: "", color: "emerald", position: 40, is_system: true, created_by: systemAuthor, created_at: "" },
+      { id: "q", project_id: "", slug: "queued", title: "Queued", subtitle: "", color: "slate", position: 10, is_system: true, created_by: systemAuthor, created_at: "" },
+      { id: "r", project_id: "", slug: "running", title: "Running", subtitle: "", color: "sky", position: 20, is_system: true, created_by: systemAuthor, created_at: "" },
+      { id: "a", project_id: "", slug: "attention", title: "Attention / Review", subtitle: "", color: "rose", position: 30, is_system: true, created_by: systemAuthor, created_at: "" },
+      { id: "d", project_id: "", slug: "done", title: "Done", subtitle: "", color: "emerald", position: 40, is_system: true, created_by: systemAuthor, created_at: "" },
     ];
   })();
   const popupSlugs = new Set(popupCols.map((c) => c.slug));

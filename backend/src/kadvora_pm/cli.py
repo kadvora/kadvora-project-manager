@@ -36,13 +36,13 @@ from .server_ctl import (
 )
 from .sync import sync_all_clis
 
-app = typer.Typer(help="Kadvora Agent Hub — Orquestador multi-CLI, MCP y panel local.")
-server_app = typer.Typer(help="Control del servidor local del dashboard (start, stop, restart, status, logs).")
-msg_app = typer.Typer(help="Mensajería dirigida entre agentes dentro de una misión.")
-board_app = typer.Typer(help="Pizarra compartida de acuerdos técnicos y decisiones de la misión.")
-kanban_app = typer.Typer(help="Gestión de columnas y tarjetas del tablero Kanban del proyecto.")
-activity_app = typer.Typer(help="Registro en vivo de actividad directa del Director, Infraestructura o subagentes nativos.")
-project_app = typer.Typer(help="Configuración por proyecto (perfil de autonomía y permisos).")
+app = typer.Typer(help="Kadvora Agent Hub — Multi-CLI orchestrator, MCP server, and local dashboard.")
+server_app = typer.Typer(help="Local dashboard server lifecycle (start, stop, restart, status, logs).")
+msg_app = typer.Typer(help="Targeted inter-agent messaging within a mission.")
+board_app = typer.Typer(help="Shared mission board for technical agreements and decisions.")
+kanban_app = typer.Typer(help="Manage project Kanban board columns and cards.")
+activity_app = typer.Typer(help="Live tracking for direct Director work, Infrastructure phases, or native subagents.")
+project_app = typer.Typer(help="Per-project settings (autonomy profile and permissions).")
 app.add_typer(server_app, name="server")
 app.add_typer(msg_app, name="msg")
 app.add_typer(board_app, name="board")
@@ -55,10 +55,10 @@ console = Console()
 
 @app.command()
 def roster(
-    as_json: bool = typer.Option(False, "--json", help="Salida JSON para consumo por agentes."),
-    probe_versions: bool = typer.Option(False, "--probe-versions", help="Consultar --version en cada binario."),
+    as_json: bool = typer.Option(False, "--json", help="JSON output for agent consumption."),
+    probe_versions: bool = typer.Option(False, "--probe-versions", help="Query --version on each CLI binary."),
 ) -> None:
-    """Muestra qué proveedores/CLIs/APIs están disponibles hoy en esta máquina."""
+    """List which providers, CLIs, and APIs are available on this machine today."""
     cfg = load_roster()
     providers = detect_providers(roster=cfg, probe_versions=probe_versions)
     if as_json:
@@ -77,12 +77,12 @@ def roster(
 
     table = Table(title=f"Kadvora Roster ({get_roster_path()})")
     table.add_column("ID", style="bold cyan")
-    table.add_column("Estado")
-    table.add_column("Tipo / Billing")
-    table.add_column("Modelo por defecto")
-    table.add_column("Nota / Ruta")
+    table.add_column("Status")
+    table.add_column("Kind / Billing")
+    table.add_column("Default model")
+    table.add_column("Note / Path")
     for p in providers:
-        st = "[green]✓ Disponible[/green]" if p.available else "[dim]✗ No disponible[/dim]"
+        st = "[green]✓ Available[/green]" if p.available else "[dim]✗ Unavailable[/dim]"
         if p.kind == "api":
             detail = f"{p.api_key_env} · {p.base_url}" if p.base_url else p.note
         else:
@@ -93,22 +93,22 @@ def roster(
 
 @app.command()
 def sync(
-    sync_all: bool = typer.Option(False, "--all", help="Sincronizar todos los CLIs aunque aún no estén instalados."),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Mostrar cambios sin escribir archivos."),
-    as_json: bool = typer.Option(False, "--json", help="Salida JSON."),
+    sync_all: bool = typer.Option(False, "--all", help="Sync all CLIs even if not installed yet."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview changes without writing files."),
+    as_json: bool = typer.Option(False, "--json", help="JSON output."),
 ) -> None:
-    """Sincroniza el bloque global compacto y la skill `kadvora-orchestrator` en tus CLIs."""
+    """Sync the compact global instruction block and `kadvora-orchestrator` skill across CLIs."""
     actions = sync_all_clis(sync_all=sync_all, dry_run=dry_run)
     if as_json:
         typer.echo(json.dumps([a.to_dict() for a in actions], ensure_ascii=False, indent=2))
         return
 
-    table = Table(title="Sincronización global (pm sync)")
+    table = Table(title="Global sync (pm sync)")
     table.add_column("CLI", style="bold")
-    table.add_column("Tipo")
-    table.add_column("Estado")
-    table.add_column("Ruta")
-    table.add_column("Detalle")
+    table.add_column("Kind")
+    table.add_column("Status")
+    table.add_column("Path")
+    table.add_column("Detail")
     for a in actions:
         color = {
             "created": "green",
@@ -123,46 +123,46 @@ def sync(
 
 @app.command()
 def delegate(
-    prompt: str = typer.Argument(..., help="Instrucción o tarea concreta para el agente delegado."),
-    provider: str = typer.Option("agy", "--provider", "-p", help="ID del proveedor (agy|codex|claude|opencode|openrouter|lutheos|openuncensored|<custom>)."),
-    task: str = typer.Option("Tarea delegada", "--task", "-t", help="Título corto visible en el panel."),
-    model: str | None = typer.Option(None, "--model", "-m", help="Modelo explícito (ej. neon, carbon, gpt-6.3-astra)."),
-    effort: str | None = typer.Option(None, "--effort", "-e", help="Nivel de esfuerzo (low|medium|high|xhigh)."),
-    mode: str | None = typer.Option(None, "--mode", help="Modo (plan|accept-edits|auto)."),
-    isolation: str = typer.Option("worktree", "--isolation", "-i", help="Aislamiento: worktree|readonly|inplace."),
-    role: str = typer.Option("worker", "--role", "-r", help="Rol/despacho: frontend|backend|security|auditor|qa|tester|release|architect|reviewer."),
-    caller: str | None = typer.Option(None, "--caller", help="Etiqueta del Director llamador."),
-    project: str = typer.Option(".", "--project", help="Ruta del proyecto objetivo."),
-    timeout: int | None = typer.Option(None, "--timeout", help="Timeout máximo en segundos."),
+    prompt: str = typer.Argument(..., help="Concrete instruction or task for the delegated agent."),
+    provider: str = typer.Option("agy", "--provider", "-p", help="Provider ID (agy|codex|claude|opencode|openrouter|lutheos|openuncensored|<custom>)."),
+    task: str = typer.Option("Delegated task", "--task", "-t", help="Short title displayed in the dashboard."),
+    model: str | None = typer.Option(None, "--model", "-m", help="Explicit model (e.g. neon, carbon, gpt-6.3-astra)."),
+    effort: str | None = typer.Option(None, "--effort", "-e", help="Effort level (low|medium|high|xhigh)."),
+    mode: str | None = typer.Option(None, "--mode", help="Execution mode (plan|accept-edits|auto)."),
+    isolation: str = typer.Option("worktree", "--isolation", "-i", help="Isolation mode: worktree|readonly|inplace."),
+    role: str = typer.Option("worker", "--role", "-r", help="Role/department: frontend|backend|security|auditor|qa|tester|release|architect|reviewer."),
+    caller: str | None = typer.Option(None, "--caller", help="Calling Director label."),
+    project: str = typer.Option(".", "--project", help="Target project path."),
+    timeout: int | None = typer.Option(None, "--timeout", help="Maximum timeout in seconds."),
     stall_timeout: int | None = typer.Option(
         None,
         "--stall-timeout",
-        help="Timeout de inactividad sin salida en segundos (0 para desactivar).",
+        help="Inactivity timeout with no output in seconds (0 to disable).",
     ),
     supersedes: str | None = typer.Option(
         None,
         "--supersedes",
-        help="ID de un run fallido/detenido que este reintento sustituye (auto-resuelve al terminar en done).",
+        help="ID of a failed/stuck run replaced by this retry (auto-resolves when completing in done).",
     ),
     autonomy: str | None = typer.Option(
         None,
         "--autonomy",
-        help="Perfil de autonomía: supervised|project_autonomous|full_auto (por defecto usa el del proyecto).",
+        help="Autonomy profile: supervised|project_autonomous|full_auto (defaults to project policy).",
     ),
     auto_retry: bool | None = typer.Option(
         None,
         "--auto-retry/--no-auto-retry",
-        help="Activar reintento automático único (max_retries=1) ante fallos recuperables.",
+        help="Enable single automatic retry (max_retries=1) on recoverable failures.",
     ),
-    no_sandbox: bool = typer.Option(False, "--no-sandbox", help="Desactivar --sandbox en CLIs que lo soporten."),
+    no_sandbox: bool = typer.Option(False, "--no-sandbox", help="Disable --sandbox on CLIs that support it."),
     async_mode: bool = typer.Option(
         False,
         "--async",
-        help="Encolar en el Hub daemon local y volver inmediatamente sin esperar (modo Director paralelo).",
+        help="Enqueue on the local Hub daemon and return immediately without waiting (Parallel Director mode).",
     ),
-    as_json: bool = typer.Option(False, "--json", help="Devolver resultado estructurado en JSON."),
+    as_json: bool = typer.Option(False, "--json", help="Return structured JSON result."),
 ) -> None:
-    """Delega una tarea a un CLI o API local, registrando telemetría en vivo para el dashboard."""
+    """Delegate a task to a local CLI or API provider while streaming live telemetry to the dashboard."""
     req = DelegateRequest(
         provider=provider,
         task_title=task,
@@ -194,9 +194,9 @@ def delegate(
             typer.echo(json.dumps(queued, ensure_ascii=False, indent=2))
             return
         console.print(
-            f"[green]✓ Encolado en Hub daemon:[/green] {queued.get('run_id')} · "
+            f"[green]✓ Queued on Hub daemon:[/green] {queued.get('run_id')} · "
             f"{queued.get('provider')} · {queued.get('task_title')} "
-            f"([dim]consulta con `pm status {queued.get('run_id')}`[/dim])"
+            f"([dim]check with `pm status {queued.get('run_id')}`[/dim])"
         )
         return
     try:
@@ -212,37 +212,37 @@ def delegate(
         typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
         return
 
-    console.print(f"[bold]Run:[/bold] {result['id']} · [bold]Estado:[/bold] {result['status']}")
+    console.print(f"[bold]Run:[/bold] {result['id']} · [bold]Status:[/bold] {result['status']}")
     console.print(
-        f"[bold]Proveedor:[/bold] {result['provider']} ({result['model'] or 'default'}) · "
+        f"[bold]Provider:[/bold] {result['provider']} ({result['model'] or 'default'}) · "
         f"[bold]Tokens:[/bold] in={result['input_tokens']} out={result['output_tokens']} · "
-        f"[bold]Duración:[/bold] {result['duration_ms'] / 1000:.1f}s"
+        f"[bold]Duration:[/bold] {result['duration_ms'] / 1000:.1f}s"
     )
     if result.get("branch_name"):
-        console.print(f"[bold]Rama worktree:[/bold] {result['branch_name']} ({result.get('worktree_path')})")
+        console.print(f"[bold]Worktree branch:[/bold] {result['branch_name']} ({result.get('worktree_path')})")
     if result.get("git_diff_stat"):
         console.print(f"\n[bold]Diff:[/bold]\n{result['git_diff_stat']}")
     if result.get("summary"):
-        console.print(f"\n[bold]Resumen:[/bold]\n{result['summary']}")
+        console.print(f"\n[bold]Summary:[/bold]\n{result['summary']}")
     if result.get("error_message"):
-        console.print(f"\n[bold red]Errores:[/bold red]\n{result['error_message']}")
+        console.print(f"\n[bold red]Errors:[/bold red]\n{result['error_message']}")
     if result["status"] != "done":
         raise typer.Exit(code=1)
 
 
 @app.command()
 def resume(
-    run_id: str = typer.Argument(..., help="ID del run anterior cuya sesión deseas continuar."),
-    prompt: str = typer.Argument(..., help="Mensaje de seguimiento o aclaración."),
-    caller: str | None = typer.Option(None, "--caller", help="Etiqueta del Director."),
+    run_id: str = typer.Argument(..., help="ID of the previous run whose session you want to continue."),
+    prompt: str = typer.Argument(..., help="Follow-up message or clarification."),
+    caller: str | None = typer.Option(None, "--caller", help="Director label."),
     async_mode: bool = typer.Option(
         False,
         "--async",
-        help="Encolar la continuación en el Hub daemon local y volver inmediatamente.",
+        help="Enqueue the follow-up on the local Hub daemon and return immediately.",
     ),
-    as_json: bool = typer.Option(False, "--json", help="Salida JSON."),
+    as_json: bool = typer.Option(False, "--json", help="JSON output."),
 ) -> None:
-    """Reanuda la sesión nativa de un run anterior reutilizando su contexto y caché."""
+    """Resume a previous run's native session, reusing its context and prompt cache."""
     if async_mode:
         try:
             queued = resume_async_via_daemon(
@@ -254,24 +254,24 @@ def resume(
             if as_json:
                 typer.echo(json.dumps({"status": "blocked", "error": str(exc)}, ensure_ascii=False))
             else:
-                console.print(f"[red]No se pudo reanudar:[/red] {exc}")
+                console.print(f"[red]Could not resume:[/red] {exc}")
             raise typer.Exit(code=1) from exc
         if as_json:
             typer.echo(json.dumps(queued, ensure_ascii=False, indent=2))
             return
-        console.print(f"[green]✓ Continuación encolada:[/green] {queued.get('run_id')} (desde {run_id})")
+        console.print(f"[green]✓ Follow-up queued:[/green] {queued.get('run_id')} (from {run_id})")
         return
     db = HubDB()
     prev = db.get_run(run_id)
     if not prev:
-        console.print(f"[red]Run no encontrado:[/red] {run_id}")
+        console.print(f"[red]Run not found:[/red] {run_id}")
         raise typer.Exit(code=1)
 
     prev_title = str(prev.get("task_title") or "")
     follow_title = (
         prev_title
         if prev_title.startswith(("Continuación:", "Follow-up:"))
-        else f"Continuación: {prev_title}"
+        else f"Follow-up: {prev_title}"
     )
     req = DelegateRequest(
         provider=prev["provider"],
@@ -285,36 +285,36 @@ def resume(
     try:
         result = asyncio.run(execute_delegation(req, db=db))
     except Exception as exc:
-        console.print(f"[red]No se pudo reanudar:[/red] {exc}")
+        console.print(f"[red]Could not resume:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
     if as_json:
         typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
         return
-    console.print(f"[green]Sesión continuada[/green] -> {result['id']} ({result['status']})")
+    console.print(f"[green]Session resumed[/green] -> {result['id']} ({result['status']})")
     if result.get("summary"):
         console.print(result["summary"])
 
 
 @app.command()
 def status(
-    run_id: str | None = typer.Argument(None, help="ID concreto de un run."),
-    limit: int = typer.Option(15, "--limit", "-n", help="Máximo de runs a listar."),
-    as_json: bool = typer.Option(False, "--json", help="Salida JSON."),
+    run_id: str | None = typer.Argument(None, help="Specific run ID to inspect."),
+    limit: int = typer.Option(15, "--limit", "-n", help="Maximum number of runs to list."),
+    as_json: bool = typer.Option(False, "--json", help="JSON output."),
 ) -> None:
-    """Lista runs recientes o muestra el detalle de un run."""
+    """List recent runs or display details for a single run."""
     db = HubDB()
     if run_id:
         run = db.get_run(run_id)
         if not run:
-            console.print(f"[red]Run no encontrado:[/red] {run_id}")
+            console.print(f"[red]Run not found:[/red] {run_id}")
             raise typer.Exit(code=1)
         events = db.list_events(run_id, limit=50)
         if as_json:
             typer.echo(json.dumps({"run": run, "events": events}, ensure_ascii=False, indent=2))
             return
         console.print(f"[bold]{run['id']}[/bold] · {run['task_title']} ({run['status']})")
-        console.print(f"Proveedor: {run['provider']} / {run['model']} · Rama: {run.get('branch_name') or '-'}")
+        console.print(f"Provider: {run['provider']} / {run['model']} · Branch: {run.get('branch_name') or '-'}")
         for ev in events[-15:]:
             console.print(f"  [{ev['kind']}] {ev['title']}")
         return
@@ -324,12 +324,12 @@ def status(
         typer.echo(json.dumps(runs, ensure_ascii=False, indent=2))
         return
 
-    table = Table(title="Runs recientes")
+    table = Table(title="Recent runs")
     table.add_column("ID")
-    table.add_column("Estado")
-    table.add_column("Proveedor / Modelo")
-    table.add_column("Rol")
-    table.add_column("Tarea")
+    table.add_column("Status")
+    table.add_column("Provider / Model")
+    table.add_column("Role")
+    table.add_column("Task")
     table.add_column("Tokens")
     for r in runs:
         res_st = r.get("resolution_status")
@@ -347,13 +347,13 @@ def status(
 
 @app.command()
 def kill(
-    run_id: str = typer.Argument(..., help="ID del run a detener."),
-    reason: str = typer.Option("Detenido desde CLI", "--reason", help="Motivo de detención."),
+    run_id: str = typer.Argument(..., help="ID of the run to stop."),
+    reason: str = typer.Option("Stopped from CLI", "--reason", help="Stop reason."),
 ) -> None:
-    """Detiene un agente en ejecución y preserva su worktree para post-mortem."""
+    """Stop a running agent and preserve its worktree for post-mortem."""
     try:
         res = kill_run(run_id, reason=reason)
-        console.print(f"[yellow]Detenido:[/yellow] {res['id']} ({res['status']})")
+        console.print(f"[yellow]Stopped:[/yellow] {res['id']} ({res['status']})")
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
@@ -361,11 +361,11 @@ def kill(
 
 @app.command()
 def postmortem(
-    run_id: str = typer.Argument(..., help="ID del run a analizar."),
-    save_lesson: bool = typer.Option(False, "--save-lesson", help="Guardar automáticamente como lección."),
-    as_json: bool = typer.Option(False, "--json", help="Salida JSON."),
+    run_id: str = typer.Argument(..., help="ID of the run to analyze."),
+    save_lesson: bool = typer.Option(False, "--save-lesson", help="Automatically save as a reusable lesson."),
+    as_json: bool = typer.Option(False, "--json", help="JSON output."),
 ) -> None:
-    """Genera un informe post-mortem y propuesta de regla para AGENTS.md."""
+    """Generate a post-mortem report and suggested AGENTS.md rule."""
     try:
         report = generate_postmortem(run_id, save_as_lesson=save_lesson)
     except ValueError as exc:
@@ -375,32 +375,32 @@ def postmortem(
     if as_json:
         typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
         return
-    console.print(f"[bold]Post-mortem de {run_id}[/bold] ({report['provider']} / {report['model']})")
-    console.print(f"[bold]Categoría:[/bold] {report.get('failure_category', 'execution_error')}")
-    console.print(f"[bold]Causa probable:[/bold] {report['root_cause']}")
+    console.print(f"[bold]Post-mortem for {run_id}[/bold] ({report['provider']} / {report['model']})")
+    console.print(f"[bold]Category:[/bold] {report.get('failure_category', 'execution_error')}")
+    console.print(f"[bold]Root cause:[/bold] {report['root_cause']}")
     if report.get("recommendation"):
-        console.print(f"[bold]Recomendación:[/bold] {report['recommendation']}")
-    console.print(f"[bold]Regla sugerida:[/bold]\n{report['suggested_rule_snippet']}")
+        console.print(f"[bold]Recommendation:[/bold] {report['recommendation']}")
+    console.print(f"[bold]Suggested rule:[/bold]\n{report['suggested_rule_snippet']}")
 
 
 @app.command()
 def resolve(
-    run_id: str = typer.Argument(..., help="ID del run fallido o detenido a cerrar."),
+    run_id: str = typer.Argument(..., help="ID of the failed or stopped run to resolve."),
     resolution: str = typer.Option(
         "superseded",
         "--resolution",
         "-r",
-        help="Resolución final: superseded | dismissed.",
+        help="Final resolution: superseded | dismissed.",
     ),
     by: str | None = typer.Option(
         None,
         "--by",
-        help="ID del run sustituto que completó el trabajo (si resolution=superseded).",
+        help="ID of the substitute run that completed the work (when resolution=superseded).",
     ),
-    note: str = typer.Option("", "--note", "-n", help="Motivo de resolución."),
-    as_json: bool = typer.Option(False, "--json", help="Salida JSON."),
+    note: str = typer.Option("", "--note", "-n", help="Resolution reason."),
+    as_json: bool = typer.Option(False, "--json", help="JSON output."),
 ) -> None:
-    """Marca una tarjeta fallida obsoleta como superada o descartada sacándola de 'Error / Revisar'."""
+    """Mark an obsolete failed card as superseded or dismissed, moving it out of 'Attention / Review'."""
     db = HubDB()
     try:
         updated = db.resolve_failed_run(
@@ -418,21 +418,21 @@ def resolve(
         return
     sub_hint = f" → {updated['superseded_by_run_id']}" if updated.get("superseded_by_run_id") else ""
     console.print(
-        f"[green]✓ Resuelta ({updated['resolution_status']}{sub_hint}):[/green] {updated['id']} · {updated.get('resolution_note', '')}"
+        f"[green]✓ Resolved ({updated['resolution_status']}{sub_hint}):[/green] {updated['id']} · {updated.get('resolution_note', '')}"
     )
 
 
 @app.command()
 def merge(
-    run_id: str = typer.Argument(..., help="ID del run cuya sub-rama deseas mergear en la rama base."),
-    squash: bool = typer.Option(False, "--squash", help="Hacer merge con --squash."),
+    run_id: str = typer.Argument(..., help="ID of the run whose sub-branch you want to merge into its base branch."),
+    squash: bool = typer.Option(False, "--squash", help="Merge with --squash."),
     keep_worktree: bool = typer.Option(
         False,
         "--keep-worktree",
-        help="Conservar la carpeta .pm-worktrees y la rama temporal tras mergear.",
+        help="Keep the .pm-worktrees directory and temporary branch after merging.",
     ),
 ) -> None:
-    """Integra limpiamente la rama `agents/...` del worker en su rama base."""
+    """Cleanly integrate a worker's `agents/...` branch into its base branch."""
     db = HubDB()
     try:
         res = merge_run_with_lock(
@@ -445,67 +445,67 @@ def merge(
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
     if res.get("worktree_cleaned") and res.get("branch_deleted"):
-        cleaned_hint = " (worktree y rama temporal limpiados)"
+        cleaned_hint = " (worktree and temporary branch cleaned up)"
     elif res.get("worktree_cleaned"):
-        cleaned_hint = " (worktree limpiado; rama temporal conservada)"
+        cleaned_hint = " (worktree cleaned up; temporary branch kept)"
     else:
         cleaned_hint = ""
     console.print(f"[green]Merge OK:[/green] {res['source_branch']} -> {res['target_branch']}{cleaned_hint}")
     for key, label in (
-        ("pre_merge_backup_ref", "Respaldo pre-merge"),
-        ("source_backup_ref", "Respaldo rama origen"),
+        ("pre_merge_backup_ref", "Pre-merge backup"),
+        ("source_backup_ref", "Source branch backup"),
     ):
         if res.get(key):
             console.print(f"[cyan]{label}:[/cyan] {res[key]}")
     if res.get("cleanup_error"):
-        console.print(f"[yellow]Aviso de limpieza:[/yellow] {res['cleanup_error']}")
+        console.print(f"[yellow]Cleanup warning:[/yellow] {res['cleanup_error']}")
     if res.get("restore_error"):
-        console.print(f"[yellow]Aviso de rama original:[/yellow] {res['restore_error']}")
+        console.print(f"[yellow]Original branch warning:[/yellow] {res['restore_error']}")
 
 
 @app.command()
 def discard(
-    run_id: str = typer.Argument(..., help="ID del run cuyo worktree temporal deseas eliminar."),
+    run_id: str = typer.Argument(..., help="ID of the run whose temporary worktree you want to discard."),
 ) -> None:
-    """Elimina un worktree temporal y su rama `agents/...`."""
+    """Remove a temporary worktree and its `agents/...` branch."""
     db = HubDB()
     try:
         res = discard_run_with_lock(run_id, db=db)
     except (KeyError, ValueError, WorktreeError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
-    console.print(f"[yellow]Descartado:[/yellow] {res['branch_name'] or run_id}")
+    console.print(f"[yellow]Discarded:[/yellow] {res['branch_name'] or run_id}")
     if res.get("backup_ref"):
-        snap_note = " (cambios sin commitear incluidos)" if res.get("snapshotted_uncommitted") else ""
+        snap_note = " (uncommitted changes included)" if res.get("snapshotted_uncommitted") else ""
         console.print(
-            f"[cyan]Respaldo recuperable:[/cyan] {res['backup_ref']}{snap_note} "
+            f"[cyan]Recoverable backup:[/cyan] {res['backup_ref']}{snap_note} "
             f"(git branch rescue {res['backup_ref']})"
         )
 
 
 @app.command()
 def usage(
-    days: int = typer.Option(30, "--days", "-d", help="Ventana en días."),
-    as_json: bool = typer.Option(False, "--json", help="Salida JSON."),
+    days: int = typer.Option(30, "--days", "-d", help="Lookback window in days."),
+    as_json: bool = typer.Option(False, "--json", help="JSON output."),
 ) -> None:
-    """Muestra uso de tokens, gasto real de APIs y equivalente de suscripciones."""
+    """Show token usage, real API spend, and estimated subscription-equivalent value."""
     summary = HubDB().get_usage_summary(days=days)
     if as_json:
         typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
         return
     totals = summary["totals"]
     console.print(
-        f"[bold]Últimos {days} días:[/bold] {totals.get('total_runs', 0)} runs · "
-        f"API real: [green]${totals.get('api_spend_usd', 0.0):.4f}[/green] · "
-        f"Suscripciones (equiv. est.): [cyan]${totals.get('subscription_equiv_usd', 0.0):.4f}[/cyan]"
+        f"[bold]Last {days} days:[/bold] {totals.get('total_runs', 0)} runs · "
+        f"Real API spend: [green]${totals.get('api_spend_usd', 0.0):.4f}[/green] · "
+        f"Subscriptions (est. equiv.): [cyan]${totals.get('subscription_equiv_usd', 0.0):.4f}[/cyan]"
     )
-    table = Table(title="Uso por proveedor")
-    table.add_column("Proveedor")
+    table = Table(title="Usage by provider")
+    table.add_column("Provider")
     table.add_column("Billing")
     table.add_column("Runs")
     table.add_column("Tokens (in/out)")
-    table.add_column("Gasto API ($)")
-    table.add_column("Equiv. est. ($)")
+    table.add_column("API Spend ($)")
+    table.add_column("Est. Equiv. ($)")
     for row in summary["by_provider"]:
         table.add_row(
             row["provider"],
@@ -523,15 +523,15 @@ def usage(
 
 @msg_app.command("send")
 def msg_send(
-    body: str = typer.Argument(..., help="Contenido del mensaje."),
-    to: str = typer.Option("parent", "--to", help="Destinatario (parent|all|<rol>|<run_id>)."),
-    root: str | None = typer.Option(None, "--root", help="root_run_id (auto-detectado de PM_ROOT_RUN_ID)."),
-    kind: str = typer.Option("note", "--kind", help="Tipo: note|question|blocker|handoff."),
+    body: str = typer.Argument(..., help="Message content."),
+    to: str = typer.Option("parent", "--to", help="Recipient (parent|all|<role>|<run_id>)."),
+    root: str | None = typer.Option(None, "--root", help="root_run_id (auto-detected from PM_ROOT_RUN_ID)."),
+    kind: str = typer.Option("note", "--kind", help="Message kind: note|question|blocker|handoff."),
 ) -> None:
-    """Envía un mensaje dirigido dentro de la misión actual."""
+    """Send a targeted message within the current mission."""
     root_id = root or os.environ.get("PM_ROOT_RUN_ID")
     if not root_id:
-        console.print("[red]Indica --root <root_run_id> o ejecuta dentro de una misión delegada.[/red]")
+        console.print("[red]Specify --root <root_run_id> or run inside a delegated mission.[/red]")
         raise typer.Exit(code=1)
     from_label = os.environ.get("PM_CALLER_LABEL") or os.environ.get("PM_ROLE_NAME") or "Director"
     from_run = os.environ.get("PM_PARENT_RUN_ID")
@@ -549,10 +549,10 @@ def msg_send(
 @msg_app.command("inbox")
 def msg_inbox(
     root: str | None = typer.Option(None, "--root", help="root_run_id."),
-    role: str | None = typer.Option(None, "--role", help="Filtrar por destinatario."),
-    as_json: bool = typer.Option(False, "--json", help="Salida JSON."),
+    role: str | None = typer.Option(None, "--role", help="Filter by recipient."),
+    as_json: bool = typer.Option(False, "--json", help="JSON output."),
 ) -> None:
-    """Lee mensajes de la misión actual."""
+    """Read messages for the current mission."""
     root_id = root or os.environ.get("PM_ROOT_RUN_ID")
     target = role or os.environ.get("PM_ROLE_NAME")
     msgs = HubDB().list_messages(root_run_id=root_id, to_target=target)
@@ -568,14 +568,14 @@ def msg_inbox(
 
 @board_app.command("set")
 def board_set(
-    key: str = typer.Argument(..., help="Clave de contrato (ej. api_contract, db_schema)."),
-    value: str = typer.Argument(..., help="Contenido del contrato o decisión."),
+    key: str = typer.Argument(..., help="Agreement key (e.g. api_contract, db_schema)."),
+    value: str = typer.Argument(..., help="Agreement or decision content."),
     root: str | None = typer.Option(None, "--root", help="root_run_id."),
 ) -> None:
-    """Guarda o actualiza una entrada en la pizarra compartida de la misión."""
+    """Create or update an entry on the shared mission board."""
     root_id = root or os.environ.get("PM_ROOT_RUN_ID")
     if not root_id:
-        console.print("[red]Indica --root <root_run_id> o ejecuta dentro de una misión.[/red]")
+        console.print("[red]Specify --root <root_run_id> or run inside a mission.[/red]")
         raise typer.Exit(code=1)
     label = os.environ.get("PM_CALLER_LABEL") or "Director"
     entry = HubDB().set_board_entry(
@@ -591,12 +591,12 @@ def board_set(
 @board_app.command("get")
 def board_get(
     root: str | None = typer.Option(None, "--root", help="root_run_id."),
-    as_json: bool = typer.Option(False, "--json", help="Salida JSON."),
+    as_json: bool = typer.Option(False, "--json", help="JSON output."),
 ) -> None:
-    """Muestra la pizarra compartida de contratos de la misión."""
+    """Display the shared contract board for a mission."""
     root_id = root or os.environ.get("PM_ROOT_RUN_ID")
     if not root_id:
-        console.print("[red]Indica --root <root_run_id>.[/red]")
+        console.print("[red]Specify --root <root_run_id>.[/red]")
         raise typer.Exit(code=1)
     entries = HubDB().list_board_entries(root_id)
     if as_json:
@@ -611,22 +611,22 @@ def board_get(
 
 @kanban_app.command("list")
 def kanban_list(
-    project: str = typer.Option(".", "--project", help="Ruta del proyecto."),
-    as_json: bool = typer.Option(False, "--json", help="Salida JSON."),
+    project: str = typer.Option(".", "--project", help="Project path."),
+    as_json: bool = typer.Option(False, "--json", help="JSON output."),
 ) -> None:
-    """Lista las columnas del tablero Kanban del proyecto."""
+    """List Kanban board columns for a project."""
     db = HubDB()
     proj = db.upsert_project(project)
     cols = db.list_kanban_columns(project_id=proj["id"])
     if as_json:
         typer.echo(json.dumps(cols, ensure_ascii=False, indent=2))
         return
-    table = Table(title=f"Columnas Kanban · {proj['name']}")
+    table = Table(title=f"Kanban Columns · {proj['name']}")
     table.add_column("Slug", style="bold cyan")
-    table.add_column("Título")
-    table.add_column("Subtítulo")
+    table.add_column("Title")
+    table.add_column("Subtitle")
     table.add_column("Color")
-    table.add_column("Creada por")
+    table.add_column("Created by")
     for c in cols:
         table.add_row(c["slug"], c["title"], c["subtitle"], c["color"], c["created_by"])
     console.print(table)
@@ -634,13 +634,13 @@ def kanban_list(
 
 @kanban_app.command("add")
 def kanban_add(
-    title: str = typer.Argument(..., help="Nombre de la nueva columna (ej. 'Revisión / QA')."),
-    subtitle: str = typer.Option("", "--subtitle", help="Descripción breve de la fase."),
+    title: str = typer.Argument(..., help="New column name (e.g. 'Review / QA')."),
+    subtitle: str = typer.Option("", "--subtitle", help="Short stage description."),
     color: str = typer.Option("indigo", "--color", help="Color: indigo|violet|amber|orange|cyan|emerald|rose|sky|slate."),
-    slug: str | None = typer.Option(None, "--slug", help="Identificador corto opcional."),
-    project: str = typer.Option(".", "--project", help="Ruta del proyecto."),
+    slug: str | None = typer.Option(None, "--slug", help="Optional short slug."),
+    project: str = typer.Option(".", "--project", help="Project path."),
 ) -> None:
-    """Crea (o actualiza) una columna personalizada en el Kanban del proyecto."""
+    """Create (or update) a custom Kanban column for a project."""
     db = HubDB()
     proj = db.upsert_project(project)
     creator = os.environ.get("PM_CALLER_LABEL") or os.environ.get("PM_ROLE_NAME") or "Director"
@@ -657,10 +657,10 @@ def kanban_add(
 
 @kanban_app.command("move")
 def kanban_move(
-    run_id: str = typer.Argument(..., help="ID de la tarea/run a mover."),
-    column_slug: str = typer.Argument(..., help="Slug de la columna destino (o 'auto' para estado automático)."),
+    run_id: str = typer.Argument(..., help="ID of the task/run to move."),
+    column_slug: str = typer.Argument(..., help="Target column slug (or 'auto' for automatic status placement)."),
 ) -> None:
-    """Mueve una tarjeta/agente a otra columna del Kanban."""
+    """Move a task/agent card to another Kanban column."""
     db = HubDB()
     try:
         updated = db.move_run_kanban_column(run_id, column_slug)
@@ -668,16 +668,16 @@ def kanban_move(
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
     if not updated:
-        console.print(f"[red]Run no encontrado: {run_id}[/red]")
+        console.print(f"[red]Run not found: {run_id}[/red]")
         raise typer.Exit(code=1)
     typer.echo(json.dumps({"run_id": run_id, "kanban_column": updated.get("kanban_column")}, ensure_ascii=False))
 
 
 @kanban_app.command("delete")
 def kanban_delete(
-    column_id: str = typer.Argument(..., help="ID de la columna personalizada a eliminar."),
+    column_id: str = typer.Argument(..., help="ID of the custom column to delete."),
 ) -> None:
-    """Elimina una columna personalizada (las tarjetas vuelven a su estado automático)."""
+    """Delete a custom column (cards return to automatic status placement)."""
     try:
         removed = HubDB().delete_kanban_column(column_id)
     except (KeyError, ValueError) as exc:
@@ -688,30 +688,30 @@ def kanban_delete(
 
 @app.command("start")
 def start_cmd(
-    host: str = typer.Option(DEFAULT_HOST, "--host", help="Host de escucha."),
-    port: int = typer.Option(DEFAULT_PORT, "--port", help="Puerto del dashboard local."),
-    build: bool = typer.Option(False, "--build", help="Recompilar el frontend antes de arrancar."),
-    reload: bool = typer.Option(False, "--reload", help="Activar autoreload sobre backend/src."),
+    host: str = typer.Option(DEFAULT_HOST, "--host", help="Bind host."),
+    port: int = typer.Option(DEFAULT_PORT, "--port", help="Local dashboard port."),
+    build: bool = typer.Option(False, "--build", help="Rebuild the frontend before starting."),
+    reload: bool = typer.Option(False, "--reload", help="Enable autoreload on backend/src."),
 ) -> None:
-    """Arranca el panel web local en segundo plano (reinicia limpiamente si ya corría)."""
+    """Start the local web dashboard in the background (cleanly restarts if already running)."""
     try:
         info = start_server(host=host, port=port, build=build, reload=reload)
     except Exception as exc:
-        console.print(f"[bold red]Error al arrancar:[/bold red] {exc}")
+        console.print(f"[bold red]Startup error:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
-    state = "[green]saludable[/green]" if info["healthy"] else "[yellow]arrancando[/yellow]"
+    state = "[green]healthy[/green]" if info["healthy"] else "[yellow]starting[/yellow]"
     console.print(
-        f"[bold green]Kadvora Agent Hub activo[/bold green] ({state}) · "
+        f"[bold green]Kadvora Agent Hub running[/bold green] ({state}) · "
         f"[bold]{info['url']}[/bold] · PID {info['pid']}"
     )
-    console.print(f"[dim]Logs: {info['log_path']} · Detener con: pm stop[/dim]")
+    console.print(f"[dim]Logs: {info['log_path']} · Stop with: pm stop[/dim]")
 
 
 @app.command("stop")
 def stop_cmd(
-    port: int = typer.Option(DEFAULT_PORT, "--port", help="Puerto del dashboard local."),
+    port: int = typer.Option(DEFAULT_PORT, "--port", help="Local dashboard port."),
 ) -> None:
-    """Detiene limpiamente el servidor local del panel web."""
+    """Cleanly stop the local web dashboard server."""
     res = stop_server(port=port)
     if res["stopped"]:
         console.print(f"[yellow]{res['message']}[/yellow]")
@@ -721,11 +721,11 @@ def stop_cmd(
 
 @app.command("restart")
 def restart_cmd(
-    host: str = typer.Option(DEFAULT_HOST, "--host", help="Host de escucha."),
-    port: int = typer.Option(DEFAULT_PORT, "--port", help="Puerto del dashboard local."),
-    build: bool = typer.Option(False, "--build", help="Recompilar el frontend antes de reiniciar."),
+    host: str = typer.Option(DEFAULT_HOST, "--host", help="Bind host."),
+    port: int = typer.Option(DEFAULT_PORT, "--port", help="Local dashboard port."),
+    build: bool = typer.Option(False, "--build", help="Rebuild the frontend before restarting."),
 ) -> None:
-    """Reinicia limpiamente el servidor local del panel web."""
+    """Cleanly restart the local web dashboard server."""
     start_cmd(host=host, port=port, build=build, reload=False)
 
 
@@ -736,13 +736,13 @@ def server_start_cmd(
     build: bool = typer.Option(False, "--build"),
     reload: bool = typer.Option(False, "--reload"),
 ) -> None:
-    """Arranca el servidor del panel en segundo plano."""
+    """Start the dashboard server in the background."""
     start_cmd(host=host, port=port, build=build, reload=reload)
 
 
 @server_app.command("stop")
 def server_stop_cmd(port: int = typer.Option(DEFAULT_PORT, "--port")) -> None:
-    """Detiene el servidor del panel."""
+    """Stop the dashboard server."""
     stop_cmd(port=port)
 
 
@@ -752,7 +752,7 @@ def server_restart_cmd(
     port: int = typer.Option(DEFAULT_PORT, "--port"),
     build: bool = typer.Option(False, "--build"),
 ) -> None:
-    """Reinicia el servidor del panel."""
+    """Restart the dashboard server."""
     start_cmd(host=host, port=port, build=build, reload=False)
 
 
@@ -762,43 +762,43 @@ def server_status_cmd(
     port: int = typer.Option(DEFAULT_PORT, "--port"),
     as_json: bool = typer.Option(False, "--json"),
 ) -> None:
-    """Muestra si el panel local está corriendo y respondiendo."""
+    """Check whether the local dashboard server is running and healthy."""
     info = server_status(host=host, port=port)
     if as_json:
         typer.echo(json.dumps(info, ensure_ascii=False, indent=2))
         return
     if info["healthy"]:
         console.print(
-            f"[bold green]● Activo[/bold green] · {info['url']} · PID {', '.join(map(str, info['pids'])) or '?'}"
+            f"[bold green]● Active[/bold green] · {info['url']} · PID {', '.join(map(str, info['pids'])) or '?'}"
         )
     elif info["suspended"]:
         console.print(
-            f"[bold yellow]● Pausado (Ctrl+Z)[/bold yellow] · PID {', '.join(map(str, info['pids']))} · Usa [bold]pm restart[/bold]"
+            f"[bold yellow]● Suspended (Ctrl+Z)[/bold yellow] · PID {', '.join(map(str, info['pids']))} · Run [bold]pm restart[/bold]"
         )
     elif info["running"]:
-        console.print(f"[yellow]● Proceso vivo sin respuesta HTTP[/yellow] · PID {', '.join(map(str, info['pids']))}")
+        console.print(f"[yellow]● Process alive without HTTP response[/yellow] · PID {', '.join(map(str, info['pids']))}")
     else:
-        console.print(f"[dim]○ Detenido[/dim] ({info['url']}) · Arranca con [bold]pm start[/bold]")
+        console.print(f"[dim]○ Stopped[/dim] ({info['url']}) · Start with [bold]pm start[/bold]")
     console.print(f"[dim]Log: {info['log_path']}[/dim]")
 
 
 @server_app.command("logs")
 def server_logs_cmd(
     port: int = typer.Option(DEFAULT_PORT, "--port"),
-    lines: int = typer.Option(50, "--lines", "-n", help="Últimas líneas de log."),
+    lines: int = typer.Option(50, "--lines", "-n", help="Trailing log lines to display."),
 ) -> None:
-    """Muestra las últimas líneas del log del servidor local."""
+    """Show trailing lines from the local server log."""
     console.print(read_server_logs(port=port, lines=lines))
 
 
 @app.command()
 def ui(
-    host: str = typer.Option(DEFAULT_HOST, "--host", help="Host de escucha."),
-    port: int = typer.Option(DEFAULT_PORT, "--port", help="Puerto del dashboard local."),
-    reload: bool = typer.Option(False, "--reload", help="Activar autoreload sobre backend/src."),
-    daemon: bool = typer.Option(False, "--daemon", "-d", help="Arrancar en segundo plano (equivalente a `pm start`)."),
+    host: str = typer.Option(DEFAULT_HOST, "--host", help="Bind host."),
+    port: int = typer.Option(DEFAULT_PORT, "--port", help="Local dashboard port."),
+    reload: bool = typer.Option(False, "--reload", help="Enable autoreload on backend/src."),
+    daemon: bool = typer.Option(False, "--daemon", "-d", help="Start in the background (equivalent to `pm start`)."),
 ) -> None:
-    """Arranca el panel web local (en primer plano o con --daemon / `pm start`)."""
+    """Start the local web dashboard (foreground or with --daemon / `pm start`)."""
     if daemon:
         start_cmd(host=host, port=port, build=False, reload=reload)
         return
@@ -816,16 +816,16 @@ def ui(
 
 @activity_app.command("start")
 def activity_start(
-    task_title: str = typer.Argument(..., help="Descripción corta visible en el Kanban y la Oficina."),
-    role: str = typer.Option("infra", "--role", "-r", help="Rol: director|infra|devops|backend|frontend|qa|security."),
-    origin: str = typer.Option("director", "--origin", help="Origen: director|subagent."),
-    provider: str = typer.Option("agy", "--provider", "-p", help="Proveedor."),
-    model: str = typer.Option("", "--model", "-m", help="Modelo."),
-    project: str = typer.Option(".", "--project", help="Ruta del proyecto."),
-    root_run_id: str | None = typer.Option(None, "--root", help="root_run_id opcional."),
-    as_json: bool = typer.Option(False, "--json", help="Salida JSON."),
+    task_title: str = typer.Argument(..., help="Short description displayed in Kanban and the 2D Office."),
+    role: str = typer.Option("infra", "--role", "-r", help="Role: director|infra|devops|backend|frontend|qa|security."),
+    origin: str = typer.Option("director", "--origin", help="Origin: director|subagent."),
+    provider: str = typer.Option("agy", "--provider", "-p", help="Provider."),
+    model: str = typer.Option("", "--model", "-m", help="Model."),
+    project: str = typer.Option(".", "--project", help="Project path."),
+    root_run_id: str | None = typer.Option(None, "--root", help="Optional root_run_id."),
+    as_json: bool = typer.Option(False, "--json", help="JSON output."),
 ) -> None:
-    """Registra una fase del Director (p. ej. Infra/Docker) o subagente nativo en el tablero y la Oficina."""
+    """Register a Director phase (e.g. Infra/Docker) or native subagent on the Kanban board and 2D Office."""
     db = HubDB()
     run = db.register_external_run(
         project_path=project,
@@ -839,34 +839,34 @@ def activity_start(
     if as_json:
         typer.echo(json.dumps(run, ensure_ascii=False, indent=2))
         return
-    console.print(f"[green]✓ Actividad registrada:[/green] {run['id']} · {run['role_name']} · {run['task_title']}")
+    console.print(f"[green]✓ Activity registered:[/green] {run['id']} · {run['role_name']} · {run['task_title']}")
 
 
 @activity_app.command("update")
 def activity_update(
-    run_id: str = typer.Argument(..., help="ID del run registrado."),
-    note: str = typer.Argument("", help="Nota de progreso para el stream."),
-    title: str | None = typer.Option(None, "--title", "-t", help="Nuevo título opcional."),
-    column: str | None = typer.Option(None, "--column", "-c", help="Columna Kanban opcional."),
+    run_id: str = typer.Argument(..., help="ID of the registered run."),
+    note: str = typer.Argument("", help="Progress note for the live stream."),
+    title: str | None = typer.Option(None, "--title", "-t", help="Optional new title."),
+    column: str | None = typer.Option(None, "--column", "-c", help="Optional Kanban column."),
 ) -> None:
-    """Actualiza el progreso en vivo de una actividad del Director o subagente."""
+    """Append live progress to a tracked Director or subagent activity."""
     db = HubDB()
     try:
         run = db.update_external_run(run_id, progress_note=note, task_title=title, kanban_column=column)
     except KeyError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
-    console.print(f"[cyan]↻ Actualizado:[/cyan] {run['id']} · {note or run['task_title']}")
+    console.print(f"[cyan]↻ Updated:[/cyan] {run['id']} · {note or run['task_title']}")
 
 
 @activity_app.command("done")
 def activity_done(
-    run_id: str = typer.Argument(..., help="ID del run registrado."),
-    summary: str = typer.Option("", "--summary", "-s", help="Resumen final."),
-    failed: bool = typer.Option(False, "--failed", help="Marcar como fallido en vez de completado."),
-    error: str = typer.Option("", "--error", help="Detalle de error si falló."),
+    run_id: str = typer.Argument(..., help="ID of the registered run."),
+    summary: str = typer.Option("", "--summary", "-s", help="Final summary."),
+    failed: bool = typer.Option(False, "--failed", help="Mark as failed instead of done."),
+    error: str = typer.Option("", "--error", help="Error detail if failed."),
 ) -> None:
-    """Cierra una actividad registrada (mueve la tarjeta a Completado y el avatar a Zona Café)."""
+    """Close a tracked activity (moves card to Done and walks avatar to Café)."""
     db = HubDB()
     try:
         run = db.complete_external_run(
@@ -878,23 +878,23 @@ def activity_done(
     except KeyError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
-    console.print(f"[green]✓ Cerrado ({run['status']}):[/green] {run['id']} · {run['task_title']}")
+    console.print(f"[green]✓ Closed ({run['status']}):[/green] {run['id']} · {run['task_title']}")
 
 
 @project_app.command("autonomy")
 def project_autonomy_cmd(
     profile: str | None = typer.Argument(
         None,
-        help="Nuevo perfil opcional: supervised | project_autonomous | full_auto.",
+        help="Optional new profile: supervised | project_autonomous | full_auto.",
     ),
-    project: str = typer.Option(".", "--project", help="Ruta del proyecto."),
+    project: str = typer.Option(".", "--project", help="Project path."),
     auto_retry: bool | None = typer.Option(
         None,
         "--auto-retry/--no-auto-retry",
-        help="Activar/desactivar reintento automático único (max_retries=1) ante fallos recuperables.",
+        help="Enable/disable single automatic retry (max_retries=1) on recoverable failures.",
     ),
 ) -> None:
-    """Consulta o configura el perfil de autonomía/permisos y política de auto-retry de un proyecto."""
+    """Inspect or configure a project's autonomy profile and auto-retry policy."""
     db = HubDB()
     proj = db.upsert_project(project)
     if profile is not None or auto_retry is not None:
@@ -907,22 +907,22 @@ def project_autonomy_cmd(
         except ValueError as exc:
             console.print(f"[red]{exc}[/red]")
             raise typer.Exit(code=1) from exc
-        retry_lbl = "activado (max 1)" if proj.get("auto_retry_on_recoverable_failure") else "desactivado"
+        retry_lbl = "enabled (max 1)" if proj.get("auto_retry_on_recoverable_failure") else "disabled"
         console.print(
-            f"[green]✓ Política de '{proj['name']}' actualizada:[/green] "
-            f"autonomía=[bold]{proj['autonomy_profile']}[/bold] · auto_retry=[bold]{retry_lbl}[/bold]"
+            f"[green]✓ Policy updated for '{proj['name']}':[/green] "
+            f"autonomy=[bold]{proj['autonomy_profile']}[/bold] · auto_retry=[bold]{retry_lbl}[/bold]"
         )
     else:
-        retry_lbl = "activado (max 1)" if proj.get("auto_retry_on_recoverable_failure") else "desactivado"
+        retry_lbl = "enabled (max 1)" if proj.get("auto_retry_on_recoverable_failure") else "disabled"
         console.print(
-            f"Proyecto [bold]{proj['name']}[/bold] · autonomía: [cyan]{proj.get('autonomy_profile', 'project_autonomous')}[/cyan] "
+            f"Project [bold]{proj['name']}[/bold] · autonomy: [cyan]{proj.get('autonomy_profile', 'project_autonomous')}[/cyan] "
             f"· auto_retry: [cyan]{retry_lbl}[/cyan]"
         )
 
 
 @app.command("mcp")
 def mcp_cmd() -> None:
-    """Arranca el servidor MCP sobre stdio para integrarlo en agy/codex/claude/opencode."""
+    """Start the MCP server over stdio for integration with agy/codex/claude/opencode."""
     run_mcp_server()
 
 

@@ -123,26 +123,26 @@ def extract_usage_fields(obj: Any) -> dict[str, Any]:
     return out
 
 
-READONLY_HEADLESS_GUARDRAIL_MARKER = "[Entorno Kadvora Hub · SOLO LECTURA HEADLESS]"
+READONLY_HEADLESS_GUARDRAIL_MARKER = "[Kadvora Hub Environment · HEADLESS READ-ONLY]"
 READONLY_HEADLESS_GUARDRAIL = (
     f"{READONLY_HEADLESS_GUARDRAIL_MARKER}\n"
-    "Restricción estricta: esta ejecución corre en modo `readonly` no interactivo (headless) de un solo turno. "
-    "Tienes PROHIBIDO ejecutar comandos de terminal/shell (`run_command`, Bash, subprocesos externos), "
-    "invocar herramientas MCP externas (`call_mcp_tool`, navegador/Playwright), "
-    "modificar archivos o lanzar subagentes/workflows en segundo plano (`invoke_subagent`, `run_workflow`, `swarm`); "
-    "cualquier intento de invocar la terminal o MCP será auto-denegado y abortará la sesión, y los subagentes en segundo plano "
-    "finalizan el turno sin tu informe. "
-    "Usa únicamente lectura/búsqueda de archivos y entrega tu informe completo directamente en esta respuesta.\n"
+    "Strict restriction: this run executes in single-turn non-interactive (headless) `readonly` mode. "
+    "You are FORBIDDEN from running terminal/shell commands (`run_command`, Bash, external subprocesses), "
+    "invoking external MCP tools (`call_mcp_tool`, browser/Playwright), "
+    "modifying files, or spawning background subagents/workflows (`invoke_subagent`, `run_workflow`, `swarm`); "
+    "any attempt to invoke the terminal or MCP will be auto-denied and abort the session, and background subagents "
+    "end the turn without your report. "
+    "Use read/search file tools only and deliver your complete report directly in this response.\n"
     "---\n"
 )
 
-HEADLESS_WORKER_GUARDRAIL_MARKER = "[Entorno Kadvora Hub · WORKER HEADLESS]"
+HEADLESS_WORKER_GUARDRAIL_MARKER = "[Kadvora Hub Environment · HEADLESS WORKER]"
 HEADLESS_WORKER_GUARDRAIL = (
     f"{HEADLESS_WORKER_GUARDRAIL_MARKER}\n"
-    "Restricción operativa: ejecutas como worker delegado en modo headless no interactivo de un solo turno. "
-    "NO invoques herramientas MCP externas (`call_mcp_tool`, navegador/Playwright) ni lances subagentes en segundo plano "
-    "(`invoke_subagent`, `run_workflow`, `swarm`): los permisos MCP interactivos abortan la sesión headless. "
-    "Valida tus cambios con tests/typecheck/build en terminal, deja la QA visual en navegador al Director y entrega tu resumen final en esta respuesta.\n"
+    "Operational restriction: you are running as a delegated single-turn non-interactive (headless) worker. "
+    "DO NOT invoke external MCP tools (`call_mcp_tool`, browser/Playwright) or spawn background subagents "
+    "(`invoke_subagent`, `run_workflow`, `swarm`): interactive MCP permissions abort headless sessions. "
+    "Validate your changes via terminal tests/typecheck/build, leave browser visual QA to the Director, and deliver your final summary in this response.\n"
     "---\n"
 )
 

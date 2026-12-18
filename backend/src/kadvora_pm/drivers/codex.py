@@ -71,7 +71,7 @@ class CodexDriver(BaseDriver):
             return [
                 ParsedEvent(
                     kind="status",
-                    title="Sesión Codex iniciada",
+                    title="Codex session started",
                     session_id=session_id,
                     payload=obj,
                 )
@@ -84,7 +84,7 @@ class CodexDriver(BaseDriver):
                 return [
                     ParsedEvent(
                         kind="thinking",
-                        title="Razonando (Codex)",
+                        title="Thinking (Codex)",
                         payload={"text": str(item.get("text") or "")[:600]},
                         session_id=session_id,
                     )
@@ -106,7 +106,7 @@ class CodexDriver(BaseDriver):
                     return [
                         ParsedEvent(
                             kind="text",
-                            title="Mensaje Codex",
+                            title="Codex message",
                             text_delta=text,
                             final_summary=text if ev_type == "item.completed" else None,
                             session_id=session_id,
@@ -117,7 +117,7 @@ class CodexDriver(BaseDriver):
             return [
                 ParsedEvent(
                     kind="done",
-                    title="Turno Codex completado",
+                    title="Codex turn completed",
                     session_id=session_id,
                     payload=obj,
                     **usage,
@@ -125,7 +125,7 @@ class CodexDriver(BaseDriver):
             ]
 
         if ev_type in {"error", "turn.failed"}:
-            msg = _first_str(obj, "message", "error") or "Error en Codex"
+            msg = _first_str(obj, "message", "error") or "Codex error"
             return [ParsedEvent(kind="error", title=msg[:140], is_error=True, session_id=session_id, payload=obj)]
 
         if usage or session_id:

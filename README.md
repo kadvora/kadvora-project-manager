@@ -35,12 +35,12 @@ Running parallel AI agents across subscriptions and pay-as-you-go APIs quickly t
 
 | Area | What it does |
 | --- | --- |
-| **Living 2D Pixel Art Office** | 8 dedicated departments (*Director, Meetings, Security SOC, Accounting, Development, QA & Releases, HR, Café*) with unique role-based characters, real-time wall clock, adaptive dawn/day/dusk/night lighting, and an interactive office cat (*Mishi*). |
+| **Living 2D Pixel Art Office** | 8 dedicated departments (*Director, Meetings, Security SOC, Accounting, Development, QA & Releases, HR, Café*) with diverse 16-bit role-based characters, real-time wall clock, adaptive dawn/day/dusk/night lighting, and an interactive office cat (*Mishi*). |
 | **Multi-CLI + Multi-API Hub** | Coordinates local CLI subscriptions (`agy`, `codex`, `claude`, `opencode`) alongside isolated OpenAI-compatible APIs (**OpenRouter**, **Lutheos**, **OpenUncensored**, or custom endpoints) with separate keys and live model discovery. |
-| **Safe Git Worktrees & Diff Gate** | Code-writing workers always branch into `.pm-worktrees/` (`agents/<branch>/<role>-<id>`) — never editing `main` directly. Inspect file diffs, sensitive-file warnings, and squash-merge or discard with automatic backup refs. |
+| **Parallel Dispatch & Diff Gate** | Launch concurrent workers from the **Parallel Quick Dispatch** bar into isolated `.pm-worktrees/` (`agents/<branch>/<role>-<id>`) — never editing `main` directly. Track **Pending Merges**, inspect diffs & sensitive-file warnings, and squash-merge or discard with automatic backup refs. |
 | **Failure Lifecycle & Anti-Double-Work** | Automatic root-cause triage, Director inbox alerts, `--supersedes` lineage auto-resolution, stall inactivity watchdogs, and hard locks preventing duplicate active tasks or stale runs overwriting completed work. |
 | **Live Quotas, Costs & Cache Tracking** | Separates real API spend from subscription-equivalent value, monitors rolling subscription quotas, and computes normalized cache-hit savings across providers. |
-| **Native MCP Server & Lessons Memory** | Exposes delegation, shared technical agreements, inter-agent messaging, and Kanban controls via `pm mcp`, plus 1-click post-mortems saved into reusable project or global rules. |
+| **Project Settings, MCP & Lessons** | Customize per-project icons/colors, autonomy profiles, concurrency guardrails, and live **EN / ES** UI language in Settings; coordinate via `pm mcp` and convert post-mortems into reusable project or global rules in 1 click. |
 
 ## Security & Isolation Guarantees
 
@@ -54,17 +54,23 @@ Running parallel AI agents across subscriptions and pay-as-you-go APIs quickly t
 ## Screenshots & Guides
 
 <details>
-<summary><strong>Preview More Screens</strong> — Night Mode Office, Kanban Board & Quotas/Costs</summary>
+<summary><strong>Preview More Screens</strong> — Night Mode, Kanban & Quick Dispatch, Diff Gate, Quotas & Settings</summary>
 <br />
 
-**2D Office — Night Mode (starry windows, warm lamps & hallway sconces)**
+**2D Office — Night Mode (starry windows & warm radial lamp lighting)**
 ![Kadvora Project Manager — 2D Office Night Mode](docs/assets/office-night.png)
 
-**Kanban Mission Control — Live tasks, 1-click failure triage & resolved history toggle**
+**Kanban Mission Control — Parallel quick dispatch, 1-click failure triage & resolved history**
 ![Kadvora Project Manager — Kanban Mission Control](docs/assets/kanban-board.png)
+
+**Safe Review & Merge Gate — Unified diff, sensitive-file check & backup-protected merge**
+![Kadvora Project Manager — Safe Review and Merge Gate](docs/assets/diff-gate.png)
 
 **Quotas, API Spend & Cache Savings — Live provider gauges and per-prompt breakdown**
 ![Kadvora Project Manager — Costs and Quotas](docs/assets/costs-quotas.png)
+
+**Settings — Per-project icons & colors, autonomy policies, concurrency guardrails & EN/ES UI**
+![Kadvora Project Manager — Settings Modal](docs/assets/settings-modal.png)
 
 </details>
 

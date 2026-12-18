@@ -906,19 +906,133 @@ const state: {
   ],
   templates: [
     {
-      id: "tpl_fullstack_sprint",
-      name: "Full-Stack Feature Sprint",
-      description: "Architect contract → parallel Backend + Frontend worktrees → Security OWASP + QA verification.",
-      category: "Engineering",
-      default_budget_usd: 2.5,
+      id: "tpl_fullstack_feature",
+      name: "Full-Stack Feature Pipeline",
+      description:
+        "Architect pins the shared contract on the board → Backend and Frontend build in parallel in isolated worktrees → QA validates tests → Security audits before merge.",
+      category: "feature",
+      default_budget_usd: 3.0,
       steps: [
-        { role_name: "architect", provider: "agy", model: "gemini-4-carbon-high", isolation: "readonly", parallel_group: 1, task_title: "Design schema & API contract", prompt_template: "Publish contract for {{goal}}" },
-        { role_name: "backend", provider: "codex", model: "gpt-6.3-astra", isolation: "worktree", parallel_group: 2, task_title: "Implement backend endpoints & tests", prompt_template: "Implement backend for {{goal}}" },
-        { role_name: "frontend", provider: "agy", model: "gemini-4-neon-high", isolation: "worktree", parallel_group: 2, task_title: "Implement UI & state flows", prompt_template: "Implement UI for {{goal}}" },
-        { role_name: "security", provider: "claude", model: "claude-opus-5.5", isolation: "readonly", parallel_group: 3, task_title: "OWASP & diff security audit", prompt_template: "Audit changes for {{goal}}" },
+        {
+          role_name: "architect",
+          provider: "agy",
+          model: "gemini-4-carbon-high",
+          isolation: "readonly",
+          parallel_group: 1,
+          task_title: "Design & contract: {{goal}}",
+          prompt_template: "Publish schema & API contract for {{goal}} on the shared mission board.",
+        },
+        {
+          role_name: "backend",
+          provider: "codex",
+          model: "gpt-6.3-astra",
+          isolation: "worktree",
+          parallel_group: 2,
+          task_title: "Backend: {{goal}}",
+          prompt_template: "Implement backend API & tests for {{goal}} inside an isolated worktree.",
+        },
+        {
+          role_name: "frontend",
+          provider: "agy",
+          model: "gemini-4-neon-high",
+          isolation: "worktree",
+          parallel_group: 2,
+          task_title: "Frontend: {{goal}}",
+          prompt_template: "Implement UI & state flows for {{goal}} following the shared contract.",
+        },
+        {
+          role_name: "qa",
+          provider: "opencode",
+          model: "deepseek/deepseek-v4.1-flash-1214",
+          isolation: "readonly",
+          parallel_group: 3,
+          task_title: "QA & regression: {{goal}}",
+          prompt_template: "Review edge cases, test coverage, and release readiness for {{goal}}.",
+        },
+        {
+          role_name: "security",
+          provider: "claude",
+          model: "claude-opus-5.5",
+          isolation: "readonly",
+          parallel_group: 3,
+          task_title: "Security audit: {{goal}}",
+          prompt_template: "Run read-only OWASP & secrets audit for {{goal}}.",
+        },
       ],
-      kanban_columns: [{ title: "QA Gate", subtitle: "Pre-merge review", color: "cyan" }],
-      board_agreements: [{ key: "git_strategy", value: "Worktree isolation per specialist" }],
+      kanban_columns: [
+        { title: "QA Review", subtitle: "Tests & verification", color: "cyan" },
+        { title: "Security", subtitle: "Pre-merge audit", color: "rose" },
+      ],
+      board_agreements: [
+        {
+          key: "pipeline_policy",
+          value: "Always work in isolated agents/* branches. Publish contracts before implementing and verify tests before closing.",
+        },
+      ],
+      is_builtin: true,
+      created_at: isoAgo(1440),
+    },
+    {
+      id: "tpl_security_qa_audit",
+      name: "Cross-Audit (Security + QA)",
+      description:
+        "Two read-only specialists in parallel: Security audits vulnerabilities and secrets while QA reviews test coverage, performance, and technical debt.",
+      category: "audit",
+      default_budget_usd: 1.5,
+      steps: [
+        {
+          role_name: "security",
+          provider: "claude",
+          model: "claude-opus-5.5",
+          isolation: "readonly",
+          parallel_group: 1,
+          task_title: "Security audit: {{goal}}",
+          prompt_template: "Perform a read-only security audit focused on: {{goal}}.",
+        },
+        {
+          role_name: "qa",
+          provider: "opencode",
+          model: "deepseek/deepseek-v4.1-flash-1214",
+          isolation: "readonly",
+          parallel_group: 1,
+          task_title: "QA & performance audit: {{goal}}",
+          prompt_template: "Review test coverage, race conditions, performance, and technical debt for: {{goal}}.",
+        },
+      ],
+      kanban_columns: [{ title: "Findings", subtitle: "Prioritize fixes", color: "amber" }],
+      board_agreements: [],
+      is_builtin: true,
+      created_at: isoAgo(1440),
+    },
+    {
+      id: "tpl_bugfix_regression",
+      name: "Quick Bugfix + Regression Test",
+      description:
+        "A developer diagnoses and fixes the issue in an isolated worktree, followed by QA verifying that the bug cannot regress.",
+      category: "bugfix",
+      default_budget_usd: 1.0,
+      steps: [
+        {
+          role_name: "backend",
+          provider: "codex",
+          model: "gpt-6.3-astra",
+          isolation: "worktree",
+          parallel_group: 1,
+          task_title: "Fix bug: {{goal}}",
+          prompt_template: "Diagnose and fix {{goal}} with a regression test in your worktree.",
+        },
+        {
+          role_name: "qa",
+          provider: "agy",
+          model: "gemini-4-neon-high",
+          isolation: "readonly",
+          parallel_group: 2,
+          task_title: "Verify fix: {{goal}}",
+          prompt_template: "Verify that the fix for '{{goal}}' covers edge cases with no regressions.",
+        },
+      ],
+      kanban_columns: [],
+      board_agreements: [],
       is_builtin: true,
       created_at: isoAgo(1440),
     },
@@ -1839,15 +1953,19 @@ export const demoApi = {
     state.templates = state.templates.filter((t) => t.id !== templateId);
     return { status: "deleted" };
   },
-  launchTemplate: async (templateId: string) => ({
-    status: "launched",
-    template_id: templateId,
-    template_name: "Full-Stack Feature Sprint",
-    root_run_id: "run_demo_dir01",
-    total_steps: 4,
-    wave_count: 3,
-    first_wave_run_ids: ["run_demo_dir01"],
-  }),
+  launchTemplate: async (templateId: string) => {
+    const tpl = state.templates.find((t) => t.id === templateId);
+    const waveSet = new Set((tpl?.steps || []).map((s) => s.parallel_group || 1));
+    return {
+      status: "launched",
+      template_id: templateId,
+      template_name: tpl?.name || "Full-Stack Feature Pipeline",
+      root_run_id: "run_demo_dir01",
+      total_steps: tpl?.steps.length || 4,
+      wave_count: Math.max(1, waveSet.size),
+      first_wave_run_ids: ["run_demo_dir01"],
+    };
+  },
   getMission: async (rootRunId: string, _light = false): Promise<MissionTree> => {
     const runs = state.runs
       .filter((r) => r.root_run_id === rootRunId)

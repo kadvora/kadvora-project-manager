@@ -64,6 +64,24 @@ def test_agy_command_and_stream_parsing() -> None:
     assert ev_nested[0].kind == "tool_call"
     assert ev_nested[0].payload == {"tool": "read_file", "args": {"path": "README.md"}}
 
+    # R2-008: Nested empty `{}` args MUST win over outer `src.args` (never treated as falsy!)
+    ev_nested_empty = drv.parse_line(
+        json.dumps(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "args": {"stale": True},
+                    "tool_call": {
+                        "name": "get_status",
+                        "args": {},
+                    },
+                },
+            }
+        )
+    )
+    assert len(ev_nested_empty) == 1
+    assert ev_nested_empty[0].payload == {"tool": "get_status", "args": {}}
+
     # Real nested `agy --output-format stream-json` schema (step_update + result with cache_read_tokens)
     ev_step = drv.parse_line(
         json.dumps(

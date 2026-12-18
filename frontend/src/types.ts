@@ -146,6 +146,7 @@ export interface DiffPreviewFile {
   additions: number;
   deletions: number;
   sensitive: boolean;
+  truncated?: boolean;
   patch: string;
 }
 

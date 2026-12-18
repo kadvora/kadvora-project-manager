@@ -633,17 +633,22 @@ export function RunInspectorDrawer({
           ? t("inspector.worktreeCleanedNote")
           : res.worktree_cleaned
             ? t("inspector.worktreeOnlyCleanedNote")
-            : res.cleanup_error
-              ? ` · ${res.cleanup_error}`
-              : "";
+            : "";
+      const operationWarnings = [
+        res.cleanup_error ? t("inspector.cleanupWarning", { error: res.cleanup_error }) : "",
+        res.restore_error ? t("inspector.restoreWarning", { error: res.restore_error }) : "",
+      ].filter(Boolean);
       setNotice(
-        t("inspector.noticeMerged", {
-          squash: squashMerge ? "(squash) " : "",
-          source: res.source_branch,
-          target: res.target_branch,
-          backup: backupNote,
-          cleaned: cleanedNote,
-        }),
+        [
+          t("inspector.noticeMerged", {
+            squash: squashMerge ? "(squash) " : "",
+            source: res.source_branch,
+            target: res.target_branch,
+            backup: backupNote,
+            cleaned: cleanedNote,
+          }),
+          ...operationWarnings,
+        ].join(" · "),
       );
       if (tab === "diff") loadDiffPreview(current.id, squashMerge);
       onRefresh();
@@ -1307,7 +1312,9 @@ export function RunInspectorDrawer({
             <div className="space-y-4">
               {/* Safe Merge Review Gate Header */}
               {current.branch_name && (() => {
-                const isAlreadyMerged = Boolean(current.merged_at || mergedThreadTurn);
+                const isAlreadyMerged = Boolean(
+                  diffPreview?.already_merged || current.merged_at || mergedThreadTurn,
+                );
                 const mergedTarget = diffPreview?.target_branch || current.base_branch || "main";
                 return (
                 <div className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-2)] p-3.5 space-y-3">
@@ -1375,6 +1382,12 @@ export function RunInspectorDrawer({
                           </>
                         )}
                       </div>
+
+                      {diffPreview.diff_truncated && (
+                        <div role="status" className="rounded-lg tone-warn px-3 py-2 text-xs">
+                          {t("inspector.diffTruncatedWarning")}
+                        </div>
+                      )}
 
                       {!isAlreadyMerged && diffPreview.warnings.length > 0 && (
                         <div className="space-y-1.5">
@@ -1523,6 +1536,11 @@ export function RunInspectorDrawer({
                             {file.sensitive && (
                               <span className="rounded tone-danger px-1.5 py-0.5 text-[10px] font-bold">
                                 {t("inspector.badgeSensitive")}
+                              </span>
+                            )}
+                            {file.truncated && (
+                              <span className="rounded tone-warn px-1.5 py-0.5 text-[10px] font-bold">
+                                {t("inspector.badgeTruncated")}
                               </span>
                             )}
                           </div>

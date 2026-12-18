@@ -1167,6 +1167,9 @@ function buildDiffPreview(run: RunRecord): DiffPreviewResponse {
     target_branch: run.base_branch || "main",
     current_branch: run.base_branch || "main",
     repo_clean: true,
+    already_merged: alreadyMerged,
+    diff_truncated: false,
+    totals_partial: false,
     can_merge:
       run.status === "done" &&
       Boolean(run.branch_name && run.worktree_path) &&

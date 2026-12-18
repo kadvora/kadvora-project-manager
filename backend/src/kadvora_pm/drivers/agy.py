@@ -207,11 +207,17 @@ class AgyDriver(BaseDriver):
                 return events
 
             tool_name = _first_str(src, "tool", "tool_name", "name") or ""
-            tool_args = src.get("args") or src.get("input") or {}
+            tool_args = src.get("args")
+            if tool_args is None:
+                tool_args = src.get("input")
+            if tool_args is None:
+                tool_args = {}
             nested_call = src.get("tool_call") or src.get("toolCall")
             if isinstance(nested_call, dict):
                 tool_name = _first_str(nested_call, "name", "tool") or tool_name
-                nested_args = nested_call.get("args") or nested_call.get("input")
+                nested_args = nested_call.get("args")
+                if nested_args is None:
+                    nested_args = nested_call.get("input")
                 if nested_args is not None:
                     tool_args = nested_args
             if tool_name:

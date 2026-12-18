@@ -611,6 +611,123 @@ def test_r1_preview_squash_parity_large_diff_numstat_and_hunk_marker_counting(tm
     assert prev_sq["totals_partial"] is False
     assert prev_sq["total_files"] == 2
     assert prev_sq["total_additions"] == 951
-    assert any(f["path"] == "z_second.py" for f in prev_sq["files"])
+    z_entry = next(f for f in prev_sq["files"] if f["path"] == "z_second.py")
+    assert z_entry["status"] == "added"
+    assert z_entry["truncated"] is True
     discard_worktree(repo, wt.worktree_path, wt.branch_name)
+
+
+def test_r2_discard_preserves_mm_and_ad_staged_versions_in_backup_history(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "dual_state_repo")
+    (repo / "report.py").write_text("VERSION = 'A'\n", encoding="utf-8")
+    subprocess.run(["git", "add", "report.py"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add report A"], cwd=repo, check=True, capture_output=True)
+
+    # 1. `MM` state: HEAD=A, index=B, working tree reverted to A -> backup_ref~1 MUST preserve B!
+    wt_mm = create_worktree(repo, run_id="run_mm01", role_name="backend")
+    (wt_mm.worktree_path / "report.py").write_text("VERSION = 'B'\n", encoding="utf-8")
+    subprocess.run(["git", "add", "report.py"], cwd=wt_mm.worktree_path, check=True)
+    (wt_mm.worktree_path / "report.py").write_text("VERSION = 'A'\n", encoding="utf-8")
+
+    disc_mm = discard_worktree(repo, wt_mm.worktree_path, wt_mm.branch_name)
+    assert disc_mm["snapshotted_uncommitted"] is True
+    backup_mm = disc_mm["backup_ref"]
+    assert backup_mm
+    parent_content = subprocess.run(
+        ["git", "show", f"{backup_mm}~1:report.py"], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout
+    tip_content = subprocess.run(
+        ["git", "show", f"{backup_mm}:report.py"], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout
+    assert "VERSION = 'B'" in parent_content
+    assert "VERSION = 'A'" in tip_content
+
+    # 2. `AD` state: new file staged then deleted from working tree -> backup_ref~1 MUST preserve staged file!
+    wt_ad = create_worktree(repo, run_id="run_ad02", role_name="backend")
+    (wt_ad.worktree_path / "draft.py").write_text("STAGED_DRAFT = 42\n", encoding="utf-8")
+    subprocess.run(["git", "add", "draft.py"], cwd=wt_ad.worktree_path, check=True)
+    (wt_ad.worktree_path / "draft.py").unlink()
+
+    disc_ad = discard_worktree(repo, wt_ad.worktree_path, wt_ad.branch_name)
+    assert disc_ad["snapshotted_uncommitted"] is True
+    backup_ad = disc_ad["backup_ref"]
+    draft_content = subprocess.run(
+        ["git", "show", f"{backup_ad}~1:draft.py"], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout
+    assert "STAGED_DRAFT = 42" in draft_content
+
+
+def test_r2_merge_rejects_preexisting_merge_head_without_aborting_it(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "pending_merge_repo")
+    # Create an identical-tree branch so `git merge --no-commit` leaves MERGE_HEAD with empty porcelain!
+    subprocess.run(["git", "checkout", "-b", "other"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "--allow-empty", "-m", "empty other"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "checkout", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "--allow-empty", "-m", "empty main"], cwd=repo, check=True, capture_output=True)
+
+    wt = create_worktree(repo, run_id="run_pmh01", role_name="backend")
+    (wt.worktree_path / "x.py").write_text("X = 1\n", encoding="utf-8")
+
+    # User manually starts a merge with --no-commit -> MERGE_HEAD exists while `git status --porcelain` is empty
+    subprocess.run(["git", "merge", "--no-ff", "--no-commit", "other"], cwd=repo, check=True, capture_output=True)
+    assert (
+        subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+        == ""
+    )
+    merge_head_path = Path(
+        subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    )
+    assert merge_head_path.exists()
+
+    prev = preview_worktree_diff(
+        repo, worktree_path=wt.worktree_path, branch_name=wt.branch_name, target_branch="main", base_commit=wt.base_commit
+    )
+    assert prev["can_merge"] is False
+    assert any("MERGE_HEAD" in str(w) for w in prev["warnings"])
+
+    with pytest.raises(WorktreeError, match="MERGE_HEAD"):
+        merge_agent_branch(
+            repo,
+            branch_name=wt.branch_name,
+            target_branch="main",
+            worktree_path=wt.worktree_path,
+            base_commit=wt.base_commit,
+        )
+    # Pre-existing manual MERGE_HEAD MUST NOT have been aborted!
+    assert merge_head_path.exists()
+    subprocess.run(["git", "merge", "--abort"], cwd=repo, check=True, capture_output=True)
+    discard_worktree(repo, wt.worktree_path, wt.branch_name)
+
+
+def test_r2_preview_unicode_filename_not_duplicated_and_staged_visible_without_base_commit(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "unicode_repo")
+    # Explicitly enable default core.quotePath=true to reproduce octal quoting of `café.txt`
+    subprocess.run(["git", "config", "core.quotePath", "true"], cwd=repo, check=True)
+    (repo / "café.txt").write_text("hola\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add unicode file"], cwd=repo, check=True, capture_output=True)
+
+    wt = create_worktree(repo, run_id="run_uni01", role_name="backend")
+    (wt.worktree_path / "café.txt").write_text("hola\nmundo\n", encoding="utf-8")
+    subprocess.run(["git", "add", "café.txt"], cwd=wt.worktree_path, check=True)
+
+    # Preview with `base_commit=None` MUST see the staged edit AND report exactly 1 file (+1 addition), never 2!
+    prev = preview_worktree_diff(
+        repo,
+        worktree_path=wt.worktree_path,
+        branch_name=wt.branch_name,
+        target_branch="main",
+        base_commit=None,
+    )
+    assert prev["total_files"] == 1
+    assert prev["total_additions"] == 1
+    assert prev["files"][0]["path"] == "café.txt"
+    discard_worktree(repo, wt.worktree_path, wt.branch_name)
+
 

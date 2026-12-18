@@ -820,6 +820,15 @@ def create_app(
         already_merged = bool(run.get("merged_at") or hub_db.find_merged_run_in_lineage(run_id))
         # Once integrated, render the persisted historical diff rather than live post-merge edits from a kept worktree
         wt_path = Path(run["worktree_path"]) if (run.get("worktree_path") and not already_merged) else None
+        stored_manifest: list[dict[str, Any]] | None = None
+        raw_manifest = run.get("git_diff_manifest") or ""
+        if raw_manifest:
+            try:
+                parsed_manifest = json.loads(raw_manifest)
+                if isinstance(parsed_manifest, list):
+                    stored_manifest = parsed_manifest
+            except (ValueError, TypeError):
+                stored_manifest = None
         preview = preview_worktree_diff(
             proj_root,
             worktree_path=wt_path,
@@ -828,6 +837,7 @@ def create_app(
             base_commit=run.get("base_commit"),
             stored_diff=run.get("git_diff") or "",
             stored_diff_stat=run.get("git_diff_stat") or "",
+            stored_diff_manifest=stored_manifest,
             squash=squash,
         )
         preview["run_id"] = run_id
@@ -847,7 +857,12 @@ def create_app(
                 msg = str(exc)
                 if msg not in warnings_list:
                     warnings_list.insert(0, msg)
-                    warning_codes_list.insert(0, {"code": "merge_validation", "message": msg})
+                    code = str(getattr(exc, "code", "") or "merge_validation")
+                    params = getattr(exc, "params", None)
+                    entry: dict[str, Any] = {"code": code, "message": msg}
+                    if isinstance(params, dict) and params:
+                        entry["params"] = params
+                    warning_codes_list.insert(0, entry)
                 preview["warnings"] = warnings_list
                 preview["warning_codes"] = warning_codes_list
         return preview

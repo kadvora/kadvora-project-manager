@@ -16,6 +16,16 @@ from typing import Any
 
 from .config import get_db_path
 
+
+class MergeValidationError(ValueError):
+    """Structured merge-gate validation error carrying a localizable code + params alongside Spanish fallback text."""
+
+    def __init__(self, code: str, message: str, **params: Any) -> None:
+        super().__init__(message)
+        self.code = code
+        self.params = params
+
+
 SCHEMA_SQL = """
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
@@ -72,6 +82,7 @@ CREATE TABLE IF NOT EXISTS runs (
     summary TEXT NOT NULL DEFAULT '',
     git_diff_stat TEXT NOT NULL DEFAULT '',
     git_diff TEXT NOT NULL DEFAULT '',
+    git_diff_manifest TEXT NOT NULL DEFAULT '',
     error_message TEXT NOT NULL DEFAULT '',
     kanban_column TEXT,
     archived_from_office INTEGER NOT NULL DEFAULT 0,
@@ -601,6 +612,8 @@ class HubDB:
                 conn.execute("ALTER TABLE runs ADD COLUMN owner_starttime TEXT")
             if "execution_started_at" not in run_cols:
                 conn.execute("ALTER TABLE runs ADD COLUMN execution_started_at TEXT")
+            if "git_diff_manifest" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN git_diff_manifest TEXT NOT NULL DEFAULT ''")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_updated ON runs(updated_at)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_supersedes ON runs(supersedes_run_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_resolution ON runs(resolution_status)")
@@ -984,6 +997,7 @@ class HubDB:
             "summary",
             "git_diff_stat",
             "git_diff",
+            "git_diff_manifest",
             "error_message",
             "model",
             "kanban_column",
@@ -1038,6 +1052,7 @@ class HubDB:
             "summary",
             "git_diff_stat",
             "git_diff",
+            "git_diff_manifest",
             "error_message",
         }
         clean = {k: v for k, v in updates.items() if k in allowed}
@@ -2033,36 +2048,51 @@ class HubDB:
         if not run:
             raise KeyError(f"Run no encontrado: {run_id}")
         if run.get("status") in ACTIVE_RUN_STATUSES_SET:
-            raise ValueError(
-                "No puedes mergear mientras el agente sigue trabajando. Detenlo primero o espera a que termine."
+            raise MergeValidationError(
+                "run_not_done",
+                "No puedes mergear mientras el agente sigue trabajando. Detenlo primero o espera a que termine.",
+                status=str(run.get("status") or ""),
             )
         if run.get("status") != "done":
-            raise ValueError(
-                f"Solo se pueden mergear runs completados en estado 'done' (estado actual: '{run.get('status')}')."
+            raise MergeValidationError(
+                "run_not_done",
+                f"Solo se pueden mergear runs completados en estado 'done' (estado actual: '{run.get('status')}').",
+                status=str(run.get("status") or ""),
             )
         if run.get("resolution_status") in {"superseded", "dismissed", "retried"}:
             sub = run.get("superseded_by_run_id")
             hint = f" Usa el run sustituto {sub}." if sub else ""
-            raise ValueError(
-                f"Este run está marcado como '{run.get('resolution_status')}' y no puede mergearse para evitar pisar trabajo posterior.{hint}"
+            raise MergeValidationError(
+                "closed_resolution",
+                f"Este run está marcado como '{run.get('resolution_status')}' y no puede mergearse para evitar pisar trabajo posterior.{hint}",
+                resolution=str(run.get("resolution_status") or ""),
+                sub=str(sub or ""),
             )
         if not run.get("branch_name") or not run.get("base_branch"):
-            raise ValueError("Este run no tiene una rama de worktree para mergear.")
+            raise MergeValidationError(
+                "no_active_worktree",
+                "Este run no tiene una rama de worktree para mergear.",
+            )
         if run.get("base_branch") == "HEAD":
-            raise ValueError(
+            raise MergeValidationError(
+                "no_target_branch",
                 "La tarea se creó desde un HEAD desacoplado (sin rama destino explícita). "
-                "Crea o selecciona una rama concreta antes de mergear."
+                "Crea o selecciona una rama concreta antes de mergear.",
             )
         merged_peer = self.find_merged_run_in_lineage(run_id)
         if merged_peer:
-            raise ValueError(
-                f"El trabajo de esta cadena ya fue mergeado en {merged_peer['id']} ({merged_peer['merged_at']})."
+            raise MergeValidationError(
+                "already_merged_lineage",
+                f"El trabajo de esta cadena ya fue mergeado en {merged_peer['id']} ({merged_peer['merged_at']}).",
+                runId=str(merged_peer["id"]),
             )
         if run.get("worktree_path"):
             active_wt = self.find_active_runs_by_worktree(run["worktree_path"], exclude_run_id=run_id)
             if active_wt:
-                raise ValueError(
-                    f"Otro run activo ({active_wt[0]['id']}) está escribiendo en este mismo worktree."
+                raise MergeValidationError(
+                    "active_sibling",
+                    f"Otro run activo ({active_wt[0]['id']}) está escribiendo en este mismo worktree.",
+                    runId=str(active_wt[0]["id"]),
                 )
         # Prevent merging an earlier turn when a newer turn already ran on the same resume thread / shared worktree
         wt_clean = str(run.get("worktree_path") or "").strip()
@@ -2088,17 +2118,24 @@ class HubDB:
             ).fetchone()
         if newer_turn:
             if newer_turn["status"] == "done":
-                raise ValueError(
-                    f"Este turno fue continuado en {newer_turn['id']}; haz el merge desde el último turno completado del hilo."
+                raise MergeValidationError(
+                    "newer_turn_done",
+                    f"Este turno fue continuado en {newer_turn['id']}; haz el merge desde el último turno completado del hilo.",
+                    runId=str(newer_turn["id"]),
                 )
-            raise ValueError(
+            raise MergeValidationError(
+                "newer_turn_dirty",
                 f"El worktree compartido fue ejecutado después por el turno {newer_turn['id']} "
-                f"(estado '{newer_turn['status']}'). Reanúdalo para dejar el worktree limpio o descártalo."
+                f"(estado '{newer_turn['status']}'). Reanúdalo para dejar el worktree limpio o descártalo.",
+                runId=str(newer_turn["id"]),
+                status=str(newer_turn["status"]),
             )
         active_inplace = self.find_active_inplace_runs(run["project_id"], exclude_run_id=run_id)
         if active_inplace:
-            raise ValueError(
-                f"Hay un agente activo en modo inplace ({active_inplace[0]['id']}) sobre este proyecto; espera o detenlo antes de mergear."
+            raise MergeValidationError(
+                "active_inplace_run",
+                f"Hay un agente activo en modo inplace ({active_inplace[0]['id']}) sobre este proyecto; espera o detenlo antes de mergear.",
+                runId=str(active_inplace[0]["id"]),
             )
         return run
 

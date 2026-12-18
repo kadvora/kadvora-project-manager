@@ -319,11 +319,12 @@ export function RunInspectorDrawer({
       });
   };
 
+  const confirmingMerge = confirmAction === "merge";
   useEffect(() => {
-    if (!openRunId || (tab !== "diff" && confirmAction !== "merge")) return;
+    if (!openRunId || (tab !== "diff" && !confirmingMerge)) return;
     loadDiffPreview(openRunId, squashMerge);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openRunId, tab, squashMerge, confirmAction]);
+  }, [openRunId, tab, squashMerge, confirmingMerge]);
 
   // Single-flight coalesced refresh on SSE ticks: never cancels an in-flight getRunDetail
   // for the same run, avoids starvation, and refreshes immediately on terminal/resolution transitions.
@@ -644,6 +645,9 @@ export function RunInspectorDrawer({
       const backupNote = res.pre_merge_backup_ref
         ? t("inspector.backupRefNote", { ref: res.pre_merge_backup_ref })
         : "";
+      const sourceBackupNote = res.source_backup_ref
+        ? t("inspector.sourceBackupRefNote", { ref: res.source_backup_ref })
+        : "";
       const cleanedNote =
         res.worktree_cleaned && res.branch_deleted
           ? t("inspector.worktreeCleanedNote")
@@ -663,10 +667,13 @@ export function RunInspectorDrawer({
             backup: backupNote,
             cleaned: cleanedNote,
           }),
+          sourceBackupNote,
           ...operationWarnings,
-        ].join(" · "),
+        ]
+          .filter(Boolean)
+          .join(" · "),
       );
-      if (tab === "diff") loadDiffPreview(operationRunId, operationSquash);
+      if (tab === "diff" && !confirmingMerge) loadDiffPreview(operationRunId, operationSquash);
     } catch (err) {
       if (activeRunIdRef.current === operationRunId) {
         setError(err instanceof Error ? err.message : t("inspector.errorMerge"));
@@ -1450,6 +1457,34 @@ export function RunInspectorDrawer({
                                       return t("inspector.warnNewerTurnDirty", {
                                         runId: String(p.runId ?? ""),
                                         status: String(p.status ?? ""),
+                                      });
+                                    case "closed_resolution":
+                                      return t("inspector.warnClosedResolution", {
+                                        resolution: String(p.resolution ?? ""),
+                                      });
+                                    case "already_merged_lineage":
+                                      return t("inspector.warnAlreadyMergedLineage", {
+                                        runId: String(p.runId ?? ""),
+                                      });
+                                    case "active_inplace_run":
+                                      return t("inspector.warnActiveInplaceRun", {
+                                        runId: String(p.runId ?? ""),
+                                      });
+                                    case "worktree_state":
+                                      return t("inspector.warnWorktreeState", {
+                                        detail: String(p.detail ?? item.message),
+                                      });
+                                    case "pending_git_op":
+                                      return t("inspector.warnPendingGitOp", {
+                                        detail: String(p.detail ?? item.message),
+                                      });
+                                    case "repo_status_error":
+                                      return t("inspector.warnRepoStatusError", {
+                                        detail: String(p.detail ?? item.message),
+                                      });
+                                    case "diff_cmd_error":
+                                      return t("inspector.warnDiffCmdError", {
+                                        detail: String(p.detail ?? item.message),
                                       });
                                     default:
                                       return item.message;

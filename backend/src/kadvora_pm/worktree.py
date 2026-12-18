@@ -96,6 +96,8 @@ def _sanitized_git_env() -> dict[str, str]:
             continue
         clean[key] = value
     clean["GIT_TERMINAL_PROMPT"] = "0"
+    clean["LC_ALL"] = "C"
+    clean["LANG"] = "C"
     return clean
 
 
@@ -261,8 +263,93 @@ def _resolve_local_branch_or_commit(cwd: Path, ref: str | None) -> str | None:
     return _resolve_valid_commit(cwd, f"refs/heads/{clean}")
 
 
+def _unquote_git_c_path(raw: str) -> str:
+    """Decode a C-quoted Git path token (`"a/foo\\"bar\\t.env"` -> `a/foo"bar\t.env`)."""
+    if not (len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"'):
+        return raw
+    inner = raw[1:-1]
+    out = bytearray()
+    i = 0
+    n = len(inner)
+    esc_map = {
+        "a": b"\a",
+        "b": b"\b",
+        "f": b"\f",
+        "n": b"\n",
+        "r": b"\r",
+        "t": b"\t",
+        "v": b"\v",
+        "\\": b"\\",
+        '"': b'"',
+    }
+    while i < n:
+        ch = inner[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = inner[i + 1]
+            if nxt in esc_map:
+                out.extend(esc_map[nxt])
+                i += 2
+                continue
+            if nxt in "01234567" and i + 3 < n and all(c in "01234567" for c in inner[i + 1 : i + 4]):
+                out.append(int(inner[i + 1 : i + 4], 8) & 0xFF)
+                i += 4
+                continue
+            out.extend(nxt.encode("utf-8"))
+            i += 2
+            continue
+        out.extend(ch.encode("utf-8"))
+        i += 1
+    return out.decode("utf-8", errors="replace")
+
+
+def _parse_diff_git_header_paths(header_line: str) -> tuple[str, str] | None:
+    """Parse `(a_path, b_path)` from a `diff --git` header (supports C-quoted paths; returns None if ambiguous)."""
+    if not header_line.startswith("diff --git "):
+        return None
+    rest = header_line[11:]
+    tokens: list[str] = []
+    i = 0
+    n = len(rest)
+    while i < n and len(tokens) < 2:
+        while i < n and rest[i] == " ":
+            i += 1
+        if i >= n:
+            break
+        if rest[i] == '"':
+            j = i + 1
+            while j < n:
+                if rest[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if rest[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            else:
+                return None
+            tokens.append(_unquote_git_c_path(rest[i:j]))
+            i = j
+        else:
+            # Unquoted path: if this is the first token, split at the ` b/` or ` "b/` delimiter
+            if len(tokens) == 0:
+                m_unq = re.match(r"^a/(.+?) (b/.+|\"b/.+\")$", rest[i:])
+                if not m_unq:
+                    return None
+                a_raw = m_unq.group(1)
+                b_tok = m_unq.group(2)
+                b_raw = _unquote_git_c_path(b_tok)
+                if b_raw.startswith("b/"):
+                    return (a_raw, b_raw[2:])
+                return None
+            tokens.append(rest[i:])
+            i = n
+    if len(tokens) == 2 and tokens[0].startswith("a/") and tokens[1].startswith("b/"):
+        return (tokens[0][2:], tokens[1][2:])
+    return None
+
+
 def _redact_sensitive_diff_blocks(diff_text: str) -> str:
-    """Redact file content hunks of sensitive paths before storing or serving unified diffs."""
+    """Redact file content hunks of sensitive (or ambiguously parsed) paths before storing or serving unified diffs."""
     if not diff_text.strip():
         return diff_text
     parts = re.split(r"(?=^diff --git )", diff_text, flags=re.MULTILINE)
@@ -273,10 +360,11 @@ def _redact_sensitive_diff_blocks(diff_text: str) -> str:
             continue
         lines = part.splitlines()
         header_line = lines[0]
-        m = re.match(r"^diff --git a/(.+?) b/(.+)$", header_line)
-        a_path = m.group(1).strip('"') if m else header_line[11:].strip()
-        b_path = m.group(2).strip('"') if m else a_path
-        if _is_sensitive_path(a_path) or _is_sensitive_path(b_path):
+        parsed_hdr = _parse_diff_git_header_paths(header_line)
+        # Fail-closed: if the diff header cannot be parsed unambiguously, redact the block!
+        is_sensitive = parsed_hdr is None or _is_sensitive_path(parsed_hdr[0]) or _is_sensitive_path(parsed_hdr[1])
+        if is_sensitive:
+            a_path, b_path = parsed_hdr if parsed_hdr is not None else ("unknown", "unknown")
             safe_meta = [header_line]
             for ln in lines[1:]:
                 if ln.startswith(
@@ -576,6 +664,35 @@ def create_worktree(
         )
 
 
+def capture_worktree_diff_manifest(
+    worktree_path: Path,
+    base_commit: str | None = None,
+) -> list[dict[str, Any]]:
+    """Capture complete exact per-file inventory (`path`, `status`, `additions`, `deletions`, `sensitive`)
+    independent of the 80KB unified diff truncation limit."""
+    if not worktree_path.exists():
+        raise WorktreeError(f"El worktree {worktree_path} no existe al capturar el manifiesto del diff.")
+    diff_ref = base_commit or "HEAD"
+    ns_proc = _git(["diff", "--numstat", "-z", diff_ref], cwd=worktree_path, read_only=True)
+    if ns_proc.returncode != 0:
+        raise WorktreeError(f"No se pudo capturar el inventario numstat del diff: {ns_proc.stderr.strip()}")
+    nst_proc = _git(["diff", "--name-status", "-z", diff_ref], cwd=worktree_path, read_only=True)
+    name_status_map = _parse_name_status_z(nst_proc.stdout) if nst_proc.returncode == 0 else {}
+    manifest: list[dict[str, Any]] = []
+    for ns in _parse_numstat_z(ns_proc.stdout):
+        ns_path = str(ns["path"])
+        manifest.append(
+            {
+                "path": ns_path,
+                "status": name_status_map.get(ns_path, str(ns["status"])),
+                "additions": int(ns["additions"]),
+                "deletions": int(ns["deletions"]),
+                "sensitive": _is_sensitive_path(ns_path),
+            }
+        )
+    return manifest
+
+
 def capture_worktree_diff(
     worktree_path: Path,
     base_commit: str | None = None,
@@ -585,6 +702,8 @@ def capture_worktree_diff(
 ) -> tuple[str, str]:
     """Return `(diff_stat, full_diff)` including uncommitted and untracked changes, with secrets redacted."""
     if not worktree_path.exists():
+        if strict:
+            raise WorktreeError(f"El worktree {worktree_path} no existe al capturar el diff.")
         return ("", "")
 
     status_proc = _git(["status", "--short"], cwd=worktree_path, read_only=True)
@@ -695,12 +814,19 @@ def _collect_worktree_stage_paths(
     entries: list[tuple[str, str, str | None]],
     *,
     skip_sensitive: bool = False,
+    extra_sensitive: set[str] | None = None,
 ) -> list[str]:
     """Return paths that actually have working-tree/untracked modifications (preserving staged deletions/renames)."""
     paths_out: list[str] = []
     seen: set[str] = set()
+    extra = extra_sensitive or set()
     for xy, path1, orig_path in entries:
-        if skip_sensitive and (_is_sensitive_path(path1) or bool(orig_path and _is_sensitive_path(orig_path))):
+        if skip_sensitive and (
+            path1 in extra
+            or (orig_path and orig_path in extra)
+            or _is_sensitive_path(path1)
+            or bool(orig_path and _is_sensitive_path(orig_path))
+        ):
             continue
         # Entries with xy[1] == " " (except untracked "??") are already fully staged in the index
         # (e.g., `D  obsolete.py` or `R  new.py\0old.py`); re-adding them would fail with unmatched pathspec.
@@ -797,28 +923,34 @@ def _merge_agent_branch_locked(
                         f"Merge bloqueado por seguridad: archivos sensibles detectados en el índice ({', '.join(pre_staged_sens[:5])})."
                     )
                 if pre_staged_files:
-                    idx_proc = _git(
-                        ["commit", "--no-verify", "-m", f"chore(agent): snapshot staged index from {branch_name}"],
-                        cwd=worktree_path,
-                        disable_hooks=True,
-                    )
-                    if idx_proc.returncode != 0 and "nothing to commit" not in (idx_proc.stdout + idx_proc.stderr):
+                    idx_probe = _git(["diff", "--cached", "--quiet", "--exit-code"], cwd=worktree_path, read_only=True)
+                    if idx_probe.returncode not in (0, 1):
+                        raise WorktreeError(
+                            f"No se pudo comprobar el índice del worktree: {idx_probe.stderr.strip()}"
+                        )
+                    if idx_probe.returncode == 1:
                         idx_proc = _git(
-                            [
-                                "-c",
-                                "commit.gpgsign=false",
-                                "commit",
-                                "--no-verify",
-                                "-m",
-                                f"chore(agent): snapshot staged index from {branch_name}",
-                            ],
+                            ["commit", "--no-verify", "-m", f"chore(agent): snapshot staged index from {branch_name}"],
                             cwd=worktree_path,
                             disable_hooks=True,
                         )
-                    if idx_proc.returncode != 0 and "nothing to commit" not in (idx_proc.stdout + idx_proc.stderr):
-                        raise WorktreeError(
-                            f"No se pudo commitear el índice del worktree: {idx_proc.stderr.strip()}"
-                        )
+                        if idx_proc.returncode != 0:
+                            idx_proc = _git(
+                                [
+                                    "-c",
+                                    "commit.gpgsign=false",
+                                    "commit",
+                                    "--no-verify",
+                                    "-m",
+                                    f"chore(agent): snapshot staged index from {branch_name}",
+                                ],
+                                cwd=worktree_path,
+                                disable_hooks=True,
+                            )
+                        if idx_proc.returncode != 0:
+                            raise WorktreeError(
+                                f"No se pudo commitear el índice del worktree: {idx_proc.stderr.strip()}"
+                            )
                     wt_status = _git(["status", "--porcelain=v1", "-z", "-uall"], cwd=worktree_path, read_only=True)
                     if wt_status.returncode != 0:
                         raise WorktreeError(
@@ -846,26 +978,32 @@ def _merge_agent_branch_locked(
                     f"Merge bloqueado por seguridad: archivos sensibles detectados en el índice ({', '.join(staged_sensitive[:5])})."
                 )
             if staged_files:
-                cproc = _git(
-                    ["commit", "--no-verify", "-m", f"chore(agent): snapshot changes from {branch_name}"],
-                    cwd=worktree_path,
-                    disable_hooks=True,
-                )
-                if cproc.returncode != 0 and "nothing to commit" not in (cproc.stdout + cproc.stderr):
+                snap_probe = _git(["diff", "--cached", "--quiet", "--exit-code"], cwd=worktree_path, read_only=True)
+                if snap_probe.returncode not in (0, 1):
+                    raise WorktreeError(
+                        f"No se pudo comprobar el índice del worktree: {snap_probe.stderr.strip()}"
+                    )
+                if snap_probe.returncode == 1:
                     cproc = _git(
-                        [
-                            "-c",
-                            "commit.gpgsign=false",
-                            "commit",
-                            "--no-verify",
-                            "-m",
-                            f"chore(agent): snapshot changes from {branch_name}",
-                        ],
+                        ["commit", "--no-verify", "-m", f"chore(agent): snapshot changes from {branch_name}"],
                         cwd=worktree_path,
                         disable_hooks=True,
                     )
-                if cproc.returncode != 0 and "nothing to commit" not in (cproc.stdout + cproc.stderr):
-                    raise WorktreeError(f"No se pudo commitear en el worktree: {cproc.stderr.strip()}")
+                    if cproc.returncode != 0:
+                        cproc = _git(
+                            [
+                                "-c",
+                                "commit.gpgsign=false",
+                                "commit",
+                                "--no-verify",
+                                "-m",
+                                f"chore(agent): snapshot changes from {branch_name}",
+                            ],
+                            cwd=worktree_path,
+                            disable_hooks=True,
+                        )
+                    if cproc.returncode != 0:
+                        raise WorktreeError(f"No se pudo commitear en el worktree: {cproc.stderr.strip()}")
 
     # Resolve source branch SHA strictly from `refs/heads/` (prevents tag/ref ambiguity spoofing)
     source_rev = _git(
@@ -901,10 +1039,11 @@ def _merge_agent_branch_locked(
             "El repositorio principal tiene cambios sin commitear. Haz commit o stash antes de mergear."
         )
 
-    # Capture final committed diff before cleanup so historical Diff Gate retains newly created/untracked files
-    # without ever overwriting existing stored history on capture failure.
+    # Capture final committed diff + complete manifest before cleanup so historical Diff Gate retains
+    # newly created/untracked files AND exact file inventory past 80KB without ever overwriting history on error.
     final_diff_stat = ""
     final_diff = ""
+    final_diff_manifest: list[dict[str, Any]] | None = None
     final_diff_captured = False
     if worktree_path and worktree_path.exists():
         hist_base = _resolve_valid_commit(worktree_path, base_commit)
@@ -921,9 +1060,11 @@ def _merge_agent_branch_locked(
                 final_diff_stat, final_diff = capture_worktree_diff(
                     worktree_path, base_commit=hist_base, strict=True
                 )
+                final_diff_manifest = capture_worktree_diff_manifest(worktree_path, base_commit=hist_base)
                 final_diff_captured = True
             except WorktreeError:
                 final_diff_captured = False
+                final_diff_manifest = None
 
     pre_merge_backup_ref = ""
     source_backup_ref = ""
@@ -1007,35 +1148,48 @@ def _merge_agent_branch_locked(
             )
 
         if squash:
-            sproc = _git(
-                ["commit", "--no-verify", "-m", f"feat(agent): squash {branch_name} into {target_branch}"],
-                cwd=repo_root,
-                disable_hooks=True,
-            )
-            if sproc.returncode != 0 and "nothing to commit" not in (sproc.stdout + sproc.stderr):
-                sproc = _git(
-                    [
-                        "-c",
-                        "commit.gpgsign=false",
-                        "commit",
-                        "--no-verify",
-                        "-m",
-                        f"feat(agent): squash {branch_name} into {target_branch}",
-                    ],
-                    cwd=repo_root,
-                    disable_hooks=True,
-                )
-            if sproc.returncode != 0 and "nothing to commit" not in (sproc.stdout + sproc.stderr):
+            # Check staged changes via exit code (locale-independent: 0 = no staged diff, 1 = staged diff)
+            staged_probe = _git(["diff", "--cached", "--quiet", "--exit-code"], cwd=repo_root, read_only=True)
+            if staged_probe.returncode not in (0, 1):
                 rollback = _git(["reset", "--merge"], cwd=repo_root, disable_hooks=True)
                 if rollback.returncode != 0:
                     raise WorktreeError(
-                        f"Falló el commit de squash para {branch_name} y NO se pudo confirmar la reversión "
-                        f"automática (revisa el repositorio manualmente): {rollback.stderr.strip()} | "
-                        f"Commit: {sproc.stderr.strip()}"
+                        f"No se pudo comprobar el índice tras squash de {branch_name} y falló la reversión: "
+                        f"{rollback.stderr.strip()} | {staged_probe.stderr.strip()}"
                     )
                 raise WorktreeError(
-                    f"Falló el commit de squash para {branch_name} (revertido limpiamente): {sproc.stderr.strip()}"
+                    f"No se pudo comprobar el índice tras squash de {branch_name}: {staged_probe.stderr.strip()}"
                 )
+            if staged_probe.returncode == 1:
+                sproc = _git(
+                    ["commit", "--no-verify", "-m", f"feat(agent): squash {branch_name} into {target_branch}"],
+                    cwd=repo_root,
+                    disable_hooks=True,
+                )
+                if sproc.returncode != 0:
+                    sproc = _git(
+                        [
+                            "-c",
+                            "commit.gpgsign=false",
+                            "commit",
+                            "--no-verify",
+                            "-m",
+                            f"feat(agent): squash {branch_name} into {target_branch}",
+                        ],
+                        cwd=repo_root,
+                        disable_hooks=True,
+                    )
+                if sproc.returncode != 0:
+                    rollback = _git(["reset", "--merge"], cwd=repo_root, disable_hooks=True)
+                    if rollback.returncode != 0:
+                        raise WorktreeError(
+                            f"Falló el commit de squash para {branch_name} y NO se pudo confirmar la reversión "
+                            f"automática (revisa el repositorio manualmente): {rollback.stderr.strip()} | "
+                            f"Commit: {sproc.stderr.strip()}"
+                        )
+                    raise WorktreeError(
+                        f"Falló el commit de squash para {branch_name} (revertido limpiamente): {sproc.stderr.strip()}"
+                    )
         else:
             # Verify Git actually completed the merge commit (guards against branch.<name>.mergeOptions=--no-commit)
             merge_head = _git(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], cwd=repo_root, read_only=True)
@@ -1124,6 +1278,8 @@ def _merge_agent_branch_locked(
     if final_diff_captured:
         result["_final_diff_stat"] = final_diff_stat
         result["_final_diff"] = final_diff
+        if final_diff_manifest is not None:
+            result["_final_diff_manifest"] = final_diff_manifest
     return result
 
 
@@ -1178,13 +1334,25 @@ def _discard_worktree_locked(
                         if p:
                             sensitive_seen.add(p)
 
-            # Unstage any sensitive files that might ALREADY have been staged before discard
-            pre_staged = _git(["diff", "--cached", "--name-only", "-z"], cwd=worktree_path)
+            # Unstage any sensitive files (including rename sources like `R  config.txt <- .env`) before discard
+            pre_staged = _git(["diff", "--cached", "--name-only", "-z"], cwd=worktree_path, read_only=True)
             if pre_staged.returncode != 0:
                 raise WorktreeError(f"No se pudo leer el índice para el respaldo: {pre_staged.stderr.strip()}")
-            pre_staged_sens = [
-                p for p in pre_staged.stdout.split("\0") if p and (p in sensitive_seen or _is_sensitive_path(p))
-            ]
+            staged_from_entries = {
+                p
+                for xy, path1, orig_path in entries
+                if len(xy) >= 2 and xy[0] != " " and xy != "??"
+                for p in (path1, orig_path)
+                if p and (p in sensitive_seen or _is_sensitive_path(p))
+            }
+            pre_staged_sens = sorted(
+                {
+                    p
+                    for p in pre_staged.stdout.split("\0")
+                    if p and (p in sensitive_seen or _is_sensitive_path(p))
+                }
+                | staged_from_entries
+            )
             if pre_staged_sens:
                 reset_proc = _git(
                     ["--literal-pathspecs", "reset", "-q", "HEAD", "--", *pre_staged_sens],
@@ -1195,16 +1363,32 @@ def _discard_worktree_locked(
                     raise WorktreeError(
                         f"No se pudieron desmarcar archivos sensibles antes del respaldo: {reset_proc.stderr.strip()}"
                     )
+                wt_status = _git(["status", "--porcelain=v1", "-z", "-uall"], cwd=worktree_path, read_only=True)
+                if wt_status.returncode != 0:
+                    raise WorktreeError(
+                        f"No se pudo re-inspeccionar el worktree tras desmarcar sensibles: {wt_status.stderr.strip()}"
+                    )
+                entries = _parse_porcelain_z(wt_status.stdout)
 
             # If any entry has BOTH staged index and working-tree changes (`MM`, `AD`, `AM`, `RM`),
             # snapshot the vetted staged index FIRST so the staged version is preserved in backup history!
             if _has_dual_index_and_worktree_changes(entries):
-                idx_staged = _git(["diff", "--cached", "--name-only", "-z"], cwd=worktree_path)
+                idx_staged_non_del = _git(
+                    ["diff", "--cached", "--name-only", "--diff-filter=d", "-z"],
+                    cwd=worktree_path,
+                    read_only=True,
+                )
+                if idx_staged_non_del.returncode != 0:
+                    raise WorktreeError(
+                        f"No se pudo verificar el índice de respaldo: {idx_staged_non_del.stderr.strip()}"
+                    )
+                idx_non_del_files = [p for p in idx_staged_non_del.stdout.split("\0") if p]
+                if any(p in sensitive_seen or _is_sensitive_path(p) for p in idx_non_del_files):
+                    raise WorktreeError("Se detectó un archivo sensible en el índice de respaldo; descarte abortado.")
+                idx_staged = _git(["diff", "--cached", "--name-only", "-z"], cwd=worktree_path, read_only=True)
                 if idx_staged.returncode != 0:
                     raise WorktreeError(f"No se pudo verificar el índice de respaldo: {idx_staged.stderr.strip()}")
                 idx_staged_files = [p for p in idx_staged.stdout.split("\0") if p]
-                if any(p in sensitive_seen or _is_sensitive_path(p) for p in idx_staged_files):
-                    raise WorktreeError("Se detectó un archivo sensible en el índice de respaldo; descarte abortado.")
                 if idx_staged_files:
                     idx_snap = _git(
                         [
@@ -1227,7 +1411,7 @@ def _discard_worktree_locked(
                             f"No se pudo crear el snapshot del índice antes de descartar: {idx_snap.stderr.strip()}"
                         )
                     snapshotted_uncommitted = True
-                    wt_status = _git(["status", "--porcelain=v1", "-z", "-uall"], cwd=worktree_path)
+                    wt_status = _git(["status", "--porcelain=v1", "-z", "-uall"], cwd=worktree_path, read_only=True)
                     if wt_status.returncode != 0:
                         raise WorktreeError(
                             f"No se pudo re-inspeccionar el worktree antes de descartar: {wt_status.stderr.strip()}"
@@ -1235,7 +1419,9 @@ def _discard_worktree_locked(
                     entries = _parse_porcelain_z(wt_status.stdout)
 
             # Stage ONLY explicitly vetted safe working-tree paths via NUL pathspec (sensitive files NEVER enter `.git/objects`)
-            safe_stage_paths = _collect_worktree_stage_paths(entries, skip_sensitive=True)
+            safe_stage_paths = _collect_worktree_stage_paths(
+                entries, skip_sensitive=True, extra_sensitive=sensitive_seen
+            )
             if safe_stage_paths:
                 add_proc = _git(
                     ["--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
@@ -1248,12 +1434,20 @@ def _discard_worktree_locked(
                         f"No se pudo preparar el snapshot de respaldo antes de descartar: {add_proc.stderr.strip()}"
                     )
 
-            staged = _git(["diff", "--cached", "--name-only", "-z"], cwd=worktree_path)
+            staged_non_del = _git(
+                ["diff", "--cached", "--name-only", "--diff-filter=d", "-z"],
+                cwd=worktree_path,
+                read_only=True,
+            )
+            if staged_non_del.returncode != 0:
+                raise WorktreeError(f"No se pudo verificar el índice de respaldo: {staged_non_del.stderr.strip()}")
+            staged_non_del_files = [p for p in staged_non_del.stdout.split("\0") if p]
+            if any(p in sensitive_seen or _is_sensitive_path(p) for p in staged_non_del_files):
+                raise WorktreeError("Se detectó un archivo sensible en el índice de respaldo; descarte abortado.")
+            staged = _git(["diff", "--cached", "--name-only", "-z"], cwd=worktree_path, read_only=True)
             if staged.returncode != 0:
                 raise WorktreeError(f"No se pudo verificar el índice de respaldo: {staged.stderr.strip()}")
             staged_files = [p for p in staged.stdout.split("\0") if p]
-            if any(p in sensitive_seen or _is_sensitive_path(p) for p in staged_files):
-                raise WorktreeError("Se detectó un archivo sensible en el índice de respaldo; descarte abortado.")
             if staged_files:
                 snap = _git(
                     [
@@ -1410,8 +1604,12 @@ def _parse_unified_diff_files(diff_text: str) -> list[dict[str, object]]:
         if not blk.startswith("diff --git "):
             continue
         header_line = blk.splitlines()[0]
-        m = re.match(r"^diff --git a/(.+?) b/(.+)$", header_line)
-        file_path = m.group(2) if m else header_line[11:].strip()
+        parsed_hdr = _parse_diff_git_header_paths(header_line)
+        if parsed_hdr is not None:
+            a_path, file_path = parsed_hdr
+        else:
+            a_path = header_line[11:].strip()
+            file_path = a_path
 
         status = "modified"
         if "\nnew file mode " in blk:
@@ -1435,7 +1633,7 @@ def _parse_unified_diff_files(diff_text: str) -> list[dict[str, object]]:
             elif ln.startswith("-"):
                 deletions += 1
 
-        sensitive = _is_sensitive_path(file_path)
+        sensitive = parsed_hdr is None or _is_sensitive_path(a_path) or _is_sensitive_path(file_path)
         cut_by_global_limit = blk.endswith(_DIFF_TRUNCATION_MARKER)
         files.append(
             {
@@ -1460,12 +1658,14 @@ def preview_worktree_diff(
     base_commit: str | None = None,
     stored_diff: str = "",
     stored_diff_stat: str = "",
+    stored_diff_manifest: list[dict[str, Any]] | None = None,
     squash: bool = False,
 ) -> dict[str, object]:
     """Build a structured pre-merge review gate summary (files, exact +/- counts, sensitive alerts, repo hygiene)."""
     diff_stat = stored_diff_stat
-    diff_full = stored_diff
+    diff_full = _redact_sensitive_diff_blocks(stored_diff)
     sensitive_files: list[str] = []
+    status_entries: list[tuple[str, str, str | None]] = []
     untracked_files: list[str] = []
     numstat_entries: list[dict[str, Any]] = []
     numstat_authoritative = False
@@ -1518,7 +1718,8 @@ def preview_worktree_diff(
         sensitive_files = _find_sensitive_worktree_files(worktree_path)
         st = _git(["status", "--porcelain=v1", "-z", "-uall"], cwd=worktree_path, read_only=True)
         if st.returncode == 0:
-            for xy, path1, _orig_path in _parse_porcelain_z(st.stdout):
+            status_entries = _parse_porcelain_z(st.stdout)
+            for xy, path1, _orig_path in status_entries:
                 if xy == "??" and path1:
                     untracked_files.append(path1)
         ns_proc = _git(["diff", "--numstat", "-z", diff_ref], cwd=worktree_path, read_only=True)
@@ -1531,6 +1732,24 @@ def preview_worktree_diff(
         nst_proc = _git(["diff", "--name-status", "-z", diff_ref], cwd=worktree_path, read_only=True)
         if nst_proc.returncode == 0:
             name_status_map = _parse_name_status_z(nst_proc.stdout)
+    elif stored_diff_manifest:
+        # Hydrate authoritative historical file inventory & exact +/- counts persisted before cleanup
+        for item in stored_diff_manifest:
+            if not isinstance(item, dict) or not item.get("path"):
+                continue
+            m_path = str(item["path"])
+            m_status = str(item.get("status") or "modified")
+            numstat_entries.append(
+                {
+                    "path": m_path,
+                    "status": m_status,
+                    "additions": int(item.get("additions") or 0),
+                    "deletions": int(item.get("deletions") or 0),
+                }
+            )
+            name_status_map[m_path] = m_status
+        if numstat_entries:
+            numstat_authoritative = True
 
     diff_truncated = diff_full.endswith(_DIFF_TRUNCATION_MARKER)
 
@@ -1557,7 +1776,7 @@ def preview_worktree_diff(
     parsed_by_path = {str(f["path"]): f for f in parsed_files}
 
     # Reconcile complete tracked file inventory, exact status, and exact +/- line counts from `--numstat -z`
-    # + `--name-status -z` so Unicode names never duplicate and truncated diffs never lose file status or totals.
+    # + `--name-status -z` (or persisted historical manifest) so truncated diffs never lose file status or totals.
     for ns in numstat_entries:
         ns_path = str(ns["path"])
         exact_status = name_status_map.get(ns_path, str(ns["status"]))
@@ -1580,8 +1799,11 @@ def preview_worktree_diff(
             parsed_files.append(entry)
             parsed_by_path[ns_path] = entry
 
-    seen_paths = set(parsed_by_path.keys())
-    recreated_overlap = sorted(set(untracked_files) & seen_paths)
+    # Match `_merge_agent_branch_locked` EXACTLY: only flag `staged_delete_recreated` when the deletion is
+    # staged in the index (`D` in porcelain status), NOT when a file was deleted in an earlier commit and recreated.
+    staged_deletions = {path1 for xy, path1, _ in status_entries if xy.startswith("D")}
+    recreated_overlap = sorted(staged_deletions & set(untracked_files))
+    recreated_overlap_set = set(recreated_overlap)
     if recreated_overlap:
         diff_cmd_warning = (
             "Hay archivos eliminados del índice y recreados en el worktree "
@@ -1590,7 +1812,7 @@ def preview_worktree_diff(
         _add_warning("staged_delete_recreated", diff_cmd_warning, {"files": ", ".join(recreated_overlap[:5])})
 
     for u_path in untracked_files:
-        if u_path in seen_paths:
+        if u_path in recreated_overlap_set:
             continue
         is_sens = u_path in sensitive_files or _is_sensitive_path(u_path)
         patch_preview = ""
@@ -1606,6 +1828,27 @@ def preview_worktree_diff(
                     patch_preview = "\n".join(f"+{ln}" for ln in raw_full[:6000].splitlines()[:120])
                 except OSError:
                     patch_preview = ""
+        existing_hist = parsed_by_path.get(u_path)
+        if existing_hist is not None:
+            # File was deleted in a prior commit on this branch and recreated untracked: reconcile with current content
+            added_lines = line_count or (len(patch_preview.splitlines()) if patch_preview else 0)
+            existing_hist["status"] = "modified"
+            existing_hist["additions"] = int(existing_hist.get("additions") or 0) + added_lines
+            existing_hist["sensitive"] = bool(existing_hist.get("sensitive")) or is_sens
+            existing_hist["truncated"] = (
+                False
+                if existing_hist["sensitive"]
+                else (bool(existing_hist.get("truncated")) or untracked_truncated)
+            )
+            if existing_hist["sensitive"]:
+                existing_hist["patch"] = _REDACTED_SENSITIVE_PATCH
+            elif patch_preview:
+                prev_patch = str(existing_hist.get("patch") or "")
+                combined = f"{prev_patch}\n# Archivo recreado sin rastrear:\n{patch_preview}" if prev_patch else patch_preview
+                existing_hist["patch"] = combined[:18_000]
+                if len(combined) > 18_000:
+                    existing_hist["truncated"] = True
+            continue
         parsed_files.append(
             {
                 "path": u_path,

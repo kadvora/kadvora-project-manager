@@ -32,6 +32,7 @@ from kadvora_pm.worktree import (
     _find_sensitive_branch_files,
     _is_sensitive_path,
     _parse_unified_diff_files,
+    _redact_sensitive_diff_blocks,
     capture_worktree_diff,
     create_worktree,
     discard_worktree,
@@ -1449,6 +1450,213 @@ def test_opus_002_resumed_existing_worktree_aborts_if_merged_before_start(
     assert "mergeada" in (final_t2.get("error_message") or "").lower()
     assert not sentinel.exists()
     discard_worktree(repo, wt.worktree_path, wt.branch_name)
+
+
+def test_r5_opus_committed_delete_recreated_strict_missing_manifest_and_squash_noop(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R5-001/OPUS-L4, R5-002, R5-003, R5-004: committed deletion + untracked recreation is NOT a false positive;
+    strict capture rejects missing dir; >80KB historical manifest survives cleanup; squash noop is locale-safe."""
+    monkeypatch.setenv("KADVORA_PM_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("KADVORA_PM_DATA_DIR", str(tmp_path / "data"))
+    repo = _init_repo(tmp_path / "repo_r5_a")
+    (repo / "obsolete.py").write_text("old = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "obsolete.py"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add obsolete"], cwd=repo, check=True, capture_output=True)
+
+    # R5-002: strict=True MUST raise when worktree dir does not exist
+    with pytest.raises(WorktreeError, match="no existe"):
+        capture_worktree_diff(tmp_path / "missing_wt", strict=True)
+
+    # R5-001 / OPUS-L4: committed deletion followed by recreated untracked file -> preview MUST stay mergeable!
+    wt_rec = create_worktree(repo, run_id="run_rec01", role_name="backend")
+    subprocess.run(["git", "rm", "obsolete.py"], cwd=wt_rec.worktree_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "delete obsolete"], cwd=wt_rec.worktree_path, check=True, capture_output=True)
+    (wt_rec.worktree_path / "obsolete.py").write_text("new_version = 2\n", encoding="utf-8")
+
+    prev_rec = preview_worktree_diff(
+        repo,
+        worktree_path=wt_rec.worktree_path,
+        branch_name=wt_rec.branch_name,
+        target_branch="main",
+        base_commit=wt_rec.base_commit,
+    )
+    assert prev_rec["can_merge"] is True
+    assert not any(w.get("code") == "staged_delete_recreated" for w in prev_rec["warning_codes"])
+    obs_entry = next(f for f in prev_rec["files"] if f["path"] == "obsolete.py")
+    assert obs_entry["status"] == "modified"
+    assert "new_version = 2" in str(obs_entry["patch"])
+    discard_worktree(repo, wt_rec.worktree_path, wt_rec.branch_name)
+
+    # R5-003: >80KB diff across two files preserves complete historical manifest after merge+cleanup
+    db = HubDB(tmp_path / "r5_a.db")
+    proj = db.upsert_project(str(repo), name="repo_r5_a")
+    wt_big = create_worktree(repo, run_id="run_big01", role_name="backend")
+    (wt_big.worktree_path / "a_85kb.txt").write_text(("a" * 99 + "\n") * 860, encoding="utf-8")
+    (wt_big.worktree_path / "z_second.txt").write_text("line1\nline2\nline3\n", encoding="utf-8")
+    db.create_run(
+        {
+            "id": "run_big01",
+            "project_id": proj["id"],
+            "root_run_id": "run_big01",
+            "provider": "agy",
+            "task_title": "Big diff manifest",
+            "prompt": "big",
+            "status": "done",
+            "isolation": "worktree",
+            "branch_name": wt_big.branch_name,
+            "base_branch": "main",
+            "base_commit": wt_big.base_commit,
+            "worktree_path": str(wt_big.worktree_path),
+        }
+    )
+    merge_run_with_lock("run_big01", squash=False, cleanup=True, db=db)
+    app = create_app(db=db, auth_token="tok-r5")
+    client = TestClient(app)
+    resp = client.get("/api/runs/run_big01/diff-preview", headers={"X-Kadvora-Token": "tok-r5"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["already_merged"] is True
+    assert body["total_files"] == 2
+    assert body["totals_partial"] is False
+    by_path = {f["path"]: f for f in body["files"]}
+    assert "a_85kb.txt" in by_path and "z_second.txt" in by_path
+    assert by_path["z_second.txt"]["additions"] == 3
+
+    # R5-004: squash merge with no net delta succeeds cleanly regardless of host locale
+    wt_noop = create_worktree(repo, run_id="run_noop01", role_name="worker")
+    (wt_noop.worktree_path / "same.txt").write_text("identical\n", encoding="utf-8")
+    subprocess.run(["git", "add", "same.txt"], cwd=wt_noop.worktree_path, check=True)
+    subprocess.run(["git", "commit", "-m", "add same in wt"], cwd=wt_noop.worktree_path, check=True, capture_output=True)
+    (repo / "same.txt").write_text("identical\n", encoding="utf-8")
+    subprocess.run(["git", "add", "same.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add same in main"], cwd=repo, check=True, capture_output=True)
+    monkeypatch.setenv("LC_ALL", "es_ES.UTF-8")
+    res_noop = merge_agent_branch(
+        repo,
+        branch_name=wt_noop.branch_name,
+        target_branch="main",
+        worktree_path=wt_noop.worktree_path,
+        base_commit=wt_noop.base_commit,
+        run_id="run_noop01",
+        squash=True,
+        cleanup=True,
+    )
+    assert res_noop["status"] == "merged"
+
+
+def test_r5_opus_c_quoted_redaction_legacy_rename_discard_mv_and_structured_codes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """OPUS-M1, OPUS-L1, OPUS-L2, OPUS-L3, R5-007: C-quoted/ambiguous diff headers redact fail-closed;
+    legacy stored rename `.env -> notes.txt` is redacted; discard handles staged `git mv .env config.txt`;
+    production API returns structured MergeValidationError codes; AgyDriver denies symmetric `rm -rf *`."""
+    monkeypatch.setenv("KADVORA_PM_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("KADVORA_PM_DATA_DIR", str(tmp_path / "data"))
+    repo = _init_repo(tmp_path / "repo_r5_b")
+
+    # OPUS-L1: C-quoted path containing quote char + ambiguous header both redact fail-closed!
+    quoted_diff = (
+        'diff --git "a/dir\\"q/.env" "b/dir\\"q/.env"\n'
+        "new file mode 100644\n"
+        "@@ -0,0 +1 @@\n"
+        "+SUPER_SECRET=quoted-leak-777\n"
+    )
+    redacted_q = _redact_sensitive_diff_blocks(quoted_diff)
+    assert "quoted-leak-777" not in redacted_q
+    parsed_q = _parse_unified_diff_files(quoted_diff)
+    assert parsed_q[0]["sensitive"] is True
+    assert "quoted-leak-777" not in str(parsed_q[0]["patch"])
+
+    ambiguous_diff = 'diff --git "unterminated\n@@ -0,0 +1 @@\n+AMBIGUOUS_SECRET=888\n'
+    assert "AMBIGUOUS_SECRET=888" not in _redact_sensitive_diff_blocks(ambiguous_diff)
+
+    # OPUS-L2: legacy stored_diff renaming `.env -> notes.txt` is redacted in preview_worktree_diff!
+    legacy_rename_diff = (
+        "diff --git a/.env b/notes.txt\n"
+        "rename from .env\n"
+        "rename to notes.txt\n"
+        "@@ -1 +1 @@\n"
+        "-API_KEY=legacy-secret-111\n"
+        "+API_KEY=legacy-secret-222\n"
+    )
+    prev_leg = preview_worktree_diff(
+        repo,
+        worktree_path=None,
+        branch_name="agents/main/old-1",
+        target_branch="main",
+        stored_diff=legacy_rename_diff,
+    )
+    assert prev_leg["files"][0]["sensitive"] is True
+    assert "legacy-secret-111" not in str(prev_leg["files"][0]["patch"])
+    assert "legacy-secret-222" not in str(prev_leg["files"][0]["patch"])
+
+    # OPUS-L3: tracked `.env` staged-renamed to `config.txt` -> discard_worktree succeeds cleanly!
+    (repo / ".env").write_text("OLD=1\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".env"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "track env"], cwd=repo, check=True, capture_output=True)
+    wt_mv = create_worktree(repo, run_id="run_mv01", role_name="worker")
+    subprocess.run(["git", "mv", ".env", "config.txt"], cwd=wt_mv.worktree_path, check=True)
+    (wt_mv.worktree_path / "safe_note.txt").write_text("keep me\n", encoding="utf-8")
+    disc_mv = discard_worktree(repo, wt_mv.worktree_path, wt_mv.branch_name)
+    assert disc_mv["status"] == "discarded"
+    assert disc_mv["snapshotted_uncommitted"] is True
+    kept_safe = subprocess.run(
+        ["git", "show", f"{disc_mv['backup_ref']}:safe_note.txt"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert kept_safe == "keep me\n"
+
+    # R5-007: production diff-preview returns structured code (`run_not_done`) from MergeValidationError
+    db = HubDB(tmp_path / "r5_b.db")
+    proj = db.upsert_project(str(repo), name="repo_r5_b")
+    db.create_run(
+        {
+            "id": "run_fail_code",
+            "project_id": proj["id"],
+            "root_run_id": "run_fail_code",
+            "provider": "agy",
+            "task_title": "Still running",
+            "prompt": "work",
+            "status": "running",
+            "isolation": "worktree",
+            "branch_name": "agents/main/worker-1",
+            "base_branch": "main",
+        }
+    )
+    app = create_app(db=db, auth_token="tok-r5b")
+    client = TestClient(app)
+    r_prev = client.get("/api/runs/run_fail_code/diff-preview", headers={"X-Kadvora-Token": "tok-r5b"})
+    assert r_prev.status_code == 200
+    assert any(w.get("code") == "run_not_done" for w in r_prev.json().get("warning_codes", []))
+
+    # OPUS-M1: symmetric `rm -rf *` and remote-destructive push deny rules in AgyDriver
+    spec = RunSpec(
+        provider="agy",
+        model="gemini-4-neon-high",
+        effort="high",
+        mode="auto",
+        isolation="worktree",
+        prompt="work",
+        cwd=str(repo),
+        sandbox=True,
+        autonomy_profile="full_auto",
+    )
+    cmd = AgyDriver().build_command(spec)
+    deny_rules = json.loads(cmd[cmd.index("--settings") + 1])["permissions"]["deny"]
+    for expected in (
+        "command(rm -rf *)",
+        "command(rm -Rf *)",
+        "command(rm --recursive --force *)",
+        "command(rm * -rf *)",
+        "command(git push * --delete *)",
+        "command(git push --mirror*)",
+    ):
+        assert expected in deny_rules
+
 
 
 

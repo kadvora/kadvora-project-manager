@@ -2908,6 +2908,10 @@ def merge_run_with_lock(
         if "_final_diff" in res:
             updates["git_diff"] = res.pop("_final_diff")
             updates["git_diff_stat"] = res.pop("_final_diff_stat", "")
+        if "_final_diff_manifest" in res:
+            manifest = res.pop("_final_diff_manifest")
+            if isinstance(manifest, list):
+                updates["git_diff_manifest"] = json.dumps(manifest, ensure_ascii=False)
         hub_db.update_run(run_id, updates)
         if res.get("worktree_cleaned"):
             hub_db.clear_worktree_path(run.get("worktree_path"), fallback_run_id=run_id)

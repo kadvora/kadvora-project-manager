@@ -1140,6 +1140,8 @@ function buildDiffPreview(run: RunRecord): DiffPreviewResponse {
     run.resolution_status === "dismissed" ||
     run.resolution_status === "retried";
   const alreadyMerged = Boolean(run.merged_at || mergedInThread);
+  const rawBaseBranch = (run.base_branch || "").trim();
+  const hasExplicitTarget = Boolean(rawBaseBranch && rawBaseBranch !== "HEAD");
   const warnings: string[] = [];
   const warningCodes: Array<{ code: string; message: string; params?: Record<string, string | number> }> = [];
   const pushWarn = (code: string, message: string, params?: Record<string, string | number>) => {
@@ -1147,6 +1149,9 @@ function buildDiffPreview(run: RunRecord): DiffPreviewResponse {
     warningCodes.push(params ? { code, message, params } : { code, message });
   };
   if (!alreadyMerged) {
+    if (!hasExplicitTarget) {
+      pushWarn("no_target_branch", "No explicit target branch is set for this merge (detached HEAD).");
+    }
     if (run.status !== "done") {
       pushWarn("run_not_done", "Wait for this worker to finish (`done`) before merging its worktree branch.");
     }
@@ -1177,13 +1182,14 @@ function buildDiffPreview(run: RunRecord): DiffPreviewResponse {
     run_id: run.id,
     run_status: run.status,
     branch_name: run.branch_name || `agents/main/${run.role_name}`,
-    target_branch: run.base_branch || "main",
-    current_branch: run.base_branch || "main",
+    target_branch: rawBaseBranch,
+    current_branch: rawBaseBranch || "HEAD",
     repo_clean: true,
     already_merged: alreadyMerged,
     diff_truncated: false,
     totals_partial: false,
     can_merge:
+      hasExplicitTarget &&
       run.status === "done" &&
       Boolean(run.branch_name && run.worktree_path) &&
       !run.merged_at &&
@@ -1740,8 +1746,11 @@ export const demoApi = {
     ) {
       throw new Error(`Run is marked '${run.resolution_status}' and cannot be merged.`);
     }
-    if (!run.branch_name || !run.base_branch || !run.worktree_path) {
+    if (!run.branch_name || !run.worktree_path) {
       throw new Error("This run does not have an active worktree branch to merge.");
+    }
+    if (!run.base_branch?.trim() || run.base_branch.trim() === "HEAD") {
+      throw new Error("No explicit target branch is set for this merge (detached HEAD).");
     }
     const thread = buildResumeThread(run, state.runs);
     const activeSibling = thread.find((r) => r.id !== run.id && isActiveRunStatus(r.status));

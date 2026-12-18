@@ -152,12 +152,23 @@ describe("Director Quick Bar deterministic local triage", () => {
     assert.equal(cleanup.roleName, "backend");
     assert.equal(cleanup.isolation, "worktree");
 
-    // R4-007: English bare imperative "Implement ..." activates worktree, while noun "implementation" stays readonly
+    // R4-007 & R5-006: English bare imperative "Implement ..." + Spanish imperatives activate worktree,
+    // while noun "implementation" stays safely readonly
     const enImplement = triageDirectorPrompt("Implement a React pagination component", providers, [], {
       roleOverride: "frontend",
     });
     assert.equal(enImplement.roleName, "frontend");
     assert.equal(enImplement.isolation, "worktree");
+
+    for (const esPrompt of [
+      "Implementame un endpoint FastAPI",
+      "Implementemos un endpoint FastAPI",
+      "Implementalo en el backend",
+      "Implementa un endpoint FastAPI",
+    ]) {
+      const esRes = triageDirectorPrompt(esPrompt, providers);
+      assert.equal(esRes.isolation, "worktree", `Expected worktree for: ${esPrompt}`);
+    }
 
     const enNoun = triageDirectorPrompt("Review the React pagination implementation", providers);
     assert.equal(enNoun.roleName, "frontend");

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
@@ -60,6 +60,15 @@ export function RosterView({ rosterData, onUpdated }: RosterViewProps) {
   const [newApiKeyEnv, setNewApiKeyEnv] = useState("");
   const [newApiKeyEnvTouched, setNewApiKeyEnvTouched] = useState(false);
   const [newApiModel, setNewApiModel] = useState("");
+
+  useEffect(() => {
+    if (!rosterData) return;
+    const present = new Set(rosterData.providers.map((provider) => provider.id));
+    setEdits((drafts) => {
+      if (Object.keys(drafts).every((id) => present.has(id))) return drafts;
+      return Object.fromEntries(Object.entries(drafts).filter(([id]) => present.has(id)));
+    });
+  }, [rosterData]);
 
   if (!rosterData) {
     return <p className="text-sm text-[var(--ui-text-muted)]">{t("roster.loading")}</p>;

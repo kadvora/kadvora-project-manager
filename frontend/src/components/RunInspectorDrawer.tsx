@@ -36,6 +36,7 @@ import {
   formatRunDuration,
   formatUsageSummaryLine,
   getProviderTheme,
+  getRunOutcome,
 } from "../officeData";
 import {
   buildResumeThread,
@@ -100,6 +101,14 @@ export function RunInspectorDrawer({
   const [tab, setTab] = useState<DrawerTab>("stream");
   const [detail, setDetail] = useState<RunRecord | null>(run);
   const [events, setEvents] = useState<RunEvent[]>([]);
+  const [followEvents, setFollowEvents] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const lastEvent = events.at(-1);
+  useEffect(() => {
+    if (tab === "stream" && followEvents && bodyRef.current) {
+      bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+    }
+  }, [tab, followEvents, lastEvent?.id]);
   const [resumePrompt, setResumePrompt] = useState("");
   const [killReason, setKillReason] = useState("");
   const [confirmAction, setConfirmAction] = useState<"kill" | "merge" | "discard" | "resolve" | null>(null);
@@ -214,6 +223,7 @@ export function RunInspectorDrawer({
     setError(null);
     setLessonSaved(false);
     setEvents([]);
+    setFollowEvents(false);
     setPmReport(null);
     setRuleDraft(run?.auto_triage?.suggested_rule_snippet || "");
     setResolveNote("");
@@ -495,6 +505,8 @@ export function RunInspectorDrawer({
     .filter((r) => r.project_id === current.project_id && r.status === "done" && r.id !== current.id)
     .slice(0, 15);
   const effectiveTriage = pmReport || current.auto_triage || null;
+  const { failure, response } = getRunOutcome(current, effectiveTriage?.root_cause);
+  const showFailure = isFailedOrKilled || Boolean(failure);
 
   async function handleKill() {
     setBusy(true);
@@ -1289,7 +1301,31 @@ export function RunInspectorDrawer({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 text-sm">
+        {tab === "stream" && isActiveRunStatus(current.status) && (
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--ui-border)] px-5 py-1 text-xs">
+            <span className="text-[var(--ui-text-secondary)]">
+              {lastEvent
+                ? t("inspector.latestEvent", { time: new Date(lastEvent.ts).toLocaleTimeString(locale, { hour12: false }) })
+                : t("inspector.waitingEvents")}
+            </span>
+            <button type="button" aria-pressed={followEvents} onClick={() => setFollowEvents((v) => !v)}
+              className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 font-semibold ${followEvents ? "ui-pill-active" : "ui-btn-secondary"}`}>
+              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+              {t("inspector.followEvents")}
+            </button>
+          </div>
+        )}
+        <div
+          key={`${current.id}-${tab}`}
+          ref={bodyRef}
+          onScroll={(event) => {
+            const el = event.currentTarget;
+            if (tab === "stream" && followEvents && el.scrollHeight - el.scrollTop - el.clientHeight > 24) {
+              setFollowEvents(false);
+            }
+          }}
+          className="min-h-0 flex-1 overflow-y-auto p-5 text-sm [overflow-wrap:anywhere]"
+        >
           {tab === "stream" && (
             <div className="space-y-2.5">
               {events.length === 0 ? (
@@ -1325,6 +1361,22 @@ export function RunInspectorDrawer({
 
           {tab === "summary" && (
             <div className="space-y-4">
+              {showFailure && (
+                <div className="tone-danger space-y-2 rounded-xl p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="inline-flex items-center gap-2 font-semibold">
+                      <AlertOctagon className="h-4 w-4" aria-hidden="true" />
+                      {current.status === "killed" ? t("inspector.stopped") : t("inspector.runError")}
+                    </h4>
+                    <button type="button" onClick={() => setTab("postmortem")}
+                      className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-xs font-semibold hover:bg-current/10">
+                      {t("inspector.openPostmortem")}
+                      <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                  {failure && <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed">{failure}</pre>}
+                </div>
+              )}
               <div>
                 <h4 className="mb-1.5 text-sm font-semibold text-[var(--ui-text)]">
                   {t("inspector.promptSent")}
@@ -1333,14 +1385,16 @@ export function RunInspectorDrawer({
                   {current.prompt}
                 </pre>
               </div>
-              <div>
-                <h4 className="mb-1.5 text-sm font-semibold text-[var(--ui-text)]">
-                  {t("inspector.responseResult")}
-                </h4>
-                <pre className="ui-inset whitespace-pre-wrap rounded-xl p-3.5 font-mono text-xs leading-relaxed text-[var(--ui-text)]">
-                  {current.summary || current.error_message || t("inspector.noFinalOutput")}
-                </pre>
-              </div>
+              {(!showFailure || response) && (
+                <div>
+                  <h4 className="mb-1.5 text-sm font-semibold text-[var(--ui-text)]">
+                    {t("inspector.responseResult")}
+                  </h4>
+                  <pre className="ui-inset whitespace-pre-wrap rounded-xl p-3.5 font-mono text-xs leading-relaxed text-[var(--ui-text)]">
+                    {response || t("inspector.noFinalOutput")}
+                  </pre>
+                </div>
+              )}
             </div>
           )}
 
@@ -1725,6 +1779,7 @@ export function RunInspectorDrawer({
                   <div className="space-y-2">
                     {threadTurns.map((turn, idx) => {
                       const isCurr = turn.id === current.id;
+                      const outcome = getRunOutcome(turn, turn.auto_triage?.root_cause);
                       return (
                         <button
                           key={turn.id}
@@ -1751,9 +1806,14 @@ export function RunInspectorDrawer({
                               {turn.prompt}
                             </p>
                           )}
-                          {(turn.summary || turn.error_message) && (
+                          {outcome.failure && (
+                            <p className="mt-1 line-clamp-2 text-xs text-[var(--sem-danger-text)]">
+                              {outcome.failure}
+                            </p>
+                          )}
+                          {outcome.response && (
                             <p className="mt-1 line-clamp-2 text-xs text-[var(--ui-text-muted)]">
-                              {turn.summary || turn.error_message}
+                              {outcome.response}
                             </p>
                           )}
                         </button>

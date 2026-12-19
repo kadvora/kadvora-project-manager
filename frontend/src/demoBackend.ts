@@ -1,3 +1,4 @@
+import { resolveStep } from "./dispatch";
 import { normalizeTitleForCollision } from "./directorTriage";
 import { buildResumeThread, isActiveRunStatus } from "./officeLayout";
 import type {
@@ -16,6 +17,7 @@ import type {
   RunEvent,
   RunRecord,
   UsageSummary,
+  UsageHistoryQuery,
 } from "./types";
 
 interface DemoSnapshot {
@@ -252,6 +254,7 @@ const state: {
       cost_source: "estimated_subscription",
       duration_ms: 0,
       started_at: isoAgo(11),
+      last_activity_at: isoAgo(1),
       finished_at: null,
       summary: "Coordinating 5 active specialist workers across isolated Git worktrees and read-only audits.",
       git_diff_stat: "",
@@ -299,6 +302,7 @@ const state: {
       cost_source: "estimated_subscription",
       duration_ms: 0,
       started_at: isoAgo(8),
+      last_activity_at: isoAgo(2),
       finished_at: null,
       summary: "Writing webhook lock migration and running pytest concurrency tests inside isolated worktree.",
       git_diff_stat: "3 files changed, 148 insertions(+), 12 deletions(-)",
@@ -346,6 +350,7 @@ const state: {
       cost_source: "estimated_subscription",
       duration_ms: 0,
       started_at: isoAgo(7),
+      last_activity_at: isoAgo(1),
       finished_at: null,
       summary: "Refining PaymentRecoveryDrawer.tsx and verifying responsive states.",
       git_diff_stat: "4 files changed, 214 insertions(+), 19 deletions(-)",
@@ -393,6 +398,7 @@ const state: {
       cost_source: "estimated_subscription",
       duration_ms: 0,
       started_at: isoAgo(6),
+      last_activity_at: isoAgo(3),
       finished_at: null,
       summary: "Tuning Redis stream consumer groups and healthcheck timeouts.",
       git_diff_stat: "2 files changed, 68 insertions(+), 8 deletions(-)",
@@ -440,6 +446,7 @@ const state: {
       cost_source: "estimated_subscription",
       duration_ms: 0,
       started_at: isoAgo(5),
+      last_activity_at: isoAgo(2),
       finished_at: null,
       summary: "Verifying constant-time HMAC signature checks and replay timestamp window.",
       git_diff_stat: "",
@@ -487,6 +494,7 @@ const state: {
       cost_source: "estimated_subscription",
       duration_ms: 0,
       started_at: isoAgo(4),
+      last_activity_at: isoAgo(1),
       finished_at: null,
       summary: "Running checkout E2E assertions and verifying zero horizontal overflow.",
       git_diff_stat: "",
@@ -1071,8 +1079,16 @@ export function subscribeDemoUpdates(listener: DemoListener): () => void {
   };
 }
 
-function buildUsageSummary(projectId?: string, days = 30): UsageSummary {
-  const scoped = projectId ? state.runs.filter((r) => r.project_id === projectId) : state.runs;
+function buildUsageSummary(projectId?: string, days = 30, history: UsageHistoryQuery = {}): UsageSummary {
+  const since = Date.now() - days * 86_400_000;
+  const scoped = state.runs.filter((r) =>
+    (!projectId || r.project_id === projectId) && Date.parse(r.started_at) >= since);
+  const search = history.search?.trim().toLowerCase();
+  const matches = scoped.filter((r) =>
+    (!history.provider || history.provider === r.provider) &&
+    (!search || [r.id, r.task_title, r.provider, r.model, r.project_name].some(
+      (value) => value?.toLowerCase().includes(search))));
+  const offset = history.offset ?? 0;
   const totalIn = scoped.reduce((a, r) => a + r.input_tokens, 0);
   const totalOut = scoped.reduce((a, r) => a + r.output_tokens, 0);
   const totalCache = scoped.reduce((a, r) => a + r.cached_tokens, 0);
@@ -1156,7 +1172,8 @@ function buildUsageSummary(projectId?: string, days = 30): UsageSummary {
     by_provider: Array.from(byProvMap.values()),
     by_model: Array.from(byModelMap.values()),
     by_project: Array.from(byProjMap.values()),
-    per_prompt: scoped.map((r) => ({
+    history_count: matches.length,
+    per_prompt: matches.slice(offset, offset + (history.limit ?? 100)).map((r) => ({
       id: r.id,
       task_title: r.task_title,
       provider: r.provider,
@@ -1561,7 +1578,7 @@ export const demoApi = {
       run: { ...run },
       events: state.events[runId] || [
         { id: 1, run_id: runId, seq: 1, ts: run.started_at, kind: "status", title: `Demo worker started (${run.provider} · ${run.model})`, payload: {} },
-        { id: 2, run_id: runId, seq: 2, ts: run.finished_at || new Date().toISOString(), kind: run.status === "failed" ? "error" : "text", title: run.summary || run.error_message || "Working in sandbox...", payload: {} },
+        { id: 2, run_id: runId, seq: 2, ts: run.finished_at || run.last_activity_at || run.started_at, kind: run.status === "failed" ? "error" : "text", title: run.error_message || run.summary || "Working in sandbox...", payload: {} },
       ],
     };
   },
@@ -1578,6 +1595,8 @@ export const demoApi = {
     root_run_id?: string | null;
     parent_run_id?: string | null;
     supersedes_run_id?: string | null;
+    autonomy_profile?: string | null;
+    max_budget_usd?: number | null;
   }) => {
     const id = `run_demo_${Math.random().toString(36).slice(2, 7)}`;
     const project = state.projects.find((p) => p.root_path === payload.project_path) || state.projects[0];
@@ -1623,6 +1642,8 @@ export const demoApi = {
       depth: explicitParent ? explicitParent.depth + 1 : resolvedParentId ? 1 : 0,
       call_chain: `agy -> ${prov.id}`,
       caller_label: payload.caller_label || "Demo Sandbox",
+      autonomy_profile: payload.autonomy_profile || project.autonomy_profile,
+      max_budget_usd: payload.max_budget_usd ?? null,
       role_name: payload.role_name || "worker",
       provider: prov.id,
       model: payload.model || prov.default_model,
@@ -1933,14 +1954,20 @@ export const demoApi = {
     };
   },
   getTemplates: async () => [...state.templates],
-  createTemplate: async (payload: { name: string; description?: string; category?: string }) => {
+  createTemplate: async (payload: {
+    name: string;
+    description?: string;
+    category?: string;
+    default_budget_usd?: number | null;
+    steps: MissionTemplateRecord["steps"];
+  }) => {
     const tpl: MissionTemplateRecord = {
       id: `tpl_demo_${Date.now()}`,
       name: payload.name,
       description: payload.description || "",
       category: payload.category || "Custom",
-      default_budget_usd: 2.0,
-      steps: [],
+      default_budget_usd: payload.default_budget_usd ?? null,
+      steps: payload.steps,
       kanban_columns: [],
       board_agreements: [],
       is_builtin: false,
@@ -1953,8 +1980,15 @@ export const demoApi = {
     state.templates = state.templates.filter((t) => t.id !== templateId);
     return { status: "deleted" };
   },
-  launchTemplate: async (templateId: string) => {
+  launchTemplate: async (templateId: string, payload: { provider_override?: string | null }) => {
     const tpl = state.templates.find((t) => t.id === templateId);
+    if (!tpl?.steps.length || tpl.steps.length > Number(demoGuardrails.max_runs_per_tree)) {
+      throw new Error("Check template size and mission limits.");
+    }
+    for (const step of tpl.steps) {
+      const target = resolveStep(step, payload.provider_override || "", DEMO_PROVIDERS);
+      if (target.issue) throw new Error(target.id + " · " + target.issue);
+    }
     const waveSet = new Set((tpl?.steps || []).map((s) => s.parallel_group || 1));
     return {
       status: "launched",
@@ -2044,7 +2078,7 @@ export const demoApi = {
     emitUpdate();
     return entry;
   },
-  getUsage: async (projectId?: string, days = 30) => buildUsageSummary(projectId, days),
+  getUsage: async (projectId?: string, days = 30, history?: UsageHistoryQuery) => buildUsageSummary(projectId, days, history),
   getLessons: async (projectId?: string) =>
     projectId
       ? state.lessons.filter((l) => l.project_id === projectId || l.scope === "global")

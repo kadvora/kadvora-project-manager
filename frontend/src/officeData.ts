@@ -964,6 +964,28 @@ export function formatDurationMs(rawMs: number): string {
   return `${hours}h ${remMin}m`;
 }
 
+export function getRunOutcome(run: Pick<RunRecord, "status" | "error_message" | "summary">, cause = "") {
+  const failed = run.status === "failed" || run.status === "killed";
+  const failure = run.error_message?.trim() || (failed ? cause.trim() : "");
+  const response = run.summary?.trim() === failure ? "" : run.summary;
+  return { failure, response };
+}
+
+const relativeTime = {
+  es: new Intl.RelativeTimeFormat("es", { numeric: "auto" }),
+  en: new Intl.RelativeTimeFormat("en", { numeric: "auto" }),
+};
+
+export function formatLastActivity(iso: string | undefined, lang: Lang, nowMs: number): string | null {
+  const timestamp = iso ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(timestamp)) return null;
+  const seconds = Math.max(0, Math.floor((nowMs - timestamp) / 1000));
+  const fmt = relativeTime[lang];
+  if (seconds < 60) return fmt.format(-Math.floor(seconds / 10) * 10, "second");
+  if (seconds < 3600) return fmt.format(-Math.floor(seconds / 60), "minute");
+  return fmt.format(-Math.floor(seconds / 3600), "hour");
+}
+
 export function formatRunDuration(
   run: Pick<RunRecord, "status" | "duration_ms" | "started_at" | "finished_at" | "execution_started_at">,
   nowMs: number = Date.now(),

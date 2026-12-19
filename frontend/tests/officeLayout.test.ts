@@ -5,9 +5,11 @@ import {
   computeCacheHitPct,
   explainLessonPlain,
   formatDurationMs,
+  formatLastActivity,
   formatRoleName,
   formatRunDuration,
   formatUsageSummaryLine,
+  getRunOutcome,
   getAgentAppearance,
   resolveDayPhase,
 } from "../src/officeData.ts";
@@ -32,6 +34,7 @@ import {
   createEmptySeatMemory,
   dedupeWorktreeBranchRuns,
   getPendingMergeRuns,
+  getMergeFilter,
   getRunStatusTone,
   getThreadDiscardTip,
   getThreadRootId,
@@ -974,6 +977,44 @@ describe("Spatial & personal space invariants across all rooms", () => {
     const dedupedFailedTip = dedupeWorktreeBranchRuns([t1, t2FailedOpen]);
     assert.equal(dedupedFailedTip.length, 1);
     assert.equal(dedupedFailedTip[0].id, "run_thread_t2", "Failed tip turn must NOT be hidden behind older done T1");
+  });
+
+  it("limits both views to pending work and counts only hidden live and unresolved tasks", () => {
+    const pending = makeRun({
+      status: "done", branch_name: "agents/test", worktree_path: "/tmp/branch", git_diff_stat: "1 file",
+    });
+    const runs = [
+      pending, makeRun(), makeRun({ status: "starting" }), makeRun({ status: "queued" }),
+      makeRun({ status: "failed" }), makeRun({ status: "killed" }),
+      makeRun({ status: "failed", resolution_status: "dismissed" }),
+      makeRun({ status: "failed", resolution_status: "superseded" }), makeRun({ status: "done" }),
+    ];
+    const view = getMergeFilter(runs, "", "");
+    assert.deepEqual(view.visibleRuns, [pending]);
+    assert.equal(view.hiddenActive, 3);
+    assert.equal(view.hiddenAttention, 2);
+    assert.equal(view.active, true);
+    assert.equal(getMergeFilter(runs, "", null).visibleRuns, runs);
+    assert.equal(getMergeFilter(runs, "prj_acme", "").active, false);
+    assert.equal(getMergeFilter(runs.slice(1), "", "").active, false);
+  });
+
+  it("formats activity using real timestamps and handles missing data and clock skew", () => {
+    const now = Date.parse("2026-12-19T14:00:00Z");
+    assert.equal(formatLastActivity(undefined, "en", now), null);
+    assert.equal(formatLastActivity("invalid", "es", now), null);
+    assert.equal(formatLastActivity("2026-12-19T14:00:02Z", "en", now), "now");
+    assert.equal(formatLastActivity("2026-12-19T13:59:58Z", "es", now), "ahora");
+    assert.equal(formatLastActivity("2026-12-19T13:56:30Z", "en", now), "3 minutes ago");
+    assert.equal(formatLastActivity("2026-12-19T12:15:00Z", "es", now), "hace 1 hora");
+  });
+
+  it("keeps partial replies alongside failures and avoids repeating the same diagnostic", () => {
+    const failed = makeRun({ status: "failed", error_message: "Timed out", summary: "Partial result" });
+    assert.deepEqual(getRunOutcome(failed), { failure: "Timed out", response: "Partial result" });
+    assert.equal(getRunOutcome({ ...failed, summary: " Timed out\n" }).response, "");
+    assert.equal(getRunOutcome({ ...failed, error_message: "" }, "Connection lost").failure, "Connection lost");
+    assert.equal(getRunOutcome(makeRun({ status: "done" }), "Old analysis").failure, "");
   });
 
   it("identifies deduplicated pending-merge worktree runs cleanly across threads, empty diffs, and merged states", () => {

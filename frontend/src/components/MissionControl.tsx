@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -31,6 +31,7 @@ import { localizeKanbanColumn, translate, useI18n } from "../i18n";
 import { HorizontalScrollRail } from "./HorizontalScrollRail";
 import {
   formatAgreementKey,
+  formatLastActivity,
   formatModelName,
   formatProviderShortLabel,
   formatRoleName,
@@ -38,7 +39,7 @@ import {
   formatUsageSummaryLine,
   getProviderTheme,
 } from "../officeData";
-import { getPendingMergeRuns, isActiveRunStatus } from "../officeLayout";
+import { getMergeFilter, isActiveRunStatus, isExecutingRunStatus, isResolvedFailedRun } from "../officeLayout";
 import type {
   AgentMessage,
   BoardEntry,
@@ -159,10 +160,6 @@ const RESOLVED_HISTORY_COLUMN: KanbanColumnRecord = {
   created_at: "",
 };
 
-export function isRunResolvedFailure(run: RunRecord): boolean {
-  return run.resolution_status === "superseded" || run.resolution_status === "dismissed";
-}
-
 export function formatFailureCategoryLabel(category?: string, lang: Lang = "es"): string {
   switch (category) {
     case "headless_permission_denied":
@@ -189,7 +186,7 @@ export function formatFailureCategoryLabel(category?: string, lang: Lang = "es")
 const SYSTEM_COLUMN_SLUGS = new Set(["queued", "running", "attention", "done"]);
 
 export function resolveRunColumnSlug(run: RunRecord, validSlugs: Set<string>): string {
-  if (isRunResolvedFailure(run)) {
+  if (isResolvedFailedRun(run)) {
     return "resolved";
   }
   const isFailedOrKilled = run.status === "failed" || run.status === "killed";
@@ -254,10 +251,10 @@ export function MissionControl({
   onRelaunch,
   onRefresh,
 }: MissionControlProps) {
-  const { lang, t } = useI18n();
+  const { lang, locale, t } = useI18n();
   const [viewMode, setViewMode] = useState<ViewMode>("kanban");
   const [showResolvedHistory, setShowResolvedHistory] = useState(false);
-  const [onlyPendingMerge, setOnlyPendingMerge] = useState(false);
+  const [mergeProject, setMergeProject] = useState<string | null>(null);
   const [commsOpen, setCommsOpen] = useState(false);
   const [expandedBoardKeys, setExpandedBoardKeys] = useState<Set<string>>(new Set());
   const [confirmKillId, setConfirmKillId] = useState<string | null>(null);
@@ -307,42 +304,74 @@ export function MissionControl({
   const validSlugs = useMemo(() => new Set(displayColumns.map((c) => c.slug)), [displayColumns]);
 
   const runById = useMemo(() => new Map(runs.map((r) => [r.id, r])), [runs]);
-  const resolvedFailedRuns = useMemo(() => runs.filter(isRunResolvedFailure), [runs]);
-  const pendingMergeRuns = useMemo(() => getPendingMergeRuns(runs), [runs]);
-  const pendingMergeIdSet = useMemo(
-    () => new Set(pendingMergeRuns.map((r) => r.id)),
-    [pendingMergeRuns],
-  );
-  const isPendingFilterActive = onlyPendingMerge && pendingMergeRuns.length > 0;
+  const resolvedFailedRuns = useMemo(() => runs.filter(isResolvedFailedRun), [runs]);
+  const {
+    active: isPendingFilterActive,
+    pendingIds: pendingMergeIdSet,
+    visibleRuns,
+    hiddenActive,
+    hiddenAttention,
+  } = useMemo(() => getMergeFilter(runs, selectedProjectId, mergeProject), [runs, selectedProjectId, mergeProject]);
+  // Don't silently reactivate the filter when a new diff arrives or the user returns to a project.
+  if (mergeProject !== null && !isPendingFilterActive) setMergeProject(null);
+
+  const [now, setNow] = useState(Date.now);
+  const hasLiveCards = visibleRuns.some((run) => isExecutingRunStatus(run.status));
+  useEffect(() => {
+    if (!hasLiveCards) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 10_000);
+    return () => window.clearInterval(timer);
+  }, [hasLiveCards]);
+
+  function lastActivity(run: RunRecord) {
+    if (!isExecutingRunStatus(run.status)) return null;
+    const age = formatLastActivity(run.last_activity_at, lang, now);
+    if (!age || !run.last_activity_at) return null;
+    return (
+      <time dateTime={run.last_activity_at} title={new Date(run.last_activity_at).toLocaleString(locale)}
+        className="inline-flex items-center gap-1.5 text-xs text-[var(--ui-text-secondary)] tabular-nums">
+        <Clock aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+        {t("kanban.lastActivity", { age })}
+      </time>
+    );
+  }
+
   const boardColumns = useMemo(() => {
+    if (isPendingFilterActive) {
+      const occupied = new Set(visibleRuns.map((r) => resolveRunColumnSlug(r, validSlugs)));
+      return displayColumns.filter((col) => occupied.has(col.slug));
+    }
     if (!showResolvedHistory) return displayColumns;
     const locResolved = localizeKanbanColumn(RESOLVED_HISTORY_COLUMN, lang);
     return [
       ...displayColumns,
       { ...RESOLVED_HISTORY_COLUMN, title: locResolved.title, subtitle: locResolved.subtitle },
     ];
-  }, [displayColumns, showResolvedHistory, lang]);
+  }, [displayColumns, showResolvedHistory, lang, isPendingFilterActive, visibleRuns, validSlugs]);
 
   const [selectedCommsRoot, setSelectedCommsRoot] = useState<string>("all");
 
   const missionMap = new Map<string, RunRecord[]>();
-  for (const run of runs) {
+  for (const run of visibleRuns) {
     const key = run.root_run_id || run.id;
     const list = missionMap.get(key) || [];
     list.push(run);
     missionMap.set(key, list);
   }
-  const missionIds = Array.from(missionMap.keys());
+  // The board filter must never change the selected chat thread or its recipients.
+  const commsRoots = new Map<string, RunRecord>();
+  for (const run of runs) {
+    const root = run.root_run_id || run.id;
+    if (!commsRoots.has(root)) commsRoots.set(root, run);
+  }
+  const missionIds = Array.from(commsRoots.keys());
   const effectiveCommsRoot =
     selectedCommsRoot !== "all" && missionIds.includes(selectedCommsRoot)
       ? selectedCommsRoot
       : "all";
   const activeCommsRoot =
     effectiveCommsRoot === "all" ? missionIds[0] || "" : effectiveCommsRoot;
-
-  const visibleRuns = isPendingFilterActive
-    ? runs.filter((r) => pendingMergeIdSet.has(r.id))
-    : runs;
 
   const visibleMessages =
     effectiveCommsRoot === "all"
@@ -359,7 +388,7 @@ export function MissionControl({
       { value: "director", label: t("kanban.recipientDirector") },
     ];
     const seen = new Set(base.map((o) => o.value));
-    for (const r of visibleRuns) {
+    for (const r of runs) {
       const key = (r.role_name || "").trim().toLowerCase();
       if (key && !seen.has(key)) {
         seen.add(key);
@@ -367,7 +396,7 @@ export function MissionControl({
       }
     }
     return base;
-  }, [visibleRuns, lang, t]);
+  }, [runs, lang, t]);
 
   async function handleAddColumn(preset?: { title: string; subtitle: string; color: string }) {
     const title = (preset ? preset.title : newColTitle).trim();
@@ -622,11 +651,14 @@ export function MissionControl({
             </button>
           </div>
 
-          {pendingMergeRuns.length > 0 && (
+          {pendingMergeIdSet.size > 0 && (
             <button
               type="button"
               aria-pressed={isPendingFilterActive}
-              onClick={() => setOnlyPendingMerge((v) => !v)}
+              onClick={() => {
+                if (!isPendingFilterActive) setShowResolvedHistory(false);
+                setMergeProject(isPendingFilterActive ? null : selectedProjectId);
+              }}
               title={t("kanban.pendingMergeTitle")}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition cursor-pointer ${
                 isPendingFilterActive ? "ui-pill-active" : "tone-warn hover:opacity-90"
@@ -635,7 +667,7 @@ export function MissionControl({
               <GitMerge className="h-4 w-4 shrink-0" />
               <span>{t("kanban.pendingMergeBtn")}</span>
               <span className="rounded-full border border-current/25 bg-[var(--ui-surface)]/80 px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums">
-                {pendingMergeRuns.length}
+                {pendingMergeIdSet.size}
               </span>
             </button>
           )}
@@ -643,7 +675,10 @@ export function MissionControl({
           <button
             type="button"
             aria-pressed={showResolvedHistory}
-            onClick={() => setShowResolvedHistory((v) => !v)}
+            onClick={() => {
+              setMergeProject(null);
+              setShowResolvedHistory((v) => !v);
+            }}
             title={t("kanban.toggleResolvedTitle")}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
               showResolvedHistory ? "ui-pill-active" : "ui-btn-secondary"
@@ -668,6 +703,21 @@ export function MissionControl({
           </button>
         </div>
       </div>
+
+      {isPendingFilterActive && (
+        <div className="tone-warn flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-2 text-sm">
+          <div role="status" className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <strong>{t("kanban.mergeFilter")}</strong>
+            <span>{t("kanban.hiddenActive", { count: hiddenActive })}</span>
+            <span>{t("kanban.hiddenAttention", { count: hiddenAttention })}</span>
+          </div>
+          <button type="button" onClick={() => setMergeProject(null)}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 font-semibold hover:bg-current/10">
+            <X className="h-4 w-4" aria-hidden="true" />
+            {t("kanban.clearMergeFilter")}
+          </button>
+        </div>
+      )}
 
       {errorBanner && (
         <div className="flex items-center justify-between gap-2 rounded-xl tone-danger px-4 py-2.5 text-sm">
@@ -697,7 +747,7 @@ export function MissionControl({
       )}
 
       {/* Compact inline "+ Nueva columna" bar opened from toolbar */}
-      {viewMode === "kanban" && addingCol && (
+      {viewMode === "kanban" && addingCol && !isPendingFilterActive && (
         <div className="ui-card rounded-2xl border-[var(--ui-accent-border)] p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -781,7 +831,7 @@ export function MissionControl({
       {viewMode === "kanban" && (
         <HorizontalScrollRail
           heightClass="h-[610px]"
-          toolbarAction={
+          toolbarAction={!isPendingFilterActive && (
             <button
               type="button"
               onClick={() => setAddingCol((v) => !v)}
@@ -792,7 +842,7 @@ export function MissionControl({
               <Plus className="h-4 w-4" />
               {t("kanban.newColBtn")}
             </button>
-          }
+          )}
         >
           {boardColumns.map((col) => {
             const locCol = localizeKanbanColumn(col, lang);
@@ -887,7 +937,7 @@ export function MissionControl({
                     cards.map((run) => {
                       const theme = getProviderTheme(run.provider);
                       const isConfirming = confirmKillId === run.id;
-                      const isResolved = isRunResolvedFailure(run);
+                      const isResolved = isResolvedFailedRun(run);
                       const isResolvingInline = resolvingRunId === run.id;
                       const subRun = run.superseded_by_run_id
                         ? runById.get(run.superseded_by_run_id)
@@ -944,6 +994,7 @@ export function MissionControl({
                               {run.task_title}
                             </p>
 
+                            {lastActivity(run)}
                             <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
                               <span
                                 className="rounded px-1.5 py-0.5 font-mono text-[11px] font-bold text-neutral-950"
@@ -1274,10 +1325,10 @@ export function MissionControl({
             const orderedAll = sortMissionDFS(group);
             const hiddenResolved = showResolvedHistory
               ? 0
-              : orderedAll.filter(isRunResolvedFailure).length;
+              : orderedAll.filter(isResolvedFailedRun).length;
             const ordered = showResolvedHistory
               ? orderedAll
-              : orderedAll.filter((r) => !isRunResolvedFailure(r));
+              : orderedAll.filter((r) => !isResolvedFailedRun(r));
             if (ordered.length === 0) return null;
             return (
               <div key={rootId} className="ui-card overflow-hidden rounded-2xl">
@@ -1293,14 +1344,14 @@ export function MissionControl({
                 </div>
                 <div className="divide-y divide-[var(--ui-border)]">
                   {ordered.map((run) => {
-                    const isResolved = isRunResolvedFailure(run);
+                    const isResolved = isResolvedFailedRun(run);
                     return (
                       <div
                         key={run.id}
                         className={`flex flex-wrap items-center justify-between gap-2 px-5 py-3 hover:bg-[var(--ui-surface-2)] transition ${
                           isResolved ? "opacity-75" : ""
                         }`}
-                        style={{ paddingLeft: `${20 + Math.min(run.depth, 3) * 28}px` }}
+                        style={{ paddingLeft: isPendingFilterActive ? 20 : 20 + Math.min(run.depth, 3) * 28 }}
                       >
                         <button
                           type="button"
@@ -1318,10 +1369,11 @@ export function MissionControl({
                           ) : (
                             <AlertTriangle className="h-4 w-4 text-[var(--sem-danger-text)]" />
                           )}
-                          {run.depth > 0 && (
+                          {run.depth > 0 && !isPendingFilterActive && (
                             <span className="font-mono text-[var(--ui-text-muted)]">└─</span>
                           )}
                           <span className="font-medium text-[var(--ui-text)]">{run.task_title}</span>
+                          {lastActivity(run)}
                           {run.resolution_status === "superseded" && (
                             <span className="rounded tone-info px-1.5 py-0.5 text-[10px] font-bold uppercase">
                               {t("resolution.superseded")}
@@ -1388,7 +1440,7 @@ export function MissionControl({
                 >
                   <option value="all">{t("kanban.allSessions", { count: missionIds.length })}</option>
                   {missionIds.map((mid) => {
-                    const first = missionMap.get(mid)?.[0];
+                    const first = commsRoots.get(mid);
                     return (
                       <option key={mid} value={mid}>
                         {(first?.task_title || mid).slice(0, 34)} ({mid.slice(-6)})

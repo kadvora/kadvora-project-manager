@@ -638,6 +638,23 @@ export function getPendingMergeRuns(runs: RunRecord[], projectId?: string): RunR
   });
 }
 
+// The caller supplies runs already scoped to the current project. "" means all projects.
+export function getMergeFilter(runs: RunRecord[], projectId: string, filterProjectId: string | null) {
+  const pendingIds = new Set(getPendingMergeRuns(runs).map((run) => run.id));
+  const active = filterProjectId === projectId && pendingIds.size > 0;
+  let hiddenActive = 0;
+  let hiddenAttention = 0;
+  const visibleRuns = active ? runs.filter((run) => {
+    if (pendingIds.has(run.id)) return true;
+    if (isActiveRunStatus(run.status)) hiddenActive++;
+    if ((run.status === "failed" || run.status === "killed") && !isResolvedFailedRun(run)) {
+      hiddenAttention++;
+    }
+    return false;
+  }) : runs;
+  return { active, pendingIds, visibleRuns, hiddenActive, hiddenAttention };
+}
+
 /**
  * Compute the complete, collision-free office floor plan from runs + recent messages.
  * Guarantees:

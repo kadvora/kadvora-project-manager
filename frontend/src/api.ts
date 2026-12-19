@@ -18,6 +18,7 @@ import type {
   RunEvent,
   RunRecord,
   UsageSummary,
+  UsageHistoryQuery,
 } from "./types";
 
 export function isDemoMode(): boolean {
@@ -176,10 +177,10 @@ const httpApi = {
         ? `/api/runs?light=true&project_id=${encodeURIComponent(projectId)}`
         : "/api/runs?light=true",
     ),
-  getRunsWithRevision: async (projectId?: string) => {
-    const url = projectId
-      ? `/api/runs?light=true&project_id=${encodeURIComponent(projectId)}`
-      : "/api/runs?light=true";
+  getRunsWithRevision: async (projectId?: string, offset = 0) => {
+    const params = new URLSearchParams({ light: "true", dashboard: "true", offset: String(offset) });
+    if (projectId) params.set("history_project", projectId);
+    const url = "/api/runs?" + params;
     const { data, response } = await reqWithResponse<RunRecord[]>(url);
     const revHeader = response.headers.get("X-Hub-Revision");
     const epochHeader = response.headers.get("X-Hub-Epoch") || "";
@@ -336,8 +337,12 @@ const httpApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  getUsage: (projectId?: string, days = 30) => {
+  getUsage: (projectId?: string, days = 30, history: UsageHistoryQuery = {}) => {
     const params = new URLSearchParams({ days: String(days) });
+    if (history.search) params.set("search", history.search);
+    if (history.provider) params.set("provider", history.provider);
+    if (history.limit) params.set("limit", String(history.limit));
+    if (history.offset) params.set("offset", String(history.offset));
     if (projectId) params.set("project_id", projectId);
     return req<UsageSummary>(`/api/usage?${params.toString()}`);
   },

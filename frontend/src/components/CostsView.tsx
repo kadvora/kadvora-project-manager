@@ -385,42 +385,63 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
     loadQuotas(false);
   }, []);
 
-  const usageLoadedScopeRef = useRef<string>("");
-  const lastUsageFetchRef = useRef<number>(0);
-
+  const pageSize = 100;
+  const [history, setHistory] = useState({ projectId, offset: 0 });
+  const offset = history.projectId === projectId ? history.offset : 0;
   useEffect(() => {
-    const scopeKey = `${projectId || "all"}:${days}`;
-    const isScopeChange = usageLoadedScopeRef.current !== scopeKey;
-    const now = Date.now();
-    // Throttle background SSE refetches (max once per 3s) and never flash spinner on silent refresh
-    if (!isScopeChange && now - lastUsageFetchRef.current < 3000) {
-      return;
-    }
-    lastUsageFetchRef.current = now;
+    setHistory({ projectId, offset: 0 });
+  }, [projectId]);
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setQuery(search.trim()), 200);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
+  // Coalesce stream notifications without cancelling in-flight requests on every frame.
+  const [usageRevision, setUsageRevision] = useState(refreshKey);
+  const lastRefresh = useRef(Date.now());
+  useEffect(() => {
+    if (usageRevision === refreshKey) return;
+    const wait = Math.max(0, 3000 - (Date.now() - lastRefresh.current));
+    const timer = window.setTimeout(() => {
+      lastRefresh.current = Date.now();
+      setUsageRevision(refreshKey);
+    }, wait);
+    return () => window.clearTimeout(timer);
+  }, [refreshKey, usageRevision]);
+
+  const loadedPeriod = useRef("");
+  const period = JSON.stringify([projectId, days]);
+  const scope = JSON.stringify([period, providerFilter, query, offset]);
+  const [loadedScope, setLoadedScope] = useState("");
+  useEffect(() => {
     let active = true;
-    if (isScopeChange) {
+    if (loadedPeriod.current !== period) {
       setLoadingUsage(true);
+      setUsage(null);
     }
     setError(null);
-    api
-      .getUsage(projectId, days)
-      .then((data) => {
-        if (active) {
-          setUsage(data);
-          usageLoadedScopeRef.current = scopeKey;
-        }
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : t("costs.errorLoadUsage"));
-      })
-      .finally(() => {
-        if (active) setLoadingUsage(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [projectId, days, refreshKey]);
+    api.getUsage(projectId, days, {
+      search: query,
+      provider: providerFilter === "all" ? undefined : providerFilter,
+      limit: pageSize,
+      offset,
+    }).then((data) => {
+      if (!active) return;
+      if (offset > 0 && data.history_count <= offset) {
+        setHistory({ projectId, offset: 0 });
+        return;
+      }
+      setUsage(data);
+      setLoadedScope(scope);
+      loadedPeriod.current = period;
+    }).catch((err) => {
+      if (active) setError(err instanceof Error ? err.message : t("costs.errorLoadUsage"));
+    }).finally(() => {
+      if (active) setLoadingUsage(false);
+    });
+    return () => { active = false; };
+  }, [projectId, days, usageRevision, query, providerFilter, offset, period, scope]);
 
   const effectiveProviders = providers;
   const totals = usage?.totals;
@@ -433,19 +454,9 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
     .filter((p) => p.available && p.billing === "subscription")
     .reduce((acc, p) => acc + (p.monthly_subscription_usd || 0), 0);
 
-  const filteredPrompts = (usage?.per_prompt || []).filter((p) => {
-    if (providerFilter !== "all" && p.provider !== providerFilter) return false;
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      return (
-        p.task_title.toLowerCase().includes(q) ||
-        p.provider.toLowerCase().includes(q) ||
-        formatModelName(p.model, p.provider).toLowerCase().includes(q) ||
-        p.project_name.toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
+  const waitingForHistory = scope !== loadedScope || query !== search.trim();
+  const filteredPrompts = waitingForHistory ? [] : usage?.per_prompt ?? [];
+  const count = waitingForHistory ? 0 : usage?.history_count ?? filteredPrompts.length;
 
   const maxProviderEquiv = Math.max(
     0.0001,
@@ -474,7 +485,7 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
               <button
                 key={d}
                 type="button"
-                onClick={() => setDays(d)}
+                onClick={() => { setDays(d); setHistory({ projectId, offset: 0 }); }}
                 className={`rounded-md px-3.5 py-1 text-sm font-medium transition ${
                   days === d
                     ? "ui-pill-active"
@@ -732,13 +743,13 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
       <div className="ui-card rounded-2xl p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-base font-semibold text-[var(--ui-text)]">
-            {t("costs.historyTitle", { count: filteredPrompts.length })}
+            {t("costs.historyTitle", { count })}
           </h3>
           <div className="flex flex-wrap items-center gap-2.5">
             <StyledSelect
               aria-label={t("costs.filterProviderAria")}
               value={providerFilter}
-              onChange={(v) => setProviderFilter(v)}
+              onChange={(v) => { setProviderFilter(v); setHistory({ projectId, offset: 0 }); }}
               
             >
               <option value="all">{t("costs.allProviders")}</option>
@@ -754,7 +765,8 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
                 type="text"
                 aria-label={t("costs.searchAria")}
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                maxLength={300}
+                onChange={(e) => { setSearch(e.target.value); setHistory({ projectId, offset: 0 }); }}
                 placeholder={t("costs.searchPlaceholder")}
                 className="ui-input pl-9 pr-3 py-2 text-sm"
               />
@@ -774,7 +786,9 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--ui-border)]">
-              {filteredPrompts.length === 0 ? (
+              {waitingForHistory && !error ? (
+                <tr><td colSpan={5} className="py-4 text-center">{t("common.loading")}</td></tr>
+              ) : filteredPrompts.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-8 text-center text-sm text-[var(--ui-text-muted)]">
                     {t("costs.noMatchingPrompts")}
@@ -833,6 +847,21 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
             </tbody>
           </table>
         </div>
+        {count > pageSize && (
+          <div className="mt-4 flex flex-wrap items-center justify-end gap-3 text-xs">
+            <span aria-live="polite" className="tabular-nums text-[var(--ui-text-muted)]">
+              {offset + 1}–{offset + filteredPrompts.length} {t("lessons.showingOf")} {count}
+            </span>
+            <button type="button" className="ui-btn-secondary rounded-lg px-3 py-2"
+              disabled={offset === 0} onClick={() => setHistory({ projectId, offset: offset - pageSize })}>
+              {t("lessons.prevPage")}
+            </button>
+            <button type="button" className="ui-btn-secondary rounded-lg px-3 py-2"
+              disabled={offset + pageSize >= count} onClick={() => setHistory({ projectId, offset: offset + pageSize })}>
+              {t("lessons.nextPage")}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

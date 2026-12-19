@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   Check,
   FolderKanban,
@@ -46,7 +46,7 @@ interface SettingsModalProps {
   onChangeTheme: (theme: UiTheme) => void;
   dayMode: DayMode;
   onChangeDayMode: (mode: DayMode) => void;
-  onProjectsUpdated: () => void;
+  onProjectsUpdated: (project: ProjectRecord) => void;
   onRosterUpdated: () => void;
   onClose: () => void;
 }
@@ -108,16 +108,17 @@ export function SettingsModal({
 
   // Projects tab state
   const [editingProjectId, setEditingProjectId] = useState<string>("");
-  const [projName, setProjName] = useState("");
-  const [projIcon, setProjIcon] = useState("");
-  const [projColor, setProjColor] = useState("");
-  const [projAutonomy, setProjAutonomy] = useState<AutonomyProfile>("project_autonomous");
-  const [projAutoRetry, setProjAutoRetry] = useState(false);
+  const [projectDraft, setProjectDraft] = useState<Partial<ProjectRecord>>({});
   const [savingProject, setSavingProject] = useState(false);
   const [projectStatus, setProjectStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   // Guardrails tab state
-  const [guardrails, setGuardrails] = useState<GuardrailDraft>(() => readGuardrailsDraft(rosterData));
+  const [limitsDraft, setLimitsDraft] = useState<GuardrailDraft | null>(null);
+  const savedGuardrails = readGuardrailsDraft(rosterData);
+  const guardrails = limitsDraft ?? savedGuardrails;
+  function setGuardrails(update: (current: GuardrailDraft) => GuardrailDraft) {
+    setLimitsDraft((current) => update(current ?? savedGuardrails));
+  }
   const [savingGuardrails, setSavingGuardrails] = useState(false);
   const [guardrailsStatus, setGuardrailsStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
@@ -132,47 +133,39 @@ export function SettingsModal({
 
   // Reset active tab & load health on open
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setEditingProjectId("");
+      return;
+    }
     setTab(initialTab);
     setProjectStatus(null);
     setGuardrailsStatus(null);
     setSyncResult(null);
-    setGuardrails(readGuardrailsDraft(rosterData));
+    setLimitsDraft(null);
     api
       .getHealth()
       .then(setHealth)
       .catch(() => {});
-  }, [open, initialTab, rosterData]);
+    setEditingProjectId(selectedProjectId);
+    setProjectDraft({});
+  }, [open, initialTab, selectedProjectId]);
 
-  // Pick initial editing project when modal opens or project list changes
+  // Pin the editor to the chosen project, independently of live list ordering.
+  const activeProject = projects.find((p) => p.id === editingProjectId)
+    ?? projects.find((p) => p.id === selectedProjectId)
+    ?? projects[0];
   useEffect(() => {
-    if (!open) return;
-    if (projects.length === 0) {
-      setEditingProjectId("");
-      return;
-    }
-    const target =
-      projects.find((p) => p.id === selectedProjectId)?.id ||
-      projects.find((p) => p.id === editingProjectId)?.id ||
-      projects[0].id;
-    setEditingProjectId(target);
-  }, [open, projects, selectedProjectId]);
+    if (!open || !activeProject || activeProject.id === editingProjectId) return;
+    setEditingProjectId(activeProject.id);
+    setProjectDraft({});
+  }, [open, activeProject?.id, editingProjectId]);
 
-  const activeProject = useMemo(
-    () => projects.find((p) => p.id === editingProjectId) || null,
-    [projects, editingProjectId],
-  );
-
-  // Hydrate project editor form when switching project
-  useEffect(() => {
-    if (!activeProject) return;
-    setProjName(activeProject.name);
-    setProjIcon(activeProject.icon || "");
-    setProjColor(activeProject.color || "");
-    setProjAutonomy(activeProject.autonomy_profile || "project_autonomous");
-    setProjAutoRetry(Boolean(activeProject.auto_retry_on_recoverable_failure));
-    setProjectStatus(null);
-  }, [activeProject]);
+  const projName = projectDraft.name ?? activeProject?.name ?? "";
+  const projIcon = projectDraft.icon ?? activeProject?.icon ?? "";
+  const projColor = projectDraft.color ?? activeProject?.color ?? "";
+  const projAutonomy = projectDraft.autonomy_profile ?? activeProject?.autonomy_profile ?? "project_autonomous";
+  const projAutoRetry = projectDraft.auto_retry_on_recoverable_failure ??
+    Boolean(activeProject?.auto_retry_on_recoverable_failure);
 
   // Escape to close (StyledSelect stops propagation when its popover is open)
   useEffect(() => {
@@ -197,7 +190,6 @@ export function SettingsModal({
       projAutoRetry !== Boolean(activeProject.auto_retry_on_recoverable_failure)
     : false;
 
-  const savedGuardrails = readGuardrailsDraft(rosterData);
   const guardrailsDirty =
     guardrails.max_concurrent_runs !== savedGuardrails.max_concurrent_runs ||
     guardrails.max_concurrent_per_provider !== savedGuardrails.max_concurrent_per_provider ||
@@ -227,7 +219,7 @@ export function SettingsModal({
     setSavingProject(true);
     setProjectStatus(null);
     try {
-      await api.updateProject(activeProject.id, {
+      const { project } = await api.updateProject(activeProject.id, {
         name: cleanName,
         icon: projIcon,
         color: projColor,
@@ -235,7 +227,8 @@ export function SettingsModal({
         auto_retry_on_recoverable_failure: projAutoRetry,
       });
       setProjectStatus({ kind: "ok", text: t("settings.projects.saved") });
-      onProjectsUpdated();
+      onProjectsUpdated(project);
+      setProjectDraft((draft) => draft === projectDraft ? {} : draft);
     } catch (err) {
       setProjectStatus({
         kind: "err",
@@ -247,12 +240,7 @@ export function SettingsModal({
   }
 
   function handleResetProject() {
-    if (!activeProject) return;
-    setProjName(activeProject.name);
-    setProjIcon(activeProject.icon || "");
-    setProjColor(activeProject.color || "");
-    setProjAutonomy(activeProject.autonomy_profile || "project_autonomous");
-    setProjAutoRetry(Boolean(activeProject.auto_retry_on_recoverable_failure));
+    setProjectDraft({});
     setProjectStatus(null);
   }
 
@@ -480,7 +468,12 @@ export function SettingsModal({
                             <button
                               key={p.id}
                               type="button"
-                              onClick={() => setEditingProjectId(p.id)}
+                              disabled={savingProject}
+                              onClick={() => {
+                                if (p.id === editingProjectId) return;
+                                handleResetProject();
+                                setEditingProjectId(p.id);
+                              }}
                               className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm font-medium transition cursor-pointer ${
                                 isSelected
                                   ? "border-[var(--ui-accent)] bg-[var(--ui-accent-bg)] text-[var(--ui-text)]"
@@ -528,7 +521,7 @@ export function SettingsModal({
                               type="text"
                               value={projName}
                               maxLength={80}
-                              onChange={(e) => setProjName(e.target.value)}
+                              onChange={(e) => setProjectDraft({ ...projectDraft, name: e.target.value })}
                               className="ui-input w-full px-3 py-2 text-sm"
                             />
                             <div
@@ -548,7 +541,7 @@ export function SettingsModal({
                             </span>
                             <button
                               type="button"
-                              onClick={() => setProjIcon("")}
+                              onClick={() => setProjectDraft({ ...projectDraft, icon: "" })}
                               aria-pressed={projIcon === ""}
                               className={`rounded-md border px-2 py-0.5 text-xs font-medium transition cursor-pointer ${
                                 projIcon === ""
@@ -568,7 +561,7 @@ export function SettingsModal({
                                 <button
                                   key={iconId}
                                   type="button"
-                                  onClick={() => setProjIcon(iconId)}
+                                  onClick={() => setProjectDraft({ ...projectDraft, icon: iconId })}
                                   aria-label={iconId}
                                   aria-pressed={isChosen}
                                   title={iconId}
@@ -606,7 +599,7 @@ export function SettingsModal({
                             </span>
                             <button
                               type="button"
-                              onClick={() => setProjColor("")}
+                              onClick={() => setProjectDraft({ ...projectDraft, color: "" })}
                               aria-pressed={projColor === ""}
                               className={`rounded-md border px-2 py-0.5 text-xs font-medium transition cursor-pointer ${
                                 projColor === ""
@@ -628,7 +621,7 @@ export function SettingsModal({
                                 <button
                                   key={colorId}
                                   type="button"
-                                  onClick={() => setProjColor(colorId)}
+                                  onClick={() => setProjectDraft({ ...projectDraft, color: colorId })}
                                   aria-label={label}
                                   aria-pressed={isChosen}
                                   title={label}
@@ -670,7 +663,7 @@ export function SettingsModal({
                               </label>
                               <StyledSelect
                                 value={projAutonomy}
-                                onChange={(val) => setProjAutonomy(val as AutonomyProfile)}
+                                onChange={(val) => setProjectDraft({ ...projectDraft, autonomy_profile: val as AutonomyProfile })}
                                 aria-label={t("settings.projects.autonomyLabel")}
                                 size="sm"
                                 className="w-full"
@@ -699,7 +692,7 @@ export function SettingsModal({
                                 role="switch"
                                 aria-checked={projAutoRetry}
                                 aria-label={t("settings.projects.autoRetryLabel")}
-                                onClick={() => setProjAutoRetry((v) => !v)}
+                                onClick={() => setProjectDraft({ ...projectDraft, auto_retry_on_recoverable_failure: !projAutoRetry })}
                                 className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition cursor-pointer ${
                                   projAutoRetry
                                     ? "border-[var(--ui-accent)] bg-[var(--ui-accent)]"
@@ -1160,7 +1153,7 @@ export function SettingsModal({
                     type="button"
                     disabled={!guardrailsDirty || savingGuardrails}
                     onClick={() => {
-                      setGuardrails(readGuardrailsDraft(rosterData));
+                      setLimitsDraft(null);
                       setGuardrailsStatus(null);
                     }}
                     className="ui-btn-secondary rounded-lg px-3 py-2 text-xs font-medium disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"

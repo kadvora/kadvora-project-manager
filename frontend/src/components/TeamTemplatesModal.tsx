@@ -10,6 +10,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { resolveStep, validBudget } from "../dispatch";
 import { api } from "../api";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import { useI18n } from "../i18n";
@@ -26,6 +27,7 @@ import { StyledSelect } from "./StyledSelect";
 interface TeamTemplatesModalProps {
   open: boolean;
   providers: ProviderStatus[];
+  guardrails?: Record<string, unknown>;
   projects: ProjectRecord[];
   selectedProjectId?: string;
   onClose: () => void;
@@ -146,6 +148,7 @@ function localizeTemplateMeta(
 export function TeamTemplatesModal({
   open,
   providers,
+  guardrails,
   projects,
   selectedProjectId,
   onClose,
@@ -259,9 +262,16 @@ export function TeamTemplatesModal({
 
   if (!open) return null;
 
+  const inheritedBudget = selectedTemplate?.default_budget_usd ?? Number(guardrails?.default_max_budget_usd);
+  const runLimit = Number(guardrails?.max_runs_per_tree ?? 8);
+  const exceedsLimit = (selectedTemplate?.steps.length ?? 0) > runLimit;
+  const blocked = selectedTemplate?.steps
+    .map((step) => resolveStep(step, providerOverride, providers))
+    .find((target) => target.issue);
+
   async function handleLaunch(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedTemplate || !goal.trim()) return;
+    if (busy || blocked || exceedsLimit || !selectedTemplate || !goal.trim()) return;
     setError(null);
     const resolvedProjectPath = projectPath.trim() || projects[0]?.root_path || "";
     if (!resolvedProjectPath) {
@@ -269,7 +279,7 @@ export function TeamTemplatesModal({
       return;
     }
     const parsedBudget = budgetInput.trim() ? Number(budgetInput.trim()) : null;
-    if (parsedBudget !== null && (!Number.isFinite(parsedBudget) || parsedBudget <= 0)) {
+    if (!validBudget(parsedBudget)) {
       setError(t("templates.errorBudget"));
       return;
     }
@@ -305,13 +315,17 @@ export function TeamTemplatesModal({
     if (!newName.trim() || newSteps.length === 0) return;
     setError(null);
     const parsedBudget = newBudget.trim() ? Number(newBudget.trim()) : null;
+    if (!validBudget(parsedBudget)) {
+      setError(t("templates.errorBudget"));
+      return;
+    }
     setBusy(true);
     try {
       const created = await api.createTemplate({
         name: newName.trim(),
         description: newDesc.trim(),
         category: "custom",
-        default_budget_usd: parsedBudget && parsedBudget > 0 ? parsedBudget : null,
+        default_budget_usd: parsedBudget,
         steps: newSteps,
       });
       setNewName("");
@@ -511,11 +525,12 @@ export function TeamTemplatesModal({
                               {t("templates.waveLabel", { num: waveNum })}
                             </span>
                             {waveSteps.map((st, idx) => {
-                              const th = getProviderTheme(providerOverride || st.provider);
+                              const target = resolveStep(st, providerOverride, providers);
+                              const th = getProviderTheme(target.id);
                               return (
                                 <span
                                   key={`${waveNum}-${idx}`}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2.5 py-1 text-xs"
+                                  className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2.5 py-1 text-xs [overflow-wrap:anywhere]"
                                 >
                                   <span
                                     className="h-2 w-2 rounded-full"
@@ -525,8 +540,7 @@ export function TeamTemplatesModal({
                                     {formatRoleName(st.role_name, lang)}
                                   </strong>
                                   <span className="font-mono text-[11px] text-[var(--ui-text-muted)]">
-                                    {formatProviderShortLabel(providerOverride || st.provider, lang)} ·{" "}
-                                    {st.isolation}
+                                    {formatProviderShortLabel(target.id, lang)} · {target.model || "—"} · {st.isolation}
                                   </span>
                                 </span>
                               );
@@ -586,12 +600,14 @@ export function TeamTemplatesModal({
                           </span>
                           <input
                             type="number"
-                            min="0.05"
+                            min="0"
                             max="10000"
-                            step="0.1"
+                            step="any"
                             value={budgetInput}
                             onChange={(e) => setBudgetInput(e.target.value)}
-                            placeholder={t("templates.noLimitPlaceholder")}
+                            placeholder={inheritedBudget > 0
+                              ? t("templates.inheritedBudget", { amount: String(inheritedBudget) })
+                              : t("templates.defaultBudget")}
                             className="ui-input w-full px-3 py-2 font-mono"
                           />
                         </label>
@@ -615,6 +631,16 @@ export function TeamTemplatesModal({
                       </div>
                     </div>
 
+                    {exceedsLimit && (
+                      <p role="alert" className="rounded-lg tone-danger p-3 text-sm">
+                        {t("templates.overLimit", { count: selectedTemplate.steps.length, limit: runLimit })}
+                      </p>
+                    )}
+                    {blocked && (
+                      <p role="alert" className="rounded-lg tone-danger p-3 text-sm">
+                        {t(blocked.issue === "readonly" ? "templates.readOnlyProvider" : "templates.unavailableProvider", { provider: blocked.id })}
+                      </p>
+                    )}
                     <div className="flex items-center justify-between gap-3 border-t border-[var(--ui-border)] pt-3">
                       <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ui-text-muted)]">
                         <GitBranch className="h-3.5 w-3.5" />
@@ -622,7 +648,7 @@ export function TeamTemplatesModal({
                       </span>
                       <button
                         type="submit"
-                        disabled={busy || !goal.trim()}
+                        disabled={busy || Boolean(blocked) || exceedsLimit || !goal.trim()}
                         className="ui-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm disabled:opacity-50"
                       >
                         <Play className="h-4 w-4" />
@@ -657,8 +683,9 @@ export function TeamTemplatesModal({
                   </span>
                   <input
                     type="number"
-                    min="0.05"
-                    step="0.1"
+                    min="0"
+                    step="any"
+                    max="10000"
                     value={newBudget}
                     onChange={(e) => setNewBudget(e.target.value)}
                     className="ui-input w-full px-3 py-2 font-mono"

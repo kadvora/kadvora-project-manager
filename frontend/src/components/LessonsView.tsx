@@ -354,7 +354,7 @@ export function LessonsView({ projectId, refreshKey, onOpenRunById }: LessonsVie
                   }`}
                 >
                   {/* Compact clickable accordion header row */}
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
+                  <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between px-4 py-2.5">
                     <button
                       type="button"
                       aria-expanded={isOpen}
@@ -370,21 +370,21 @@ export function LessonsView({ projectId, refreshKey, onOpenRunById }: LessonsVie
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-sm font-semibold text-[var(--ui-text)] group-hover:text-[var(--ui-accent-text)] transition truncate">
+                          <h3 className="text-sm font-semibold text-[var(--ui-text)] group-hover:text-[var(--ui-accent-text)] transition [overflow-wrap:anywhere]">
                             {l.title}
                           </h3>
                           {isGlobalScope ? (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full tone-violet px-2 py-0.5 text-[11px] font-semibold">
+                            <span className="inline-flex max-w-full [overflow-wrap:anywhere] items-center gap-1 rounded-full tone-violet px-2 py-0.5 text-[11px] font-semibold">
                               <Globe className="h-3 w-3" />
                               {t("lessons.badgeGlobal")}
                             </span>
                           ) : appliedProject ? (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full tone-ok px-2 py-0.5 text-[11px] font-semibold">
+                            <span className="inline-flex max-w-full [overflow-wrap:anywhere] items-center gap-1 rounded-full tone-ok px-2 py-0.5 text-[11px] font-semibold">
                               <Building2 className="h-3 w-3" />
                               {t("lessons.badgeActiveProject", { project: l.project_name || "" })}
                             </span>
                           ) : (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full tone-neutral px-2 py-0.5 text-[11px] font-medium">
+                            <span className="inline-flex max-w-full [overflow-wrap:anywhere] items-center gap-1 rounded-full tone-neutral px-2 py-0.5 text-[11px] font-medium">
                               <Building2 className="h-3 w-3 text-[var(--ui-text-muted)]" />
                               {t("lessons.badgePendingProject", { project: l.project_name || "" })}
                             </span>
@@ -394,7 +394,7 @@ export function LessonsView({ projectId, refreshKey, onOpenRunById }: LessonsVie
                     </button>
 
                     {/* Compact right-side status / action buttons */}
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <div className="flex min-w-0 flex-wrap items-center md:max-w-[55%] gap-1.5">
                       {confirming ? (
                         <div className="inline-flex flex-wrap items-center gap-1.5 rounded-lg tone-accent px-2.5 py-1 text-xs">
                           <span className="font-medium">

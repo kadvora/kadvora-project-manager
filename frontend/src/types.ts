@@ -260,7 +260,15 @@ export interface MissionTree {
   };
 }
 
+export interface UsageHistoryQuery {
+  search?: string;
+  provider?: string;
+  limit?: number;
+  offset?: number;
+}
+
 export interface UsageSummary {
+  history_count: number;
   window_days: number;
   totals: {
     total_runs: number;

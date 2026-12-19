@@ -67,6 +67,11 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<MainTab>("office");
   const [selectedProjectId, setSelectedProjectId] = useState<string>(() => (demoMode ? "prj_acme" : ""));
 
+  const [historyOffset, setHistoryOffset] = useState(0);
+  const selectProject = (id: string) => {
+    setSelectedProjectId(id);
+    setHistoryOffset(0);
+  };
   const [rosterData, setRosterData] = useState<RosterResponse | null>(null);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [runs, setRuns] = useState<RunRecord[]>([]);
@@ -160,8 +165,9 @@ export default function App() {
         })
         .catch(() => {});
       api
-        .getRunsWithRevision()
+        .getRunsWithRevision(selectedProjectId || undefined, historyOffset)
         .then(({ runs: fetchedRuns, revision, epoch }) => {
+          if (isStaleFallback()) return;
           const epochChanged = Boolean(epoch && lastEpochRef.current && epoch !== lastEpochRef.current);
           if (!epochChanged && revision > 0 && revision < lastRevisionRef.current) return;
           if (epoch) lastEpochRef.current = epoch;
@@ -183,7 +189,7 @@ export default function App() {
         .catch(() => {});
     }
     setRefreshKey((k) => k + 1);
-  }, [loadRoster]);
+  }, [loadRoster, selectedProjectId, historyOffset]);
 
   useEffect(() => {
     loadRoster();
@@ -247,7 +253,9 @@ export default function App() {
       try {
         const { ticket } = await api.getSseTicket();
         if (cancelled) return;
-        const stream = new EventSource(`/api/events/stream?ticket=${encodeURIComponent(ticket)}`);
+        const params = new URLSearchParams({ ticket, offset: String(historyOffset) });
+        if (selectedProjectId) params.set("history_project", selectedProjectId);
+        const stream = new EventSource("/api/events/stream?" + params);
         es = stream;
         stream.onopen = () => {
           if (!cancelled) {
@@ -295,11 +303,13 @@ export default function App() {
         es.close();
       }
     };
-  }, [demoMode]);
+  }, [demoMode, selectedProjectId, historyOffset]);
 
   const headerProviders = rosterData?.providers || [];
   const availableProviderCount = headerProviders.filter((p) => p.available).length;
 
+  const historyTotal = projects.reduce((total, project) =>
+    !selectedProjectId || project.id === selectedProjectId ? total + (project.total_runs ?? 0) : total, 0);
   const filteredRuns = selectedProjectId
     ? runs.filter((r) => r.project_id === selectedProjectId)
     : runs;
@@ -423,7 +433,7 @@ export default function App() {
                 projects={projects}
                 runs={runs}
                 value={selectedProjectId}
-                onChange={setSelectedProjectId}
+                onChange={selectProject}
                 onCustomizeProjects={() => openSettings("projects")}
               />
 
@@ -532,7 +542,7 @@ export default function App() {
                   .then(manualRefresh)
                   .catch(() => {});
               }}
-              onSelectProject={setSelectedProjectId}
+              onSelectProject={selectProject}
               onSelectRun={handleSelectRun}
               onInspectDiff={handleInspectDiff}
               onOpenRunById={handleOpenRunById}
@@ -579,6 +589,22 @@ export default function App() {
             />
           )}
 
+          {(activeTab === "office" || activeTab === "mission") && (historyTotal > 100 || historyOffset > 0) && (
+            <nav className="mt-4 flex flex-wrap items-center justify-end gap-3 text-xs" aria-label={t("history.label")}>
+              <span className="text-[var(--ui-text-muted)]">
+                {t("history.pinned", { page: historyOffset / 100 + 1, total: Math.ceil(historyTotal / 100) })}
+              </span>
+              <button type="button" className="ui-btn-secondary rounded-lg px-3 py-2"
+                disabled={!historyOffset} onClick={() => setHistoryOffset(Math.max(0, historyOffset - 100))}>
+                {t("lessons.prevPage")}
+              </button>
+              <button type="button" className="ui-btn-secondary rounded-lg px-3 py-2"
+                disabled={historyOffset + 100 >= historyTotal} onClick={() => setHistoryOffset(historyOffset + 100)}>
+                {t("lessons.nextPage")}
+              </button>
+            </nav>
+          )}
+
           {activeTab === "costs" && (
             <CostsView
               projectId={selectedProjectId || undefined}
@@ -587,9 +613,10 @@ export default function App() {
             />
           )}
 
-          {activeTab === "roster" && (
+          {/* Keep unsaved provider edits in memory across main tab changes. */}
+          <div hidden={activeTab !== "roster"}>
             <RosterView rosterData={rosterData} onUpdated={loadRoster} />
-          )}
+          </div>
 
           {activeTab === "lessons" && (
             <LessonsView
@@ -658,6 +685,7 @@ export default function App() {
 
       {/* Reusable Team Pipeline Templates modal */}
       <TeamTemplatesModal
+        guardrails={rosterData?.guardrails}
         open={templatesOpen}
         providers={headerProviders}
         projects={projects}
@@ -680,7 +708,10 @@ export default function App() {
         onChangeTheme={setTheme}
         dayMode={dayMode}
         onChangeDayMode={setDayMode}
-        onProjectsUpdated={manualRefresh}
+        onProjectsUpdated={(saved) => {
+          setProjects((list) => list.map((p) => p.id === saved.id ? { ...p, ...saved } : p));
+          manualRefresh();
+        }}
         onRosterUpdated={loadRoster}
         onClose={() => setSettingsOpen(false)}
       />

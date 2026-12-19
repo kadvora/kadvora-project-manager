@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { FolderGit2, KeyRound, Link2, Play, Search, Timer, X } from "lucide-react";
+import { inheritedAutonomy, validBudget } from "../dispatch";
 import { api } from "../api";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import { useI18n } from "../i18n";
@@ -63,7 +64,13 @@ export function DelegateModal({
   const [maxBudgetInput, setMaxBudgetInput] = useState("");
   const [timeoutInput, setTimeoutInput] = useState("");
   const [supersedesRunId, setSupersedesRunId] = useState<string | null>(null);
-  const [autonomyProfile, setAutonomyProfile] = useState<string>("project_autonomous");
+  const [autonomyOverride, setAutonomyOverride] = useState<string>();
+  const autonomyProfile = autonomyOverride ?? inheritedAutonomy(projects, projectPath) ?? "inherit";
+
+  function changeDestination(path: string) {
+    setProjectPath(path);
+    setAutonomyOverride(undefined);
+  }
   const [busy, setBusy] = useState(false);
   const [hydratingPrompt, setHydratingPrompt] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -150,11 +157,7 @@ export function DelegateModal({
 
     const activeReal = projects.find((p) => p.id === selectedProjectId) || projects[0];
     const defaultPath = activeReal?.root_path || "";
-    setAutonomyProfile(
-      (seedRun?.autonomy_profile as string) ||
-        activeReal?.autonomy_profile ||
-        "project_autonomous",
-    );
+    setAutonomyOverride(seedRun?.project_root_path ? seedRun.autonomy_profile || undefined : undefined);
 
     let active = true;
     if (seedRun) {
@@ -295,7 +298,7 @@ export function DelegateModal({
     }
 
     const parsedBudget = maxBudgetInput.trim() ? Number(maxBudgetInput.trim()) : null;
-    if (parsedBudget !== null && (!Number.isFinite(parsedBudget) || parsedBudget <= 0)) {
+    if (!validBudget(parsedBudget)) {
       setError(t("delegate.errorBudget"));
       return;
     }
@@ -329,7 +332,7 @@ export function DelegateModal({
           supersedes_run_id: supersedesRunId || undefined,
           timeout_seconds: parsedTimeout,
           max_budget_usd: parsedBudget,
-          autonomy_profile: autonomyProfile,
+          autonomy_profile: autonomyOverride,
         },
         controller.signal,
       );
@@ -605,7 +608,7 @@ export function DelegateModal({
                 id="delegate-project-path"
                 type="text"
                 value={projectPath}
-                onChange={(e) => setProjectPath(e.target.value)}
+                onChange={(e) => changeDestination(e.target.value)}
                 placeholder={t("delegate.projectPathPlaceholder")}
                 className="ui-input w-full px-3 py-2 font-mono"
               />
@@ -613,7 +616,7 @@ export function DelegateModal({
               <StyledSelect
                 id="delegate-project-path"
                 value={projectPath}
-                onChange={(v) => setProjectPath(v)}
+                onChange={changeDestination}
                 className="w-full"
               >
                 {projectChoices.map((proj) => (
@@ -632,9 +635,10 @@ export function DelegateModal({
               </span>
               <StyledSelect
                 value={autonomyProfile}
-                onChange={(v) => setAutonomyProfile(v)}
+                onChange={(v) => setAutonomyOverride(v === "inherit" ? undefined : v)}
                 className="w-full"
               >
+                <option value="inherit">{t("delegate.inheritProfile")}</option>
                 <option value="project_autonomous">
                   {t("delegate.autonomyProject")}
                 </option>
@@ -659,7 +663,7 @@ export function DelegateModal({
                 type="number"
                 min="10"
                 max="7200"
-                step="30"
+                step="1"
                 value={timeoutInput}
                 onChange={(e) => setTimeoutInput(e.target.value)}
                 placeholder={t("delegate.timeoutPlaceholder")}
@@ -674,9 +678,9 @@ export function DelegateModal({
               </span>
               <input
                 type="number"
-                min="0.01"
+                min="0"
                 max="10000"
-                step="0.05"
+                step="any"
                 value={maxBudgetInput}
                 onChange={(e) => setMaxBudgetInput(e.target.value)}
                 placeholder={t("delegate.budgetPlaceholder")}

@@ -116,7 +116,8 @@ export function HorizontalScrollRail({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs text-[var(--ui-text-muted)]">
+      <div hidden={!toolbarAction && !hintText && !canLeft && !canRight}
+        className="flex flex-wrap items-center justify-between gap-2.5 text-xs text-[var(--ui-text-muted)]">
         <span>{resolvedHint}</span>
         <div className="flex flex-wrap items-center gap-2">
           {toolbarAction}

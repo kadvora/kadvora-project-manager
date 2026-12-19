@@ -73,7 +73,9 @@ def test_driver_autonomy_profiles_for_agy_codex_and_claude() -> None:
     # 5. Codex & Claude propagate autonomy profiles cleanly
     codex = get_driver("codex")
     c_auto = codex.build_command(_spec("codex", autonomy_profile="project_autonomous", isolation="worktree"))
-    assert "--full-auto" in c_auto and "--sandbox" in c_auto
+    assert "--approve-for-me" in c_auto
+    assert "--sandbox" not in c_auto and "--full-auto" not in c_auto
+    assert "--dangerously-bypass-approvals-and-sandbox" not in c_auto
     c_full = codex.build_command(_spec("codex", autonomy_profile="full_auto", isolation="worktree"))
     assert "--dangerously-bypass-approvals-and-sandbox" in c_full
 

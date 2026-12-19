@@ -24,31 +24,24 @@ class CodexDriver(BaseDriver):
     def build_command(self, spec: RunSpec) -> list[str]:
         autonomy = (spec.autonomy_profile or "project_autonomous").strip().lower()
         is_readonly = spec.isolation == "readonly" or spec.mode == "plan"
-        sandbox_mode = "read-only" if is_readonly else "workspace-write"
-        effective_prompt = apply_readonly_headless_guardrail(spec)
-        if spec.resume_session_id:
-            cmd = ["codex", "exec", "resume", spec.resume_session_id, "--json"]
-            if not is_readonly and autonomy == "full_auto":
-                cmd.append("--dangerously-bypass-approvals-and-sandbox")
-            else:
-                # `codex exec resume` rejects `--sandbox` after `resume`; global `-c sandbox_mode=...` applies cleanly
-                cmd.extend(["-c", f'sandbox_mode="{sandbox_mode}"'])
-                if not is_readonly and autonomy == "project_autonomous":
-                    cmd.append("--full-auto")
-            if spec.model:
-                cmd.extend(["--model", spec.model])
-            cmd.extend(["--", effective_prompt])
-            return cmd
-
-        if not is_readonly and autonomy == "full_auto":
-            cmd = ["codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox"]
+        # Permission flags belong to exec and must precede the resume subcommand.
+        cmd = ["codex", "exec"]
+        if is_readonly:
+            cmd.extend(["--sandbox", "read-only"])
+        elif autonomy == "project_autonomous":
+            # Automatic review implies workspace-write and conflicts with --sandbox.
+            cmd.append("--approve-for-me")
+        elif autonomy == "full_auto":
+            cmd.append("--dangerously-bypass-approvals-and-sandbox")
         else:
-            cmd = ["codex", "exec", "--json", "--sandbox", sandbox_mode]
-            if not is_readonly and autonomy == "project_autonomous":
-                cmd.append("--full-auto")
+            cmd.extend(["--sandbox", "workspace-write"])
+
+        if spec.resume_session_id:
+            cmd.extend(["resume", spec.resume_session_id])
+        cmd.append("--json")
         if spec.model:
             cmd.extend(["--model", spec.model])
-        cmd.extend(["--", effective_prompt])
+        cmd.extend(["--", apply_readonly_headless_guardrail(spec)])
         return cmd
 
     def parse_line(self, line: str) -> list[ParsedEvent]:

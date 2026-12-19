@@ -51,7 +51,7 @@ So the Kanban Board and 2D Office never stay empty during direct work or native 
 
 ## 4. Autonomy Profiles, Git Branches & Isolation
 - **Per-project autonomy profiles (`get_project_autonomy` / `set_project_autonomy` / `pm project autonomy`):**
-  - `project_autonomous` *(default)*: in `--isolation worktree`, enables scoped commands inside the worktree sandbox (`agy --mode auto --sandbox` + `permissions.allow/deny`, `codex --full-auto`) to run tests, linters, and builds without headless blocks, while always blocking `git push --force`, `rm -rf /`, and `sudo`.
+  - `project_autonomous` *(default)*: in `--isolation worktree`, runs tests, linters, and builds inside the worktree sandbox. Antigravity uses `agy --mode auto --sandbox` with `permissions.allow/deny`. Codex uses `codex exec --approve-for-me` for automatic review with workspace write access, including when resuming. Never run `git push --force`, `rm -rf /`, or `sudo`.
   - `supervised`: edits in `worktree` only (no automatic headless shell commands).
   - `full_auto`: unattended execution without prompts except irreversible guardrails.
 - **Audits, research, or planning:** `--isolation readonly` (read-only file access, no mutations). The runner automatically injects a read-only no-shell guardrail into headless CLI drivers (`agy`, `codex`, `claude`, `opencode`); still, **never** ask a `readonly` worker to execute shell commands (`bash`, `pytest`, `npm`, etc.) — use `worktree` if a terminal is required.

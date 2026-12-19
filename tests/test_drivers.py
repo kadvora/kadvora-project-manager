@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 
 import pytest
 
@@ -131,15 +133,46 @@ def test_agy_command_and_stream_parsing() -> None:
     assert ev_plain[0].kind == "text"
 
 
+@pytest.mark.parametrize("session_id", [None, "thr_99"])
+@pytest.mark.skipif(shutil.which("codex") is None, reason="Codex CLI is optional")
+def test_codex_installed_cli_accepts_autonomous_flags(session_id: str | None) -> None:
+    spec = _spec("codex", model="gpt-6.3-astra", resume_session_id=session_id)
+    cmd = get_driver("codex").build_command(spec)
+    assert cmd[-2:] == ["--", spec.prompt]
+    # Parse the generated options without submitting a prompt or opening a session.
+    result = subprocess.run(
+        [*cmd[:-2], "--help"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("session_id", [None, "thr_99"])
+@pytest.mark.parametrize(
+    ("profile", "mode", "isolation", "sandbox"),
+    [
+        ("supervised", "accept-edits", "worktree", "workspace-write"),
+        ("full_auto", "accept-edits", "readonly", "read-only"),
+        ("project_autonomous", "plan", "worktree", "read-only"),
+    ],
+)
+def test_codex_explicit_sandbox_profiles(session_id, profile, mode, isolation, sandbox) -> None:
+    spec = _spec(
+        "codex", autonomy_profile=profile, mode=mode, isolation=isolation, resume_session_id=session_id,
+    )
+    cmd = get_driver("codex").build_command(spec)
+    assert cmd[:4] == ["codex", "exec", "--sandbox", sandbox]
+    assert "--approve-for-me" not in cmd
+    assert "--dangerously-bypass-approvals-and-sandbox" not in cmd
+
+
 def test_codex_command_resume_and_parsing() -> None:
     drv = get_driver("codex")
     cmd = drv.build_command(_spec("codex", model="gpt-6.3-astra", isolation="readonly"))
-    assert cmd[:4] == ["codex", "exec", "--json", "--sandbox"]
-    assert "read-only" in cmd
+    assert cmd[:5] == ["codex", "exec", "--sandbox", "read-only", "--json"]
     assert "gpt-6.3-astra" in cmd
 
     res_cmd = drv.build_command(_spec("codex", model="gpt-6.3-astra", resume_session_id="thr_99"))
-    assert res_cmd[:4] == ["codex", "exec", "resume", "thr_99"]
+    assert res_cmd[:5] == ["codex", "exec", "--approve-for-me", "resume", "thr_99"]
 
     evs = drv.parse_line(
         json.dumps(

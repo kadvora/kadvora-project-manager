@@ -595,7 +595,7 @@ def test_codex_resume_flags_driver_capabilities_agy_partial_abort_and_roster_val
     monkeypatch.setenv("KADVORA_PM_CONFIG_DIR", str(tmp_path / "cfg"))
     monkeypatch.setenv("KADVORA_PM_DATA_DIR", str(tmp_path / "data"))
 
-    # 1. Codex resume uses global `-c sandbox_mode=...` + `--` delimiter while keeping cmd[:4] stable
+    # 1. Permission flags belong to exec, before resume. Keep the prompt after the delimiter.
     codex = get_driver("codex")
     ro_res = codex.build_command(
         RunSpec(
@@ -609,10 +609,8 @@ def test_codex_resume_flags_driver_capabilities_agy_partial_abort_and_roster_val
             resume_session_id="thr_99",
         )
     )
-    assert ro_res[:4] == ["codex", "exec", "resume", "thr_99"]
-    assert "--sandbox" not in ro_res
-    assert "-c" in ro_res and 'sandbox_mode="read-only"' in ro_res
-    assert "--full-auto" not in ro_res
+    assert ro_res[:6] == ["codex", "exec", "--sandbox", "read-only", "resume", "thr_99"]
+    assert "--approve-for-me" not in ro_res
     assert ro_res[-2] == "--"
     assert "-leading-dash-prompt" in ro_res[-1]
 
@@ -629,9 +627,9 @@ def test_codex_resume_flags_driver_capabilities_agy_partial_abort_and_roster_val
             autonomy_profile="project_autonomous",
         )
     )
-    assert wt_res[:4] == ["codex", "exec", "resume", "thr_99"]
-    assert "--sandbox" not in wt_res
-    assert "-c" in wt_res and 'sandbox_mode="workspace-write"' in wt_res and "--full-auto" in wt_res
+    assert wt_res[:-2] == [
+        "codex", "exec", "--approve-for-me", "resume", "thr_99", "--json", "--model", "gpt-6.3-astra",
+    ]
     assert wt_res[-2:] == ["--", "edit"]
 
     # 2. Declarative driver capabilities (BaseDriver defaults conservative False; real drivers explicit)

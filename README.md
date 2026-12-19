@@ -38,7 +38,7 @@ Running parallel AI agents across subscriptions and pay-as-you-go APIs quickly t
 | **Multi-CLI + Multi-API Hub** | Coordinates local CLI subscriptions (`agy`, `codex`, `claude`, `opencode`) alongside isolated OpenAI-compatible APIs (**OpenRouter**, **Lutheos**, **OpenUncensored**, or custom endpoints) with separate keys and live model discovery. |
 | **Parallel Dispatch & Diff Gate** | Run CLI workers on separate Git branches in `.pm-worktrees/`. Track **Pending Merges**, inspect diffs and sensitive-file warnings, then merge or discard the changes. |
 | **Failure Lifecycle & Anti-Double-Work** | Automatic root-cause triage, Director inbox alerts, `--supersedes` lineage auto-resolution, stall inactivity watchdogs, and hard locks preventing duplicate active tasks or stale runs overwriting completed work. |
-| **Live Quotas, Costs & Cache Tracking** | Separates real API spend from subscription-equivalent value, monitors rolling subscription quotas, and computes normalized cache-hit savings across providers. |
+| **Live Quotas, Costs & Cache Tracking** | Distinguishes reported and estimated API costs from subscription-equivalent value, monitors rolling subscription quotas, and computes normalized cache-hit savings across providers. |
 | **Project Settings, MCP & Lessons** | Customize per-project icons/colors, autonomy profiles, concurrency guardrails, and live **EN / ES** UI language in Settings; coordinate via `pm mcp` and convert post-mortems into reusable project or global rules in 1 click. |
 
 ## Before you delegate
@@ -51,7 +51,13 @@ The dashboard runs locally. Your chosen CLI or API provider may send prompts and
 | Edit code or run tests | `--isolation worktree` | PM starts a CLI worker in a separate checkout from committed Git history. Uncommitted edits stay in the original checkout. Review the diff before merging. |
 | Edit the current checkout | `--isolation inplace` | The worker can change your current files directly. Use only when you intend to share that working directory. |
 
-Direct API providers receive the prompt in read-only mode. Include the relevant excerpts yourself. They have no local file tools or resumable CLI session.
+PM can prepend mission agreements, unread notices addressed to the role and the project's custom Kanban columns to your prompt. Review these entries before choosing a provider. Direct API providers receive the combined text in read-only mode. Include the relevant excerpts yourself. They have no local file tools or resumable CLI session.
+
+Only adjustable Antigravity models receive a separate `--effort` option. A level in the model ID takes precedence. Other drivers omit this setting. The stored effort records a preference. Provider acceptance is unconfirmed.
+
+Mission budgets use the lowest positive limit across linked tasks. They count reported or estimated API costs and subscription equivalents. Missing prices and delayed usage reports can leave spending uncounted. Concurrent requests may exceed the cap before PM sees their usage.
+
+If a resumed turn fails, review the latest failed turn and run `pm resume <run_id> "<follow-up>"` to keep its session and checkout. Automatic retries apply only to fresh delegations.
 
 ---
 

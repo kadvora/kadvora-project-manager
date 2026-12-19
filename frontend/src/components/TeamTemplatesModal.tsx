@@ -265,9 +265,9 @@ export function TeamTemplatesModal({
   const inheritedBudget = selectedTemplate?.default_budget_usd ?? Number(guardrails?.default_max_budget_usd);
   const runLimit = Number(guardrails?.max_runs_per_tree ?? 8);
   const exceedsLimit = (selectedTemplate?.steps.length ?? 0) > runLimit;
-  const blocked = selectedTemplate?.steps
-    .map((step) => resolveStep(step, providerOverride, providers))
-    .find((target) => target.issue);
+  const targets = selectedTemplate?.steps.map(step => resolveStep(step, providerOverride, providers)) ?? [];
+  const blocked = targets.find(target => target.issue);
+  const usesApi = targets.some(target => providers.some(p => p.id === target.id && p.kind === "api"));
 
   async function handleLaunch(e: React.FormEvent) {
     e.preventDefault();
@@ -631,6 +631,11 @@ export function TeamTemplatesModal({
                       </div>
                     </div>
 
+                    {usesApi && (
+                      <p className="text-xs leading-relaxed text-[var(--ui-text-secondary)]">
+                        {t("delegate.contextNotice")}
+                      </p>
+                    )}
                     {exceedsLimit && (
                       <p role="alert" className="rounded-lg tone-danger p-3 text-sm">
                         {t("templates.overLimit", { count: selectedTemplate.steps.length, limit: runLimit })}

@@ -276,6 +276,9 @@ export interface UsageSummary {
     total_output_tokens: number;
     total_cached_tokens: number;
     api_spend_usd: number;
+    api_reported_usd: number;
+    api_estimated_usd: number;
+    api_unknown_runs: number;
     subscription_equiv_usd: number;
     total_equivalent_usd: number;
     total_duration_ms: number;

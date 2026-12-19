@@ -308,6 +308,7 @@ export default function App() {
   const headerProviders = rosterData?.providers || [];
   const availableProviderCount = headerProviders.filter((p) => p.available).length;
 
+  const needsProvider = rosterData !== null && availableProviderCount === 0;
   const historyTotal = projects.reduce((total, project) =>
     !selectedProjectId || project.id === selectedProjectId ? total + (project.total_runs ?? 0) : total, 0);
   const filteredRuns = selectedProjectId
@@ -383,12 +384,12 @@ export default function App() {
         <header className="sticky top-0 z-30 border-b border-[var(--ui-border)] bg-[var(--ui-header)] backdrop-blur-xl">
           <div className={`${containerClass} flex flex-wrap items-center justify-between gap-3 py-3`}>
             {/* Brand + Live status */}
-            <div className="flex items-center gap-3.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3.5">
               <div className="flex items-center gap-2.5">
                 <KadvoraLogo className="h-8 w-8" />
                 <h1 className="font-display flex items-baseline gap-1.5 text-[1.0625rem] font-bold text-[var(--ui-text)]">
                   <span>Kadvora</span>
-                  <span className="font-sans text-sm font-medium tracking-normal text-[var(--ui-text-muted)]">
+                  <span className="hidden sm:inline font-sans text-sm font-medium tracking-normal text-[var(--ui-text-muted)]">
                     Project Manager
                   </span>
                 </h1>
@@ -410,12 +411,12 @@ export default function App() {
                       ? t("header.live")
                       : t("header.reconnecting")}
                 </span>
-                {headerProviders.length > 0 && (
+                {rosterData && (
                   <button
                     type="button"
                     onClick={() => setActiveTab("roster")}
                     title={t("header.providersTitle")}
-                    className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[var(--ui-border)] bg-[var(--ui-surface-2)] px-2.5 py-0.5 text-xs font-medium text-[var(--ui-text-secondary)] hover:border-[var(--ui-accent)] hover:text-[var(--ui-text)] transition"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--ui-border)] bg-[var(--ui-surface-2)] px-2.5 py-0.5 text-xs font-medium text-[var(--ui-text-secondary)] hover:border-[var(--ui-accent)] hover:text-[var(--ui-text)] transition"
                   >
                     <Cpu className="h-3.5 w-3.5 text-[var(--ui-accent-text)]" />
                     {t("header.providersCount", {
@@ -428,7 +429,7 @@ export default function App() {
             </div>
 
             {/* Global Controls (clean 4-control bar: Project, Templates, Delegate, Settings) */}
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
               <ProjectSelectorDropdown
                 projects={projects}
                 runs={runs}
@@ -440,25 +441,28 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setTemplatesOpen(true)}
-                className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm cursor-pointer"
+                className="ui-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 sm:px-3.5 py-2.5 sm:py-2 text-sm cursor-pointer"
+                aria-label={t("header.templates")}
                 title={t("header.templatesTitle")}
               >
                 <Sparkles className="h-4 w-4 text-[var(--ui-accent-text)]" />
-                {t("header.templates")}
+                <span className="hidden sm:inline">{t("header.templates")}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setRelaunchSeed(null);
-                  setHirePreset(null);
-                  setDelegateOpen(true);
-                }}
-                className="ui-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm shadow-xs cursor-pointer"
-              >
-                <Plus className="h-4 w-4" />
-                {t("header.delegateTask")}
-              </button>
+              {!needsProvider && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRelaunchSeed(null);
+                    setHirePreset(null);
+                    setDelegateOpen(true);
+                  }}
+                  className="ui-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm shadow-xs cursor-pointer"
+                >
+                  <Plus className="h-4 w-4" />
+                  {t("header.delegateTask")}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -578,6 +582,11 @@ export default function App() {
                 setRelaunchSeed(null);
                 setHirePreset(preset);
                 setDelegateOpen(true);
+              }}
+              onResume={(run) => {
+                setInspectorInitialTab("resume");
+                setInspectorTabKey(k => k + 1);
+                setSelectedRun(run);
               }}
               onRelaunch={(run) => {
                 setSelectedRun(null);

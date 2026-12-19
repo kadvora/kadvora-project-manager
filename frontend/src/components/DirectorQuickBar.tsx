@@ -371,6 +371,9 @@ export function DirectorQuickBar({
         </div>
       </div>
 
+      {isSelectedProviderApi && (
+        <p className="text-xs leading-relaxed text-[var(--ui-text-secondary)]">{t("delegate.contextNotice")}</p>
+      )}
       {/* Main inline prompt composer + primary dispatch button */}
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end">
         <div className="relative flex-1 min-w-0">

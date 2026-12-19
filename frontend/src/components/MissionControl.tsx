@@ -66,6 +66,7 @@ interface MissionControlProps {
   onInspectDiff?: (run: RunRecord) => void;
   onOpenRunById?: (runId: string) => void;
   onHirePreset?: (preset: HirePreset) => void;
+  onResume: (run: RunRecord) => void;
   onRelaunch?: (run: RunRecord) => void;
   onRefresh: () => void;
 }
@@ -248,6 +249,7 @@ export function MissionControl({
   onInspectDiff,
   onOpenRunById,
   onHirePreset,
+  onResume,
   onRelaunch,
   onRefresh,
 }: MissionControlProps) {
@@ -1051,11 +1053,13 @@ export function MissionControl({
                               (run.status === "failed" || run.status === "killed") &&
                               run.auto_triage && (
                                 <div className="mt-2 rounded-lg border border-[var(--sem-warn-border)] bg-[var(--sem-warn-bg)] px-2.5 py-1.5 text-[11px] leading-snug">
-                                  <div className="flex items-center justify-between gap-1 font-semibold text-[var(--sem-warn-text)]">
-                                    <span>{formatFailureCategoryLabel(run.auto_triage.failure_category, lang)}</span>
+                                  <div className="font-semibold text-[var(--sem-warn-text)]">
+                                    <span>
+                                      {t(run.status === "failed" ? "status.failed" : "status.killed")} · {formatFailureCategoryLabel(run.auto_triage.failure_category, lang)}
+                                    </span>
                                     {run.auto_triage.suggested_timeout_seconds && (
-                                      <span className="font-mono">
-                                        → {run.auto_triage.suggested_timeout_seconds}s
+                                      <span className="block font-medium">
+                                        {t("kanban.retryTimeout", { seconds: run.auto_triage.suggested_timeout_seconds })}
                                       </span>
                                     )}
                                   </div>
@@ -1193,6 +1197,7 @@ export function MissionControl({
 
                           {/* 1-click triage actions on unresolved failed/killed cards */}
                           {(run.status === "failed" || run.status === "killed") && !isResolved && (() => {
+                            const resumeFailedTurn = Boolean(run.resumed_from_run_id && run.provider_session_id);
                             const hasLiveRetry = Boolean(
                               run.resolution_status === "retried" &&
                                 subRun &&
@@ -1205,16 +1210,16 @@ export function MissionControl({
                                     <button
                                       type="button"
                                       disabled={busyId === run.id || hasLiveRetry}
-                                      onClick={() => onRelaunch(run)}
+                                      onClick={() => resumeFailedTurn ? onResume(run) : onRelaunch(run)}
                                       title={
                                         hasLiveRetry
                                           ? t("kanban.retryActiveTitle", { runId: run.superseded_by_run_id || "" })
-                                          : t("kanban.retryHintTitle")
+                                          : resumeFailedTurn ? t("inspector.tabResume") : t("kanban.retryHintTitle")
                                       }
                                       className="inline-flex items-center justify-center gap-1 rounded-lg tone-accent px-2 py-1.5 text-xs font-semibold hover:opacity-90 transition disabled:opacity-45"
                                     >
                                       <RotateCcw className="h-3.5 w-3.5 shrink-0" />
-                                      {hasLiveRetry ? t("kanban.retryInProgress") : t("kanban.retryBtn")}
+                                      {hasLiveRetry ? t("kanban.retryInProgress") : resumeFailedTurn ? t("inspector.tabResume") : t("kanban.retryBtn")}
                                     </button>
                                   )}
                                   <button

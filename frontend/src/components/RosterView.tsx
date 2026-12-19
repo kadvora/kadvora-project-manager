@@ -1,3 +1,4 @@
+import { EffortControl } from "./EffortControl";
 import { useEffect, useState } from "react";
 import {
   CheckCircle2,
@@ -679,16 +680,12 @@ export function RosterView({ rosterData, onUpdated }: RosterViewProps) {
                       <span className="block text-xs font-medium text-[var(--ui-text-secondary)]">
                         {t("roster.effortLabel")}
                       </span>
-                      <StyledSelect
+                      <EffortControl
+                        provider={p.id}
+                        model={draft.default_model}
                         value={draft.default_effort}
                         onChange={(v) => updateLocal(p.id, { default_effort: v })}
-                        className="w-full"
-                      >
-                        <option value="low">low</option>
-                        <option value="medium">medium</option>
-                        <option value="high">high</option>
-                        <option value="xhigh">xhigh</option>
-                      </StyledSelect>
+                      />
                     </label>
 
                     <div className="space-y-1 sm:col-span-2">

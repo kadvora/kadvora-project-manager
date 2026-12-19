@@ -123,11 +123,11 @@ def sync(
 
 @app.command()
 def delegate(
-    prompt: str = typer.Argument(..., help="Concrete instruction or task for the delegated agent."),
+    prompt: str = typer.Argument(..., help="Task for the agent. PM can also send shared agreements, unread role notices and custom Kanban columns to the provider."),
     provider: str = typer.Option("agy", "--provider", "-p", help="Provider ID (agy|codex|claude|opencode|openrouter|lutheos|openuncensored|<custom>)."),
     task: str = typer.Option("Delegated task", "--task", "-t", help="Short title displayed in the dashboard."),
     model: str | None = typer.Option(None, "--model", "-m", help="Explicit model (e.g. neon, carbon, gpt-6.3-astra)."),
-    effort: str | None = typer.Option(None, "--effort", "-e", help="Effort level (low|medium|high|xhigh)."),
+    effort: str | None = typer.Option(None, "--effort", "-e", help="Requested effort. Only forwarded by agy for models with adjustable effort."),
     mode: str | None = typer.Option(None, "--mode", help="Execution mode (plan|accept-edits|auto)."),
     isolation: str = typer.Option("worktree", "--isolation", "-i", help="Isolation mode: worktree|readonly|inplace."),
     role: str = typer.Option("worker", "--role", "-r", help="Role/department: frontend|backend|security|auditor|qa|tester|release|architect|reviewer."),
@@ -488,7 +488,7 @@ def usage(
     days: int = typer.Option(30, "--days", "-d", help="Lookback window in days."),
     as_json: bool = typer.Option(False, "--json", help="JSON output."),
 ) -> None:
-    """Show token usage, real API spend, and estimated subscription-equivalent value."""
+    """Show token usage, reported and estimated API costs, and estimated subscription-equivalent value."""
     summary = HubDB().get_usage_summary(days=days)
     if as_json:
         typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
@@ -496,7 +496,8 @@ def usage(
     totals = summary["totals"]
     console.print(
         f"[bold]Last {days} days:[/bold] {totals.get('total_runs', 0)} runs · "
-        f"Real API spend: [green]${totals.get('api_spend_usd', 0.0):.4f}[/green] · "
+        f"API reported ${totals['api_reported_usd']:.4f} · estimated ${totals['api_estimated_usd']:.4f} · "
+        f"unknown {totals['api_unknown_runs']} runs · "
         f"Subscriptions (est. equiv.): [cyan]${totals.get('subscription_equiv_usd', 0.0):.4f}[/cyan]"
     )
     table = Table(title="Usage by provider")

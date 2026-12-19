@@ -1,4 +1,4 @@
-"""Transparent token usage and cost estimation (real API spend vs subscription equivalent)."""
+"""Transparent token usage and cost estimation (reported and estimated API costs vs subscription equivalent)."""
 
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ def compute_cost(
     reported_cost_usd: float | None = None,
     custom_pricing: dict[str, Any] | None = None,
 ) -> CostBreakdown:
-    """Compute real API spend and/or transparent subscription-equivalent usage cost."""
+    """Compute reported and estimated API costs and/or transparent subscription-equivalent usage cost."""
     in_tok = max(0, int(input_tokens or 0))
     out_tok = max(0, int(output_tokens or 0))
     raw_cache = max(0, int(cached_tokens or 0))

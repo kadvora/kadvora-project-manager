@@ -26,3 +26,15 @@ export function resolveStep(
     : provider.kind === "api" && step.isolation !== "readonly" ? "readonly" : null;
   return { id, model, issue };
 }
+
+// Match the agy driver's build_command. A model suffix fixes the level.
+export function effortMode(provider: string, model: string) {
+  if (provider !== "agy") return "unavailable";
+  const name = model.trim().toLowerCase();
+  const suffix = name.match(/-(none|low|medium|high|xhigh|max)$/)?.[1];
+  if (suffix) return suffix;
+  if (name.includes("orchestrator") || ["neon", "carbon", "hydrogen", "argon", "opus", "sonnet"].includes(name)) {
+    return "unavailable";
+  }
+  return "adjustable";
+}

@@ -55,7 +55,7 @@ async def delegate_task(
     auto_retry_on_recoverable_failure: bool | None = None,
     wait: bool = True,
 ) -> dict[str, Any]:
-    """Delegate a task to a specific local CLI or isolated API provider (e.g. agy, codex, claude, opencode, openrouter, lutheos, openuncensored, or custom). Always call list_available_providers first to pick the exact provider ID and model. Set role_name accurately so the agent routes to the right office department: 'security'/'auditor' (Security SOC, use isolation='readonly'), 'qa'/'tester'/'release' (QA & Releases), 'frontend'/'backend'/'architect'/'infra'/'devops'/'reviewer'/'worker' (Development — Infra sits beside the Development server rack), 'director' (Director's Office, orchestration only). Set `wait=False` to enqueue the task non-blockingly on the local Hub daemon (returns after admission without waiting for execution, respecting global `max_concurrent_runs` and `max_concurrent_per_provider` FIFO queue so the Director can launch multiple independent worktree tasks in parallel and poll via `get_run_status`). When retrying a previously failed, killed, or stuck running worker, ALWAYS pass `supersedes_run_id`."""
+    """Delegate a task to a specific local CLI or isolated API provider (e.g. agy, codex, claude, opencode, openrouter, lutheos, openuncensored, or custom). PM can append shared agreements, unread role notices and custom Kanban columns to the text sent to the provider. Only agy models with adjustable effort receive an effort flag. Always call list_available_providers first to pick the exact provider ID and model. Set role_name accurately so the agent routes to the right office department: 'security'/'auditor' (Security SOC, use isolation='readonly'), 'qa'/'tester'/'release' (QA & Releases), 'frontend'/'backend'/'architect'/'infra'/'devops'/'reviewer'/'worker' (Development — Infra sits beside the Development server rack), 'director' (Director's Office, orchestration only). Set `wait=False` to enqueue the task non-blockingly on the local Hub daemon (returns after admission without waiting for execution, respecting global `max_concurrent_runs` and `max_concurrent_per_provider` FIFO queue so the Director can launch multiple independent worktree tasks in parallel and poll via `get_run_status`). When retrying a previously failed, killed, or stuck running worker, ALWAYS pass `supersedes_run_id`."""
     req = DelegateRequest(
         provider=provider,
         task_title=task_title,
@@ -381,7 +381,7 @@ def get_board(root_run_id: str) -> list[dict[str, Any]]:
 
 @mcp.tool()
 def get_usage_summary(days: int = 30) -> dict[str, Any]:
-    """Return token consumption, real API spend, and subscription-equivalent usage summary."""
+    """Return token consumption, reported and estimated API costs, and subscription-equivalent usage summary."""
     db = HubDB()
     return db.get_usage_summary(days=days)
 

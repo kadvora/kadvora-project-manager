@@ -33,3 +33,15 @@ test("destination path determines inherited autonomy", () => {
   assert.equal(inheritedAutonomy(projects, "/b/"), "supervised");
   assert.equal(inheritedAutonomy(projects, "/c"), undefined);
 });
+
+test("effort controls mirror CLI support and fixed model suffixes", async () => {
+  const { effortMode } = await import("../src/dispatch.ts");
+  for (const id of ["codex", "claude", "opencode", "openrouter"]) {
+    assert.equal(effortMode(id, "custom-high"), "unavailable");
+  }
+  for (const id of ["carbon", "neon", "gemini-pro-orchestrator"]) {
+    assert.equal(effortMode("agy", id), "unavailable");
+  }
+  assert.equal(effortMode("agy", "gemini-4-neon-high"), "high");
+  assert.equal(effortMode("agy", "custom"), "adjustable");
+});

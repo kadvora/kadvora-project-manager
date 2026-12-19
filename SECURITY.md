@@ -36,7 +36,7 @@ The table describes what [PM's drivers](backend/src/kadvora_pm/drivers/) request
 
 Use the least access the task needs. Only Antigravity receives PM's explicit command deny rules for autonomous runs. A supervised worker can still edit files. **Avoid `full_auto` for untrusted code or prompts.** Use a separate, restricted environment when you need stronger isolation from the host.
 
-Direct API drivers always use `readonly`. They send the prompt to the selected endpoint without a local worktree or shell. Share only the excerpts the provider needs.
+Direct API drivers always use `readonly`. They send the combined prompt to the selected endpoint without a local worktree or shell. PM can include mission and run identifiers, the role, up to eight shared agreements, up to ten unread notices for that role and up to eight custom project columns with their descriptions. Review this content before delegating, including on retries. Share only the excerpts the provider needs.
 
 ## Reporting a Vulnerability
 

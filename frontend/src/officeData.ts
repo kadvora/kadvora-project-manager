@@ -1021,10 +1021,17 @@ export function computeCacheHitPct(inputTokens: number, cachedTokens: number): n
   return Math.min(100, Math.round((cached / denom) * 100));
 }
 
+export function formatApiCost(run: Pick<RunRecord, "cost_source" | "cost_usd">, lang: Lang): string {
+  const price = `$${run.cost_usd.toFixed(4)}`;
+  if (run.cost_source === "reported") return `${price} ${lang === "en" ? "reported" : "comunicado"}`;
+  if (run.cost_source === "estimated_api") return `${price} ${lang === "en" ? "estimated" : "estimado"}`;
+  return lang === "en" ? "Price unknown" : "Sin tarifa";
+}
+
 export function formatUsageSummaryLine(
   run: Pick<
     RunRecord,
-    "billing_type" | "input_tokens" | "output_tokens" | "cached_tokens" | "cost_usd" | "estimated_equivalent_usd"
+    "billing_type" | "input_tokens" | "output_tokens" | "cached_tokens" | "cost_usd" | "estimated_equivalent_usd" | "cost_source"
   >,
   lang: Lang = "es",
 ): string {
@@ -1034,7 +1041,7 @@ export function formatUsageSummaryLine(
   const cacheWord = lang === "en" ? "cache" : "caché";
   const cachePct = pct > 0 ? ` · ${pct}% ${cacheWord}` : "";
   if (run.billing_type === "api") {
-    return `API $${run.cost_usd.toFixed(4)} · ${tokLabel}`;
+    return `API ${formatApiCost(run, lang)} · ${tokLabel}`;
   }
   const subWord = lang === "en" ? "Subscription" : "Suscripción";
   return `${subWord} · ${tokLabel}${cachePct} (~$${run.estimated_equivalent_usd.toFixed(3)} eq.)`;

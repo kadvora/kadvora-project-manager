@@ -1,3 +1,4 @@
+import { RunEffort } from "./EffortControl";
 import { useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -15,6 +16,7 @@ import { api } from "../api";
 import { translate, useI18n } from "../i18n";
 import {
   computeCacheHitPct,
+  formatApiCost,
   formatModelName,
   formatProviderShortLabel,
   getProviderTheme,
@@ -508,7 +510,11 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
               ${(totals?.api_spend_usd || 0).toFixed(4)}
             </div>
             <p className="mt-1.5 text-xs text-[var(--ui-text-muted)]">
-              {t("costs.kpiApiSpendSub")}
+              {totals?.api_reported_usd == null ? t("costs.kpiApiSpendSub") : t("costs.breakdown", {
+                reported: totals.api_reported_usd.toFixed(4),
+                estimated: totals.api_estimated_usd.toFixed(4),
+                unknown: totals.api_unknown_runs,
+              })}
             </p>
           </div>
 
@@ -816,7 +822,7 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
                         >
                           {formatProviderShortLabel(row.provider, lang)}
                         </span>
-                        <span>· {row.effort}</span>
+                        <RunEffort provider={row.provider} model={row.model} effort={row.effort} />
                       </div>
                     </td>
                     <td className="py-3 text-right font-mono text-sm text-[var(--ui-text-secondary)] whitespace-nowrap tabular-nums">
@@ -833,7 +839,7 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
                     <td className="py-3 text-right font-mono text-sm whitespace-nowrap tabular-nums">
                       {row.billing_type === "api" ? (
                         <span className="text-[var(--sem-ok-text)] font-bold">
-                          ${row.cost_usd.toFixed(4)}
+                          {formatApiCost(row, lang)}
                         </span>
                       ) : (
                         <span className="text-[var(--sem-info-text)] font-medium">

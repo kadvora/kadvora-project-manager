@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { RunEffort } from "./EffortControl";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import {
   AlertOctagon,
@@ -103,6 +104,16 @@ export function RunInspectorDrawer({
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [followEvents, setFollowEvents] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const positions = useRef<Partial<Record<DrawerTab, number>>>({});
+  const headerRef = useRef<HTMLDivElement>(null);
+  const confirmRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    positions.current = {};
+    if (headerRef.current) headerRef.current.scrollTop = 0;
+  }, [run?.id]);
+  useLayoutEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = positions.current[tab] ?? 0;
+  }, [run?.id, tab]);
   const lastEvent = events.at(-1);
   useEffect(() => {
     if (tab === "stream" && followEvents && bodyRef.current) {
@@ -112,6 +123,9 @@ export function RunInspectorDrawer({
   const [resumePrompt, setResumePrompt] = useState("");
   const [killReason, setKillReason] = useState("");
   const [confirmAction, setConfirmAction] = useState<"kill" | "merge" | "discard" | "resolve" | null>(null);
+  useLayoutEffect(() => {
+    if (confirmAction) confirmRef.current?.scrollIntoView({ block: "nearest" });
+  }, [confirmAction]);
   const [resolveMode, setResolveMode] = useState<"dismissed" | "superseded">("dismissed");
   const [resolveSubRunId, setResolveSubRunId] = useState("");
   const [resolveNote, setResolveNote] = useState("");
@@ -500,6 +514,7 @@ export function RunInspectorDrawer({
     !isActiveRunStatus(current.status) &&
     isDiscardTip &&
     !activeSiblingTurn;
+  const resumeFailedTurn = Boolean(isFailedOrKilled && current.resumed_from_run_id && current.provider_session_id);
   const canRelaunchAsRetry = !isResolvedFailure && !(current.resolution_status === "retried" && hasActiveOrDoneSub);
   const doneCandidates = runs
     .filter((r) => r.project_id === current.project_id && r.status === "done" && r.id !== current.id)
@@ -754,9 +769,10 @@ export function RunInspectorDrawer({
         role="dialog"
         aria-modal="true"
         aria-labelledby="inspector-drawer-title"
-        className="flex h-full w-full max-w-2xl flex-col border-l border-[var(--ui-border-strong)] bg-[var(--ui-surface-solid)]"
+        className="flex h-full min-w-0 w-full max-w-2xl flex-col overflow-y-auto border-l border-[var(--ui-border-strong)] bg-[var(--ui-surface-solid)]"
         style={{ boxShadow: "var(--ui-shadow-modal)" }}
       >
+        <div ref={headerRef} className="max-h-[45dvh] shrink-0 overflow-y-auto [overflow-wrap:anywhere]">
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-[var(--ui-border)] px-5 py-4">
           <div className="min-w-0">
@@ -776,9 +792,7 @@ export function RunInspectorDrawer({
               <span className="rounded-md tone-neutral px-2 py-0.5 text-xs font-medium">
                 {formatRoleName(current.role_name, lang)}
               </span>
-              <span className="rounded-md tone-neutral px-2 py-0.5 text-xs">
-                {t("inspector.effortBadge", { effort: current.effort })}
-              </span>
+              <RunEffort provider={current.provider} model={current.model} effort={current.effort} />
               <span
                 className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                   current.status === "running" || current.status === "starting"
@@ -885,7 +899,7 @@ export function RunInspectorDrawer({
             <button
               type="button"
               disabled={busy}
-              onClick={() => onRelaunch(current)}
+              onClick={() => resumeFailedTurn ? setTab("resume") : onRelaunch(current)}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                 isFailedOrKilled
                   ? "tone-accent hover:opacity-90"
@@ -893,7 +907,7 @@ export function RunInspectorDrawer({
               }`}
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              {isFailedOrKilled
+              {resumeFailedTurn ? t("inspector.tabResume") : isFailedOrKilled
                 ? t("inspector.actionRetryReplace")
                 : isActiveRunStatus(current.status)
                   ? t("inspector.actionReplaceStuck")
@@ -976,7 +990,7 @@ export function RunInspectorDrawer({
 
         {/* Inline confirmation banner */}
         {confirmAction && (
-          <div className="border-b border-[var(--sem-warn-border)] bg-[var(--sem-warn-bg)] px-5 py-3.5 text-sm space-y-2.5">
+          <div ref={confirmRef} className="border-b border-[var(--sem-warn-border)] bg-[var(--sem-warn-bg)] px-5 py-3.5 text-sm space-y-2.5">
             {confirmAction === "kill" && (
               <>
                 <p className="font-semibold text-[var(--sem-warn-text)]">
@@ -1274,8 +1288,9 @@ export function RunInspectorDrawer({
           )}
         </div>
 
+        </div>
         {/* Tabs */}
-        <div className="flex gap-1 overflow-x-auto border-b border-[var(--ui-border)] px-5 pt-2 text-sm">
+        <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--ui-border)] px-5 pt-2 text-sm">
           {(
             [
               ["stream", t("inspector.tabStream", { count: events.length })],
@@ -1320,6 +1335,7 @@ export function RunInspectorDrawer({
           ref={bodyRef}
           onScroll={(event) => {
             const el = event.currentTarget;
+            positions.current[tab] = el.scrollTop;
             if (tab === "stream" && followEvents && el.scrollHeight - el.scrollTop - el.clientHeight > 24) {
               setFollowEvents(false);
             }

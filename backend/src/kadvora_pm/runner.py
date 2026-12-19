@@ -851,7 +851,7 @@ def _prepare_delegation_unlocked(
             roster=roster,
             resume_session_id=resume_session_id,
             request=req,
-            max_budget_usd=effective_budget,
+            max_budget_usd=run_record["max_budget_usd"],
             auto_retry_on_recoverable_failure=effective_auto_retry,
             env_snapshot=dict(env) if env is not None else None,
             needs_worktree_creation=needs_worktree_creation,
@@ -968,6 +968,23 @@ async def _wait_for_slot(
                 _SLOT_WAITERS.remove(waiter_entry)
 
 
+async def _stop_before_launch(
+    db: HubDB, run_id: str, budget: dict[str, Any],
+) -> dict[str, Any] | None:
+    if budget["status"] != "exceeded":
+        return None
+    message = (
+        "Mission budget exhausted before launch "
+        f"(${budget['spent_usd']:.4f} / ${budget['max_budget_usd']:.4f})."
+    )
+    row, stopped = await asyncio.to_thread(db.claim_run_kill, run_id, message)
+    if stopped:
+        await asyncio.to_thread(
+            db.append_event, run_id, "warning", message, {**budget, "budget_cutoff": True},
+        )
+    return row
+
+
 async def _execute_single_attempt(
     prepared: PreparedDelegation,
     *,
@@ -1003,6 +1020,10 @@ async def _execute_single_attempt(
             if not acquired:
                 latest = await asyncio.to_thread(hub_db.get_run, run_id)
                 return (latest or run_record), None
+
+        budget = await asyncio.to_thread(hub_db.get_tree_budget_status, root_run_id)
+        if stopped := await _stop_before_launch(hub_db, run_id, budget):
+            return stopped, None
 
         # 2. Provision deferred worktree during `starting`, verifying cancellation & branch consistency
         if prepared.needs_worktree_creation and prepared.project_dir is not None:
@@ -1280,12 +1301,6 @@ async def _stream_running_attempt(
     stall_s = prepared.stall_timeout_s
     roster = prepared.roster
     resume_session_id = prepared.resume_session_id
-    max_budget_usd = prepared.max_budget_usd
-    prior_tree_spend = (
-        (await asyncio.to_thread(hub_db.get_tree_budget_status, root_run_id, exclude_run_id=run_id))["spent_usd"]
-        if max_budget_usd and max_budget_usd > 0
-        else 0.0
-    )
     # Serializes per-run DB writes offloaded to threads so timeout/cancel finalization never races in-flight writes
     db_lock = asyncio.Lock()
 
@@ -1321,6 +1336,7 @@ async def _stream_running_attempt(
 
     async def _maybe_flush_live_metrics(*, force: bool = False) -> None:
         """Batch live token + live cost persistence (~1.5s) for both CLI and API drivers, and refresh sibling spend."""
+        nonlocal max_budget_usd
         nonlocal last_live_flush_ts, last_flushed_session, last_flushed_metrics, prior_tree_spend
         session_changed = bool(captured_session_id and captured_session_id != last_flushed_session)
         curr_metrics = (input_tokens, output_tokens, cached_tokens, reported_cost)
@@ -1330,7 +1346,7 @@ async def _stream_running_attempt(
         now_mono = time.monotonic()
         interval_elapsed = (now_mono - last_live_flush_ts) >= LIVE_METRICS_FLUSH_INTERVAL_S
         should_flush_metrics = session_changed or (metrics_changed and (force or interval_elapsed))
-        should_refresh_budget = bool(max_budget_usd and max_budget_usd > 0 and (force or interval_elapsed))
+        should_refresh_budget = force or interval_elapsed
         if not should_flush_metrics and not should_refresh_budget:
             return
         if should_flush_metrics:
@@ -1361,6 +1377,7 @@ async def _stream_running_attempt(
         if should_refresh_budget:
             tree_stat = await _db_call(hub_db.get_tree_budget_status, root_run_id, exclude_run_id=run_id)
             prior_tree_spend = tree_stat["spent_usd"]
+            max_budget_usd = tree_stat["max_budget_usd"]
         last_live_flush_ts = now_mono
 
     async def _check_live_budget() -> bool:
@@ -1493,6 +1510,12 @@ async def _stream_running_attempt(
         await _flush_stream_text()
         await _db_call(hub_db.append_event, run_id, ev.kind, ev.title[:160], ev.payload)
 
+    # Provisioning can take time. Recheck before either provider entry point.
+    budget = await _db_call(hub_db.get_tree_budget_status, root_run_id, exclude_run_id=run_id)
+    if stopped := await _stop_before_launch(hub_db, run_id, budget):
+        return stopped, None
+    max_budget_usd = budget["max_budget_usd"]
+    prior_tree_spend = budget["spent_usd"]
     pre_state = await _db_call(hub_db.get_run, run_id)
     if pre_state and pre_state["status"] == "killed":
         return pre_state, None
@@ -1933,6 +1956,8 @@ async def _stream_running_attempt(
         chain_depth = await asyncio.to_thread(hub_db.count_retry_chain_depth, run_id)
         if (
             can_auto_retry
+            # A fresh delegation would abandon the resumed session and its worktree.
+            and not run_record.get("resumed_from_run_id")
             and prepared.auto_retry_on_recoverable_failure
             and triage.get("recoverable")
             and existing_retry_count < MAX_AUTO_RETRIES
@@ -2824,7 +2849,14 @@ def generate_postmortem(
         f"({dedup_errors[0][:140] if dedup_errors else run['status']})."
     )
 
-    suggested_retry_cmd = _build_retry_cli_hint(run, diagnosis.get("suggested_timeout_seconds"))
+    if run.get("resumed_from_run_id") and run.get("provider_session_id"):
+        suggested_retry_cmd = f'pm resume {run_id} "<prompt>"'
+        diagnosis["recommendation"] = (
+            f"Review this failed turn and use `pm resume {run_id}` to continue in the same session. "
+            "Automatic retry is disabled for resumed turns."
+        )
+    else:
+        suggested_retry_cmd = _build_retry_cli_hint(run, diagnosis.get("suggested_timeout_seconds"))
 
     report: dict[str, Any] = {
         "run_id": run_id,
@@ -2901,8 +2933,11 @@ def auto_triage_failed_run(
             f"Worker failure {run_id} ({run['provider']}/{run['model'] or 'default'} · role {run.get('role_name') or 'worker'} · "
             f"project {run.get('project_name') or run['project_id']}): {report['root_cause']} "
             f"| Recommendation: {report['recommendation']} "
-            f"| Clean closure: pass `--supersedes {run_id}` when retrying or call `resolve_failed_run(run_id='{run_id}', resolution='superseded'|'dismissed')`."
         )
+        if not run.get("resumed_from_run_id"):
+            msg_body += (
+                f"| Clean closure: pass `--supersedes {run_id}` when retrying or call `resolve_failed_run(run_id='{run_id}', resolution='superseded'|'dismissed')`."
+            )
         msg = hub_db.create_message(
             root_run_id=str(run.get("root_run_id") or run_id),
             project_id=run["project_id"],

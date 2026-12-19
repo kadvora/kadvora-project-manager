@@ -355,3 +355,52 @@ def test_openai_compat_drivers_lutheos_openuncensored_and_custom(monkeypatch) ->
     assert detected[0].available is True
     assert detected[0].base_url == "https://api.venice.ai/api/v1"
     assert detected[0].api_key_env == "VENICE_API_KEY"
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "adjustable"),
+    [
+        ("agy", "custom", True),
+        ("agy", "gemini-4-neon-high", False),
+        ("agy", "neon", False),
+        ("codex", "custom", False),
+        ("claude", "custom", False),
+        ("opencode", "custom", False),
+    ],
+)
+def test_effort_flag_matches_dashboard_controls(provider, model, adjustable):
+    driver = get_driver(provider)
+    low, high = (
+        driver.build_command(_spec(provider, model=model, effort=e)) for e in ("low", "xhigh")
+    )
+    assert (low != high) is adjustable
+    if adjustable:
+        assert high[high.index("--effort") + 1] == "xhigh"
+
+
+async def test_direct_api_does_not_forward_effort(monkeypatch):
+    import httpx
+
+    bodies = []
+
+    def capture(self, *args, **kwargs):
+        bodies.append(kwargs["json"])
+        raise httpx.ConnectError("fixture")
+
+    monkeypatch.setattr(httpx.AsyncClient, "stream", capture)
+    monkeypatch.setattr(
+        "kadvora_pm.drivers.openai_compat.validate_provider_url", lambda *a, **kw: None
+    )
+    driver = get_driver("openrouter")
+    for effort in ("low", "xhigh"):
+        spec = _spec(
+            "openrouter",
+            model="fixture",
+            effort=effort,
+            extra_env={"OPENROUTER_API_KEY": "fixture"},
+        )
+        async for _ in driver.stream_api(spec):
+            pass
+    assert len(bodies) == 2
+    assert bodies[0] == bodies[1]
+    assert not any("effort" in key for key in bodies[0])

@@ -1,6 +1,7 @@
+import { EffortControl } from "./EffortControl";
 import { useEffect, useRef, useState } from "react";
 import { FolderGit2, KeyRound, Link2, Play, Search, Timer, X } from "lucide-react";
-import { inheritedAutonomy, validBudget } from "../dispatch";
+import { effortMode, inheritedAutonomy, validBudget } from "../dispatch";
 import { api } from "../api";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import { useI18n } from "../i18n";
@@ -265,7 +266,8 @@ export function DelegateModal({
     : allProviderModels;
   const visibleModelOptions =
     model && !filteredModels.includes(model) ? [model, ...filteredModels] : filteredModels;
-  const providerUnavailable = Boolean(selectedProvider && !selectedProvider.available);
+  const apiOnly = selectedProvider?.kind === "api";
+  const providerUnavailable = !selectedProvider?.available;
   const projectChoices: DiscoveredProject[] = (() => {
     const map = new Map<string, DiscoveredProject>();
     for (const p of discoveredProjects) map.set(p.root_path, p);
@@ -287,7 +289,7 @@ export function DelegateModal({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (submittingRef.current || busy) return;
+    if (submittingRef.current || busy || hydratingPrompt || providerUnavailable) return;
     if (!taskTitle.trim() || !prompt.trim()) return;
     setError(null);
 
@@ -321,8 +323,8 @@ export function DelegateModal({
         {
           provider,
           model: model || undefined,
-          effort,
-          isolation,
+          effort: effortMode(provider, model) === "adjustable" ? effort : undefined,
+          isolation: apiOnly ? "readonly" : isolation,
           role_name: roleName || "worker",
           project_path: resolvedProjectPath,
           task_title: taskTitle.trim(),
@@ -537,21 +539,18 @@ export function DelegateModal({
             </div>
           )}
 
+          {apiOnly && (
+            <p className="text-xs leading-relaxed text-[var(--ui-text-secondary)]">
+              {t("delegate.contextNotice")}
+            </p>
+          )}
+
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
             <label className="space-y-1.5">
               <span className="block text-xs font-medium text-[var(--ui-text-secondary)]">
                 {t("delegate.effortLabel")}
               </span>
-              <StyledSelect
-                value={effort}
-                onChange={(v) => setEffort(v)}
-                className="w-full"
-              >
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high">high</option>
-                <option value="xhigh">xhigh</option>
-              </StyledSelect>
+              <EffortControl provider={provider} model={model} value={effort} onChange={setEffort} />
             </label>
 
             <label className="space-y-1.5">
@@ -559,7 +558,8 @@ export function DelegateModal({
                 {t("delegate.isolationLabel")}
               </span>
               <StyledSelect
-                value={isolation}
+                disabled={apiOnly}
+                value={apiOnly ? "readonly" : isolation}
                 onChange={(v) => setIsolation(v)}
                 className="w-full"
               >

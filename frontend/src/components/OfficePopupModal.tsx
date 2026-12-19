@@ -365,6 +365,15 @@ export function OfficePopupModal({
                   <div className="mt-1.5 font-mono text-2xl font-bold text-[var(--ui-text)] tabular-nums">
                     ${(usage?.totals.api_spend_usd || 0).toFixed(4)}
                   </div>
+                  {usage?.totals.api_reported_usd != null && (
+                    <p className="mt-1 text-xs text-[var(--ui-text-muted)]">
+                      {t("costs.breakdown", {
+                        reported: usage.totals.api_reported_usd.toFixed(4),
+                        estimated: usage.totals.api_estimated_usd.toFixed(4),
+                        unknown: usage.totals.api_unknown_runs,
+                      })}
+                    </p>
+                  )}
                 </div>
                 <div className="ui-inset rounded-xl p-4">
                   <div className="text-xs font-medium text-[var(--sem-info-text)]">

@@ -59,7 +59,7 @@ export const ES_OFFICE = {
   "settings.projects.policyHeading": "Política de ejecución del proyecto",
   "settings.projects.autonomyLabel": "Autonomía por defecto",
   "settings.projects.autoRetryLabel": "Reintento automático ante fallos recuperables",
-  "settings.projects.autoRetryDesc": "Permite hasta 1 reintento automático enlazado (--supersedes) ante timeouts o rechazos temporales de permisos (nunca en bucle).",
+  "settings.projects.autoRetryDesc": "Reintenta una vez las tareas nuevas. Si falla una sesión reanudada, continúa desde su último turno para conservar los cambios.",
   "settings.projects.save": "Guardar proyecto",
   "settings.projects.saving": "Guardando…",
   "settings.projects.saved": "Proyecto actualizado correctamente.",
@@ -179,13 +179,17 @@ export const ES_OFFICE = {
   "office.hotspot.extraHistory": "+{count} descansando",
 
   // Office2D Director & Agent popovers / cards
-  "office.director.popoverTitle": "Director · Chat Principal",
+  "office.director.popoverTitle": "Director · Guía de la oficina",
   "office.director.coordinatingOne": "Coordinando {count} agente en planta en este momento.",
   "office.director.coordinatingMany": "Coordinando {count} agentes en planta en este momento.",
   "office.director.idle":
-    "En su despacho esperando órdenes desde tu terminal o el panel para orquestar al equipo.",
+    "Aquí verás al Director cuando registres una sesión en el proyecto.",
   "office.director.statusCoordinating": "● Coordinando",
-  "office.director.statusAvailable": "● Disponible",
+  "office.director.statusAvailable": "Sin sesión",
+  "office.director.offline": "Sin conectar",
+  "office.setup": "Configurar proveedor",
+  "office.tryDemo": "Probar demo",
+  "office.noProviders": "Sin proveedores disponibles. Prueba la demo con datos ficticios o conecta un proveedor para delegar.",
   "office.director.clickKanban": "Clic para ver Kanban →",
   "office.origin.direct": "Directo",
   "office.origin.subagent": "Subagente",
@@ -220,7 +224,7 @@ export const ES_OFFICE = {
   // Popup 1: Accounting
   "popup.accounting.title": "Despacho de Contabilidad · Cuotas y Gastos",
   "popup.accounting.cta": "Abrir Gastos y Uso completo",
-  "popup.accounting.apiSpend30d": "Gasto real APIs (30d)",
+  "popup.accounting.apiSpend30d": "API con estimaciones (30 d)",
   "popup.accounting.subEquiv": "Uso Suscripciones (equiv.)",
   "popup.accounting.promptsTokens": "Prompts / Tokens",
 
@@ -390,7 +394,7 @@ export const EN_OFFICE: Record<keyof typeof ES_OFFICE, string> = {
   "settings.projects.policyHeading": "Project execution policy",
   "settings.projects.autonomyLabel": "Default autonomy",
   "settings.projects.autoRetryLabel": "Auto-retry on recoverable failures",
-  "settings.projects.autoRetryDesc": "Allows up to 1 linked automatic retry (--supersedes) on timeouts or transient permission errors (never loops).",
+  "settings.projects.autoRetryDesc": "Retries new tasks once. If a resumed session fails, continue from its latest turn to keep your changes.",
   "settings.projects.save": "Save project",
   "settings.projects.saving": "Saving…",
   "settings.projects.saved": "Project updated.",
@@ -510,13 +514,17 @@ export const EN_OFFICE: Record<keyof typeof ES_OFFICE, string> = {
   "office.hotspot.extraHistory": "+{count} resting",
 
   // Office2D Director & Agent popovers / cards
-  "office.director.popoverTitle": "Director · Main Chat",
+  "office.director.popoverTitle": "Director · Office guide",
   "office.director.coordinatingOne": "Coordinating {count} agent on the floor right now.",
   "office.director.coordinatingMany": "Coordinating {count} agents on the floor right now.",
   "office.director.idle":
-    "In the office awaiting orders from your terminal or dashboard to orchestrate the team.",
+    "Your Director will appear here when you register a session for this project.",
   "office.director.statusCoordinating": "● Coordinating",
-  "office.director.statusAvailable": "● Available",
+  "office.director.statusAvailable": "No session",
+  "office.director.offline": "Disconnected",
+  "office.setup": "Configure provider",
+  "office.tryDemo": "Try demo",
+  "office.noProviders": "No providers available. Explore the demo with sample data or connect a provider to delegate.",
   "office.director.clickKanban": "Click to view Kanban →",
   "office.origin.direct": "Direct",
   "office.origin.subagent": "Subagent",
@@ -550,7 +558,7 @@ export const EN_OFFICE: Record<keyof typeof ES_OFFICE, string> = {
   // Popup 1: Accounting
   "popup.accounting.title": "Accounting Office · Quotas & Costs",
   "popup.accounting.cta": "Open full Costs & Usage",
-  "popup.accounting.apiSpend30d": "Actual API spend (30d)",
+  "popup.accounting.apiSpend30d": "API including estimates (30d)",
   "popup.accounting.subEquiv": "Subscription usage (equiv.)",
   "popup.accounting.promptsTokens": "Prompts / Tokens",
 

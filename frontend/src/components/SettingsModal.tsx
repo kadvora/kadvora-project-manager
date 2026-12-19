@@ -108,7 +108,7 @@ export function SettingsModal({
 
   // Projects tab state
   const [editingProjectId, setEditingProjectId] = useState<string>("");
-  const [projectDraft, setProjectDraft] = useState<Partial<ProjectRecord>>({});
+  const [projectDrafts, setProjectDrafts] = useState<Record<string, Partial<ProjectRecord>>>({});
   const [savingProject, setSavingProject] = useState(false);
   const [projectStatus, setProjectStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
@@ -147,7 +147,7 @@ export function SettingsModal({
       .then(setHealth)
       .catch(() => {});
     setEditingProjectId(selectedProjectId);
-    setProjectDraft({});
+    setProjectDrafts({});
   }, [open, initialTab, selectedProjectId]);
 
   // Pin the editor to the chosen project, independently of live list ordering.
@@ -157,8 +157,13 @@ export function SettingsModal({
   useEffect(() => {
     if (!open || !activeProject || activeProject.id === editingProjectId) return;
     setEditingProjectId(activeProject.id);
-    setProjectDraft({});
   }, [open, activeProject?.id, editingProjectId]);
+
+  const draftId = activeProject?.id ?? "";
+  const projectDraft = projectDrafts[draftId] ?? {};
+  function setProjectDraft(draft: Partial<ProjectRecord>) {
+    setProjectDrafts(all => ({ ...all, [draftId]: draft }));
+  }
 
   const projName = projectDraft.name ?? activeProject?.name ?? "";
   const projIcon = projectDraft.icon ?? activeProject?.icon ?? "";
@@ -228,7 +233,7 @@ export function SettingsModal({
       });
       setProjectStatus({ kind: "ok", text: t("settings.projects.saved") });
       onProjectsUpdated(project);
-      setProjectDraft((draft) => draft === projectDraft ? {} : draft);
+      setProjectDrafts(all => all[draftId] === projectDraft ? { ...all, [draftId]: {} } : all);
     } catch (err) {
       setProjectStatus({
         kind: "err",
@@ -471,7 +476,7 @@ export function SettingsModal({
                               disabled={savingProject}
                               onClick={() => {
                                 if (p.id === editingProjectId) return;
-                                handleResetProject();
+                                setProjectStatus(null);
                                 setEditingProjectId(p.id);
                               }}
                               className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm font-medium transition cursor-pointer ${

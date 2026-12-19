@@ -216,47 +216,13 @@ export function Office2D({
     [occupiedDeskKey],
   );
 
-  // Resident Director presence: show your active main orchestrator (agy/codex/claude/opencode)
-  // seated in Director Office whenever no delegated worker occupies DIRECTOR_SLOT
-  const residentDirector = useMemo(() => {
-    if (hasDelegatedDirector) return null;
-    const preferredOrder = ["agy", "codex", "claude", "opencode"];
-    let chosenProvider =
-      providers.find((p) => p.kind === "cli" && p.available && p.id === "agy") ||
-      preferredOrder
-        .map((id) => providers.find((p) => p.id === id && p.available))
-        .find(Boolean) ||
-      providers.find((p) => p.available);
-
-    // If recent runs show an explicit caller (e.g., Codex or Claude), reflect that orchestrator
-    const recentCaller = runs[0]?.caller_label?.toLowerCase() || "";
-    if (recentCaller) {
-      for (const pid of preferredOrder) {
-        if (recentCaller.includes(pid)) {
-          const match = providers.find((p) => p.id === pid);
-          if (match) {
-            chosenProvider = match;
-            break;
-          }
-        }
-      }
-    }
-
-    const providerId = chosenProvider?.id || "agy";
-    const modelId = chosenProvider?.default_model || "gemini-4-neon-high";
-    const modelLabel = formatModelName(modelId, providerId);
-    const activeWorkers = targetActors.filter(
-      (a) => a.status === "running" || a.status === "starting" || a.status === "meeting",
-    ).length;
-
-    return {
-      id: "__resident_director__",
-      provider: providerId,
-      modelLabel,
-      coordinating: activeWorkers > 0,
-      activeWorkers,
-    };
-  }, [hasDelegatedDirector, providers, runs, targetActors]);
+  // Actual Director sessions are rendered by the floor planner. The idle guide has no model.
+  const hasProvider = providers.some(p => p.available);
+  const residentDirector = useMemo(() => hasDelegatedDirector ? null : {
+    id: "__resident_director__",
+    provider: "guide",
+    modelLabel: hasProvider ? t("office.director.statusAvailable") : t("office.director.offline"),
+  }, [hasDelegatedDirector, hasProvider, t]);
 
   // Collision-free deterministic appearances across all visible characters in the office
   // so no two on-screen agents share hair style, top color, or non-none accessory,
@@ -469,6 +435,20 @@ export function Office2D({
 
   return (
     <div className="space-y-4">
+      {!hasProvider && (
+        <div className="ui-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
+          <p className="text-sm text-[var(--ui-text-secondary)]">{t("office.noProviders")}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <a href="?demo=1" className="ui-btn-secondary inline-flex rounded-lg px-3 py-2 text-sm">
+              {t("office.tryDemo")}
+            </a>
+            <button type="button" onClick={() => onNavigateTab("roster")}
+              className="ui-btn-primary inline-flex rounded-lg px-3 py-2 text-sm">
+              {t("office.setup")}
+            </button>
+          </div>
+        </div>
+      )}
       {/* Compact single-row Office Floor Switcher */}
       <div className="ui-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -666,7 +646,7 @@ export function Office2D({
                     walking={false}
                     stepPhase={0}
                     facing="right"
-                    working={residentDirector.coordinating}
+                    working={false}
                     inLounge={false}
                     isError={false}
                     isMeeting={false}
@@ -916,7 +896,7 @@ export function Office2D({
                 >
                   {isHovered && (
                     <div
-                      className="absolute left-0 top-11 w-80 rounded-xl border-2 bg-[#14161b]/98 p-3.5 text-left shadow-2xl"
+                      className="absolute -left-12 top-11 w-[min(20rem,calc(100vw-8rem))] sm:left-0 rounded-xl border-2 bg-[#14161b]/98 p-3.5 text-left shadow-2xl"
                       style={{ borderColor: dirTheme.accent }}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -927,29 +907,13 @@ export function Office2D({
                           className="rounded px-2 py-0.5 font-mono text-xs font-bold text-neutral-950 whitespace-nowrap"
                           style={{ backgroundColor: dirTheme.accent }}
                         >
-                          {formatProviderShortLabel(residentDirector.provider, lang)}
+                          {residentDirector.modelLabel}
                         </span>
-                      </div>
-                      <div className="mt-1 font-mono text-xs font-semibold text-neutral-300">
-                        {residentDirector.modelLabel}
                       </div>
                       <p className="mt-2 text-xs leading-relaxed text-neutral-200">
-                        {residentDirector.coordinating
-                          ? residentDirector.activeWorkers === 1
-                            ? t("office.director.coordinatingOne", {
-                                count: residentDirector.activeWorkers,
-                              })
-                            : t("office.director.coordinatingMany", {
-                                count: residentDirector.activeWorkers,
-                              })
-                          : t("office.director.idle")}
+                        {t("office.director.idle")}
                       </p>
-                      <div className="mt-2.5 flex items-center justify-between text-xs text-neutral-400">
-                        <span className="font-mono text-emerald-300">
-                          {residentDirector.coordinating
-                            ? t("office.director.statusCoordinating")
-                            : t("office.director.statusAvailable")}
-                        </span>
+                      <div className="mt-2.5 flex items-center justify-end text-xs">
                         <span className="font-semibold text-teal-300">
                           {t("office.director.clickKanban")}
                         </span>
@@ -972,7 +936,7 @@ export function Office2D({
                       className="text-center font-mono text-[9px] font-semibold tracking-tight leading-[1.15]"
                       style={{ color: dirTheme.accent }}
                     >
-                      {dirTheme.badge} · {residentDirector.modelLabel}
+                      {residentDirector.modelLabel}
                     </span>
                   </button>
                 </div>
@@ -1086,21 +1050,23 @@ export function Office2D({
       </div>
 
       {/* Inline Director Quick Dispatch Bar below the 8-room SVG stage (outside overflow-x-auto, never sticky z-40) */}
-      <DirectorQuickBar
-        projects={projects}
-        providers={providers}
-        runs={runs}
-        allRuns={allRuns}
-        selectedProjectId={selectedProjectId}
-        onOpenRunById={onOpenRunById}
-        onInspectDiff={onInspectDiff}
-        onOpenAdvanced={onHirePreset}
-        onRefresh={() => onRefresh?.()}
-        className="mx-auto max-w-[1540px]"
-      />
+      {hasProvider && (
+        <DirectorQuickBar
+          projects={projects}
+          providers={providers}
+          runs={runs}
+          allRuns={allRuns}
+          selectedProjectId={selectedProjectId}
+          onOpenRunById={onOpenRunById}
+          onInspectDiff={onInspectDiff}
+          onOpenAdvanced={onHirePreset}
+          onRefresh={() => onRefresh?.()}
+          className="mx-auto max-w-[1540px]"
+        />
+      )}
 
       {/* Non-blocking studio welcome bar below the 8-room stage when no active runs exist yet */}
-      {targetActors.length === 0 && (
+      {hasProvider && targetActors.length === 0 && (
         <div className="ui-card mx-auto flex max-w-[1540px] flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3.5">
           <div className="flex items-center gap-3 min-w-0">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl tone-accent">

@@ -881,6 +881,113 @@ class HubDB:
 
     # --- Runs ---
 
+    @staticmethod
+    def _insert_run_in_conn(
+        conn: sqlite3.Connection, fields: dict[str, Any], supersedes_run_id: str | None,
+        *, external: bool = False,
+    ) -> None:
+        """Validate and claim a replacement in the same write transaction as its insertion."""
+        run_id = fields["id"]
+        project_id = fields["project_id"]
+        now = fields["updated_at"]
+        target_sup_row = None
+        if supersedes_run_id:
+            target_sup_row = conn.execute(
+                "SELECT * FROM runs WHERE id = ?",
+                (supersedes_run_id,),
+            ).fetchone()
+            if not target_sup_row:
+                raise ValueError(f"Run '{supersedes_run_id}' does not exist to supersede.")
+            if target_sup_row["project_id"] != project_id:
+                raise ValueError(
+                    f"Run '{supersedes_run_id}' belongs to another project and cannot be superseded here."
+                )
+            if (
+                external
+                and target_sup_row["origin"] == "delegated"
+                and target_sup_row["status"] in ACTIVE_RUN_STATUSES_SET
+            ):
+                raise AdmissionConflictError(
+                    "Cannot replace an active delegated run with external activity. "
+                    f"Stop it with `pm kill {supersedes_run_id}` or use `pm delegate --supersedes {supersedes_run_id}`."
+                )
+            if target_sup_row["status"] == "done":
+                raise AdmissionConflictError(
+                    f"Run '{supersedes_run_id}' already finished in 'done'; no need to supersede it."
+                )
+            if target_sup_row["resolution_status"] in FINAL_RESOLUTION_STATUSES:
+                sub_id = target_sup_row["superseded_by_run_id"]
+                hint = f" (substitute: {sub_id})" if sub_id else ""
+                raise AdmissionConflictError(
+                    f"Run '{supersedes_run_id}' was already closed as '{target_sup_row['resolution_status']}'{hint}."
+                )
+            existing_sub = target_sup_row["superseded_by_run_id"]
+            if existing_sub and existing_sub != run_id:
+                es_row = conn.execute("SELECT status FROM runs WHERE id = ?", (existing_sub,)).fetchone()
+                if es_row and es_row["status"] in (ACTIVE_RUN_STATUSES_SET | {"done"}):
+                    raise AdmissionConflictError(
+                        f"Substitute '{existing_sub}' ({es_row['status']}) already exists for '{supersedes_run_id}'."
+                    )
+            concurrent_sub = conn.execute(
+                """
+                SELECT id, status FROM runs
+                WHERE supersedes_run_id = ?
+                  AND id != ?
+                  AND status IN ('queued', 'starting', 'running', 'done')
+                LIMIT 1
+                """,
+                (supersedes_run_id, run_id),
+            ).fetchone()
+            if concurrent_sub:
+                raise AdmissionConflictError(
+                    f"Substitute '{concurrent_sub['id']}' ({concurrent_sub['status']}) already exists for '{supersedes_run_id}'."
+                )
+
+        cols = ", ".join(fields.keys())
+        placeholders = ", ".join("?" for _ in fields)
+        conn.execute(f"INSERT INTO runs ({cols}) VALUES ({placeholders})", tuple(fields.values()))
+
+        if target_sup_row is not None:
+            target_status = str(target_sup_row["status"] or "")
+            note = f"Retry in progress: {run_id}"
+            if target_status in ACTIVE_RUN_STATUSES_SET:
+                kill_reason = f"Automatically stopped because it was superseded by {run_id}"
+                cur = conn.execute(
+                    """
+                    UPDATE runs
+                    SET status = 'killed',
+                        finished_at = COALESCE(finished_at, ?),
+                        error_message = ?,
+                        resolution_status = 'retried',
+                        superseded_by_run_id = ?,
+                        resolution_note = ?,
+                        updated_at = ?,
+                        last_activity_at = ?
+                    WHERE id = ?
+                      AND status IN ('queued', 'starting', 'running')
+                      AND (superseded_by_run_id IS NULL OR superseded_by_run_id = ?)
+                    """,
+                    (now, kill_reason, run_id, note, now, now, supersedes_run_id, run_id),
+                )
+                if cur.rowcount == 0:
+                    raise AdmissionConflictError(
+                        f"Could not claim active run '{supersedes_run_id}' for superseding (status changed concurrently)."
+                    )
+            elif target_status in {"failed", "killed"}:
+                conn.execute(
+                    """
+                    UPDATE runs
+                    SET resolution_status = 'retried',
+                        superseded_by_run_id = ?,
+                        resolution_note = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                      AND status IN ('failed', 'killed')
+                      AND (resolution_status IS NULL OR resolution_status = 'retried')
+                    """,
+                    (run_id, note, now, supersedes_run_id),
+                )
+
     def create_run(self, data: dict[str, Any]) -> dict[str, Any]:
         run_id = data.get("id") or short_id("run_")
         root_run_id = data.get("root_run_id") or run_id
@@ -961,13 +1068,12 @@ class HubDB:
             "owner_pid": data.get("owner_pid"),
             "owner_starttime": data.get("owner_starttime"),
         }
-        cols = ", ".join(fields.keys())
-        placeholders = ", ".join("?" for _ in fields)
         with self.connect() as conn:
-            conn.execute(
-                f"INSERT INTO runs ({cols}) VALUES ({placeholders})",
-                tuple(fields.values()),
-            )
+            external = fields["isolation"] == "external"
+            target = fields["supersedes_run_id"] if external else None
+            if target:
+                conn.execute("BEGIN IMMEDIATE")
+            self._insert_run_in_conn(conn, fields, target, external=external)
             self._bump_revision(conn)
             return self._hydrate_run(fields)
 
@@ -1621,6 +1727,15 @@ class HubDB:
                     f"Anti-loop limit: mission {root_run_id} already reached max_runs_per_tree={max_runs_per_tree}."
                 )
 
+            # A sibling may have spent money or lowered the cap since the preflight check.
+            budget = self._tree_budget_in_conn(conn, root_run_id)
+            caps = (budget["max_budget_usd"], data.get("max_budget_usd"))
+            cap = min((float(c) for c in caps if c is not None and float(c) > 0), default=None)
+            if cap is not None and budget["spent_usd"] >= cap:
+                raise AdmissionConflictError(
+                    f"Maximum mission budget reached (${budget['spent_usd']:.4f} / ${cap:.4f})."
+                )
+
             # 2. Anti-duplicate active task check
             if len(norm_title) >= 6 and role_low:
                 dup_params: list[Any] = [project_id, role_low]
@@ -1769,52 +1884,6 @@ class HubDB:
                             "is writing in the same worktree."
                         )
 
-            # 5. Supersede target check
-            target_sup_row = None
-            if supersedes_run_id:
-                target_sup_row = conn.execute(
-                    "SELECT * FROM runs WHERE id = ?",
-                    (supersedes_run_id,),
-                ).fetchone()
-                if not target_sup_row:
-                    raise ValueError(f"Run '{supersedes_run_id}' does not exist to supersede.")
-                if target_sup_row["project_id"] != project_id:
-                    raise ValueError(
-                        f"Run '{supersedes_run_id}' belongs to another project and cannot be superseded here."
-                    )
-                if target_sup_row["status"] == "done":
-                    raise AdmissionConflictError(
-                        f"Run '{supersedes_run_id}' already finished in 'done'; no need to supersede it."
-                    )
-                if target_sup_row["resolution_status"] in FINAL_RESOLUTION_STATUSES:
-                    sub_id = target_sup_row["superseded_by_run_id"]
-                    hint = f" (substitute: {sub_id})" if sub_id else ""
-                    raise AdmissionConflictError(
-                        f"Run '{supersedes_run_id}' was already closed as '{target_sup_row['resolution_status']}'{hint}."
-                    )
-                existing_sub = target_sup_row["superseded_by_run_id"]
-                if existing_sub and existing_sub != run_id:
-                    es_row = conn.execute("SELECT status FROM runs WHERE id = ?", (existing_sub,)).fetchone()
-                    if es_row and es_row["status"] in (ACTIVE_RUN_STATUSES_SET | {"done"}):
-                        raise AdmissionConflictError(
-                            f"Substitute '{existing_sub}' ({es_row['status']}) already exists for '{supersedes_run_id}'."
-                        )
-                concurrent_sub = conn.execute(
-                    """
-                    SELECT id, status FROM runs
-                    WHERE supersedes_run_id = ?
-                      AND id != ?
-                      AND status IN ('queued', 'starting', 'running', 'done')
-                    LIMIT 1
-                    """,
-                    (supersedes_run_id, run_id),
-                ).fetchone()
-                if concurrent_sub:
-                    raise AdmissionConflictError(
-                        f"Substitute '{concurrent_sub['id']}' ({concurrent_sub['status']}) already exists for '{supersedes_run_id}'."
-                    )
-
-            # 6. Insert successor run row FIRST (atomic with supersede claim when target is already failed/killed)
             fields = {
                 "id": run_id,
                 "project_id": project_id,
@@ -1859,11 +1928,7 @@ class HubDB:
                 "kanban_column": data.get("kanban_column"),
                 "archived_from_office": int(bool(data.get("archived_from_office", False))),
                 "updated_at": now,
-                "max_budget_usd": (
-                    float(data["max_budget_usd"])
-                    if data.get("max_budget_usd") is not None
-                    else None
-                ),
+                "max_budget_usd": cap,
                 "origin": (
                     str(data.get("origin") or "delegated")
                     if str(data.get("origin") or "delegated") in ALLOWED_RUN_ORIGINS
@@ -1887,51 +1952,7 @@ class HubDB:
                 "owner_pid": data.get("owner_pid"),
                 "owner_starttime": data.get("owner_starttime"),
             }
-            cols = ", ".join(fields.keys())
-            placeholders = ", ".join("?" for _ in fields)
-            conn.execute(f"INSERT INTO runs ({cols}) VALUES ({placeholders})", tuple(fields.values()))
-
-            if target_sup_row is not None:
-                target_status = str(target_sup_row["status"] or "")
-                note = f"Retry in progress: {run_id}"
-                if target_status in ACTIVE_RUN_STATUSES_SET:
-                    kill_reason = f"Automatically stopped because it was superseded by {run_id}"
-                    cur = conn.execute(
-                        """
-                        UPDATE runs
-                        SET status = 'killed',
-                            finished_at = COALESCE(finished_at, ?),
-                            error_message = ?,
-                            resolution_status = 'retried',
-                            superseded_by_run_id = ?,
-                            resolution_note = ?,
-                            updated_at = ?,
-                            last_activity_at = ?
-                        WHERE id = ?
-                          AND status IN ('queued', 'starting', 'running')
-                          AND (superseded_by_run_id IS NULL OR superseded_by_run_id = ?)
-                        """,
-                        (now, kill_reason, run_id, note, now, now, supersedes_run_id, run_id),
-                    )
-                    if cur.rowcount == 0:
-                        raise AdmissionConflictError(
-                            f"Could not claim active run '{supersedes_run_id}' for superseding (status changed concurrently)."
-                        )
-                elif target_status in {"failed", "killed"}:
-                    conn.execute(
-                        """
-                        UPDATE runs
-                        SET resolution_status = 'retried',
-                            superseded_by_run_id = ?,
-                            resolution_note = ?,
-                            updated_at = ?
-                        WHERE id = ?
-                          AND status IN ('failed', 'killed')
-                          AND (resolution_status IS NULL OR resolution_status = 'retried')
-                        """,
-                        (run_id, note, now, supersedes_run_id),
-                    )
-
+            self._insert_run_in_conn(conn, fields, supersedes_run_id)
             self._bump_revision(conn)
             return self._hydrate_run(fields)
 
@@ -3012,19 +3033,6 @@ class HubDB:
             depth = 1
 
         clean_supersedes = (supersedes_run_id or "").strip() or None
-        if clean_supersedes:
-            sup_target = self.get_run(clean_supersedes)
-            if not sup_target:
-                raise ValueError(f"Run to supersede does not exist: '{clean_supersedes}'.")
-            if sup_target["project_id"] != proj["id"]:
-                raise ValueError("Cannot supersede a run belonging to another project.")
-            if sup_target["status"] in ACTIVE_RUN_STATUSES_SET:
-                self.claim_run_kill(clean_supersedes, "Automatically stopped because it was superseded by external activity")
-            elif sup_target.get("resolution_status") in FINAL_RESOLUTION_STATUSES:
-                raise ValueError(
-                    f"Run '{clean_supersedes}' was already closed as '{sup_target['resolution_status']}'."
-                )
-
         preview_tag = "Direct Director Activity" if clean_origin == "director" else "Supervised Native Subagent"
         run = self.create_run(
             {
@@ -3053,7 +3061,10 @@ class HubDB:
             }
         )
         if clean_supersedes:
-            self.claim_run_supersede(clean_supersedes, run["id"], strict=False)
+            self.append_event(
+                clean_supersedes, "status", f"Retry launched ({run['id']})",
+                {"retry_run_id": run["id"], "resolution_status": "retried"},
+            )
         event_payload: dict[str, Any] = {"origin": clean_origin, "role_name": raw_role}
         if reclassified_from:
             event_payload["reclassified_from"] = reclassified_from
@@ -3318,25 +3329,26 @@ class HubDB:
         *,
         exclude_run_id: str | None = None,
     ) -> dict[str, Any]:
-        """Compute live spend vs optional max_budget_usd cap for a mission tree."""
-        params: list[Any] = [root_run_id]
-        exclude_clause = ""
-        if exclude_run_id:
-            exclude_clause = " AND id != ?"
-            params.append(exclude_run_id)
+        """Exclude only the current run's spend when merging live metrics, never its cap."""
         with self.connect() as conn:
-            row = conn.execute(
-                f"""
-                SELECT
-                    MIN(CASE WHEN max_budget_usd IS NOT NULL AND max_budget_usd > 0 THEN max_budget_usd END) AS cap,
-                    COALESCE(SUM(CASE WHEN billing_type = 'api' THEN cost_usd ELSE 0.0 END), 0.0) AS api_spend,
-                    COALESCE(SUM(estimated_equivalent_usd), 0.0) AS equiv_spend,
-                    COALESCE(SUM(CASE WHEN billing_type = 'api' THEN cost_usd ELSE estimated_equivalent_usd END), 0.0) AS tracked_spend
-                FROM runs
-                WHERE root_run_id = ?{exclude_clause}
-                """,
-                params,
-            ).fetchone()
+            return self._tree_budget_in_conn(conn, root_run_id, exclude_run_id)
+
+    @staticmethod
+    def _tree_budget_in_conn(
+        conn: sqlite3.Connection, root_run_id: str, exclude_run_id: str | None = None,
+    ) -> dict[str, Any]:
+        row = conn.execute(
+            """
+            SELECT
+                MIN(max_budget_usd) FILTER (WHERE max_budget_usd > 0) AS cap,
+                COALESCE(SUM(cost_usd) FILTER (WHERE billing_type = 'api' AND id IS NOT ?), 0.0) AS api_spend,
+                COALESCE(SUM(estimated_equivalent_usd) FILTER (WHERE id IS NOT ?), 0.0) AS equiv_spend,
+                COALESCE(SUM(CASE WHEN billing_type = 'api' THEN cost_usd ELSE estimated_equivalent_usd END)
+                         FILTER (WHERE id IS NOT ?), 0.0) AS tracked_spend
+            FROM runs WHERE root_run_id = ?
+            """,
+            (exclude_run_id, exclude_run_id, exclude_run_id, root_run_id),
+        ).fetchone()
         cap = float(row["cap"]) if row and row["cap"] is not None else None
         api_spend = round(float(row["api_spend"] or 0.0), 6) if row else 0.0
         equiv_spend = round(float(row["equiv_spend"] or 0.0), 6) if row else 0.0
@@ -3355,7 +3367,7 @@ class HubDB:
         status = "exceeded" if spent >= cap else ("warning" if pct >= 80.0 else "ok")
         return {
             "root_run_id": root_run_id,
-            "max_budget_usd": round(cap, 4),
+            "max_budget_usd": cap,
             "spent_usd": spent,
             "api_spend_usd": api_spend,
             "equiv_spend_usd": equiv_spend,
@@ -3499,6 +3511,9 @@ class HubDB:
                     COALESCE(SUM(r.output_tokens), 0) AS total_output_tokens,
                     COALESCE(SUM(r.cached_tokens), 0) AS total_cached_tokens,
                     COALESCE(SUM(CASE WHEN r.billing_type = 'api' THEN r.cost_usd ELSE 0.0 END), 0.0) AS api_spend_usd,
+                    COALESCE(SUM(r.cost_usd) FILTER (WHERE r.billing_type = 'api' AND r.cost_source = 'reported'), 0.0) AS api_reported_usd,
+                    COALESCE(SUM(r.cost_usd) FILTER (WHERE r.billing_type = 'api' AND r.cost_source = 'estimated_api'), 0.0) AS api_estimated_usd,
+                    COUNT(*) FILTER (WHERE r.billing_type = 'api' AND r.cost_source NOT IN ('reported', 'estimated_api')) AS api_unknown_runs,
                     COALESCE(SUM(CASE WHEN r.billing_type = 'subscription' THEN r.estimated_equivalent_usd ELSE 0.0 END), 0.0) AS subscription_equiv_usd,
                     COALESCE(SUM(r.estimated_equivalent_usd), 0.0) AS total_equivalent_usd,
                     COALESCE(SUM(r.duration_ms), 0) AS total_duration_ms

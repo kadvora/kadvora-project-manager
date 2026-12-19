@@ -1,6 +1,6 @@
-import { resolveStep } from "./dispatch";
-import { normalizeTitleForCollision } from "./directorTriage";
-import { buildResumeThread, isActiveRunStatus } from "./officeLayout";
+import { resolveStep } from "./dispatch.ts";
+import { normalizeTitleForCollision } from "./directorTriage.ts";
+import { buildResumeThread, isActiveRunStatus } from "./officeLayout.ts";
 import type {
   AgentMessage,
   BoardEntry,
@@ -1165,6 +1165,9 @@ function buildUsageSummary(projectId?: string, days = 30, history: UsageHistoryQ
       total_output_tokens: totalOut,
       total_cached_tokens: totalCache,
       api_spend_usd: Number(apiSpend.toFixed(4)),
+      api_reported_usd: scoped.reduce((sum, r) => sum + (r.billing_type === "api" && r.cost_source === "reported" ? r.cost_usd : 0), 0),
+      api_estimated_usd: scoped.reduce((sum, r) => sum + (r.billing_type === "api" && r.cost_source === "estimated_api" ? r.cost_usd : 0), 0),
+      api_unknown_runs: scoped.filter(r => r.billing_type === "api" && !["reported", "estimated_api"].includes(r.cost_source)).length,
       subscription_equiv_usd: Number(subEquiv.toFixed(4)),
       total_equivalent_usd: Number((apiSpend + subEquiv).toFixed(4)),
       total_duration_ms: scoped.reduce((a, r) => a + (r.duration_ms || 90_000), 0),
@@ -1622,14 +1625,10 @@ export const demoApi = {
         );
       }
     }
-    const explicitParent = payload.parent_run_id
-      ? state.runs.find((r) => r.id === payload.parent_run_id)
-      : undefined;
-    const projectDirector = state.runs.find(
-      (r) => r.project_id === project.id && (r.role_name === "director" || r.origin === "director"),
-    );
-    const resolvedParentId = explicitParent?.id ?? (payload.parent_run_id || projectDirector?.id || null);
-    const resolvedRootId = explicitParent?.root_run_id || payload.root_run_id || projectDirector?.root_run_id || id;
+    const previous = state.runs.find(r => r.id === payload.supersedes_run_id);
+    const resolvedParentId = payload.parent_run_id || previous?.parent_run_id || null;
+    const explicitParent = state.runs.find(r => r.id === resolvedParentId);
+    const resolvedRootId = explicitParent?.root_run_id || payload.root_run_id || previous?.root_run_id || id;
     const isolation = prov.kind === "api" ? "readonly" : payload.isolation || "worktree";
     const nowIso = new Date().toISOString();
     const newRun: RunRecord = {
@@ -1640,7 +1639,7 @@ export const demoApi = {
       root_run_id: resolvedRootId,
       parent_run_id: resolvedParentId,
       depth: explicitParent ? explicitParent.depth + 1 : resolvedParentId ? 1 : 0,
-      call_chain: `agy -> ${prov.id}`,
+      call_chain: explicitParent ? `${explicitParent.call_chain} -> ${prov.id}` : prov.id,
       caller_label: payload.caller_label || "Demo Sandbox",
       autonomy_profile: payload.autonomy_profile || project.autonomy_profile,
       max_budget_usd: payload.max_budget_usd ?? null,
@@ -1684,7 +1683,7 @@ export const demoApi = {
     };
 
     if (payload.supersedes_run_id) {
-      const prev = state.runs.find((r) => r.id === payload.supersedes_run_id);
+      const prev = previous;
       if (prev) {
         if (isActiveRunStatus(prev.status)) {
           clearDemoRunTimer(prev.id);

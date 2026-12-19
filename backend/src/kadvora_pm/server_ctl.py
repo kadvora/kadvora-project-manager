@@ -1,4 +1,4 @@
-"""Process lifecycle controller for Kadvora Agent Hub (`pm start`, `pm stop`, `pm restart`, `pm server`)."""
+"""Process lifecycle controller for Kadvora Project Manager (`pm start`, `pm stop`, `pm restart`, `pm server`)."""
 
 from __future__ import annotations
 
@@ -150,7 +150,7 @@ def build_frontend() -> None:
 
 
 def stop_server(port: int = DEFAULT_PORT) -> dict[str, Any]:
-    """Stop any running Kadvora Agent Hub server on `port` cleanly (including Ctrl+Z suspended ones)."""
+    """Stop any running Kadvora Project Manager server on `port` cleanly (including Ctrl+Z suspended ones)."""
     pids = _find_uvicorn_pids(port)
     pid_file = get_pid_file(port)
 
@@ -210,7 +210,7 @@ def start_server(
     build: bool = False,
     reload: bool = False,
 ) -> dict[str, Any]:
-    """Start Kadvora Agent Hub detached in the background (idempotent: restarts cleanly if already running)."""
+    """Start Kadvora Project Manager detached in the background (idempotent: restarts cleanly if already running)."""
     repo = get_repo_root()
     static_index = repo / "backend" / "src" / "kadvora_pm" / "static" / "index.html"
     if build or not static_index.exists():

@@ -7,7 +7,7 @@
 ```mermaid
 flowchart LR
     User["Developer (Terminal / Browser)"] --> Dir["Director CLI\n(agy / codex / claude / opencode)"]
-    Dir -->|"CLI (pm) or MCP (stdio)"| Hub["Kadvora Hub Core\n(runner.py · worktree.py · security.py)"]
+    Dir -->|"CLI (pm) or MCP (stdio)"| Hub["Kadvora Project Manager Core\n(runner.py · worktree.py · security.py)"]
     Hub -->|"Subprocess stream-json"| CLIs["CLI Drivers\n(agy · codex · claude · opencode)"]
     Hub -->|"Async HTTP SSE"| APIs["API Drivers\n(OpenRouter · Lutheos · OpenUncensored · Custom)"]
     CLIs -->|"Worktree mode only"| Git[("Git Branches\nagents/<base>/<role>-<id>")]

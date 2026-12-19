@@ -39,7 +39,7 @@ def append_global_lesson(rule_snippet: str, home_dir: Path | None = None) -> Pat
     snippet = rule_snippet.strip()
     if snippet and snippet not in existing:
         sep = "\n" if existing.endswith("\n") or not existing else "\n"
-        prefix = existing if existing else "# Global Lessons (Kadvora Agent Hub)\n\n"
+        prefix = existing if existing else "# Global Lessons (Kadvora Project Manager)\n\n"
         path.write_text(f"{prefix.rstrip()}{sep}{snippet}\n", encoding="utf-8")
     return path
 

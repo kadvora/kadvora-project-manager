@@ -1,7 +1,7 @@
 ---
 name: kadvora-orchestrator
 description: >-
-  Multi-CLI orchestration protocol for Kadvora Agent Hub (`pm`). Activate when
+  Multi-CLI orchestration protocol for Kadvora Project Manager (`pm`). Activate when
   starting a new project, planning a medium/large feature, delegating subtasks
   to another CLI or isolated API provider (`agy`, `codex`, `claude`, `opencode`,
   `openrouter`, `lutheos`, `openuncensored`, or custom APIs), coordinating

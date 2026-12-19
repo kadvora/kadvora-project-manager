@@ -1,4 +1,4 @@
-"""MCP stdio server exposing Kadvora Agent Hub tools to any MCP-compatible CLI."""
+"""MCP stdio server exposing Kadvora Project Manager tools to any MCP-compatible CLI."""
 
 from __future__ import annotations
 

@@ -71,7 +71,7 @@ for pm_var in $(compgen -e PM_ || true); do
   unset "$pm_var"
 done
 
-echo "[kadvora-pm] Starting Kadvora Agent Hub on http://${HOST}:${PORT}"
+echo "[kadvora-pm] Starting Kadvora Project Manager on http://${HOST}:${PORT}"
 if [[ -n "$RELOAD_FLAG" ]]; then
   exec "${UVICORN_CMD[@]}" kadvora_pm.api:app \
     --host "$HOST" \

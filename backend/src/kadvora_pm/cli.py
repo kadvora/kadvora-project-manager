@@ -1,4 +1,4 @@
-"""Command-line interface (`pm`) for Kadvora Agent Hub."""
+"""Command-line interface (`pm`) for Kadvora Project Manager."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ from .server_ctl import (
 )
 from .sync import sync_all_clis
 
-app = typer.Typer(help="Kadvora Agent Hub — Multi-CLI orchestrator, MCP server, and local dashboard.")
+app = typer.Typer(help="Kadvora Project Manager — Multi-CLI orchestrator, MCP server, and local dashboard.")
 server_app = typer.Typer(help="Local dashboard server lifecycle (start, stop, restart, status, logs).")
 msg_app = typer.Typer(help="Targeted inter-agent messaging within a mission.")
 board_app = typer.Typer(help="Shared mission board for technical agreements and decisions.")
@@ -702,7 +702,7 @@ def start_cmd(
         raise typer.Exit(code=1) from exc
     state = "[green]healthy[/green]" if info["healthy"] else "[yellow]starting[/yellow]"
     console.print(
-        f"[bold green]Kadvora Agent Hub running[/bold green] ({state}) · "
+        f"[bold green]Kadvora Project Manager running[/bold green] ({state}) · "
         f"[bold]{info['url']}[/bold] · PID {info['pid']}"
     )
     console.print(f"[dim]Logs: {info['log_path']} · Stop with: pm stop[/dim]")

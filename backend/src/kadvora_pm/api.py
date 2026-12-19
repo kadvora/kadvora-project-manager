@@ -1,4 +1,4 @@
-"""FastAPI REST + SSE server and SPA static host for the reusable local Kadvora Agent Hub."""
+"""FastAPI REST + SSE server and SPA static host for the reusable local Kadvora Project Manager."""
 
 from __future__ import annotations
 
@@ -1067,9 +1067,13 @@ def create_app(
             existing = agents_md.read_text(encoding="utf-8") if agents_md.exists() else "# AGENTS.md\n"
             snippet = lesson["rule_snippet"].strip()
             if snippet not in existing:
-                section_header = "## Lessons Learned (Kadvora Hub)"
-                legacy_header = "## Lecciones aprendidas (Kadvora Hub)"
-                if section_header in existing or legacy_header in existing:
+                section_header = "## Lessons Learned (Kadvora Project Manager)"
+                known_headers = (
+                    section_header,
+                    "## Lessons Learned (Kadvora Hub)",
+                    "## Lecciones aprendidas (Kadvora Hub)",
+                )
+                if any(header in existing for header in known_headers):
                     new_text = existing.rstrip() + f"\n{snippet}\n"
                 else:
                     new_text = existing.rstrip() + f"\n\n{section_header}\n\n{snippet}\n"

@@ -97,6 +97,8 @@ python3 -m http.server 4378 --bind 127.0.0.1 --directory frontend/dist-demo
 
 Open [the demo](http://127.0.0.1:4378/) and press Ctrl+C in the terminal to stop it. If you already have the dashboard running, open [demo mode](http://127.0.0.1:4310/?demo=1) instead.
 
+The dashboard and demo serve their fonts locally. The bundled Latin subsets of Bricolage Grotesque, Inter and JetBrains Mono have their own [SIL Open Font Licenses](frontend/public/brand/fonts/).
+
 ## Quick start
 
 Use **Linux or WSL2** with Bash, Git, uv, Python 3.14 and Node.js with npm. CI runs on Ubuntu with Node.js 22. The local development pin is Node.js 26. See [runtime support](CONTRIBUTING.md#runtime-support) for details.

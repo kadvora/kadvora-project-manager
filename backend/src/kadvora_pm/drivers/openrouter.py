@@ -24,6 +24,6 @@ class OpenRouterDriver(OpenAICompatDriver):
             default_model=default_model,
             extra_headers={
                 "HTTP-Referer": "http://127.0.0.1:4310",
-                "X-Title": "Kadvora Agent Hub",
+                "X-Title": "Kadvora Project Manager",
             },
         )

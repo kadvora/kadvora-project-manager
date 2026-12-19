@@ -42,17 +42,13 @@ Direct API drivers always use `readonly`. They send the combined prompt to the s
 
 **Do not open a public GitHub issue for security vulnerabilities.**
 
-Please report suspected issues privately through [GitHub Security Advisories](https://github.com/kadvora/kadvora-project-manager/security/advisories/new) with:
+Use [GitHub private vulnerability reporting](https://github.com/kadvora/kadvora-project-manager/security/advisories/new) to contact the maintainers. If the private form is unavailable, you can ask for a private contact channel in a public issue. Keep all details of the suspected vulnerability out of that request.
 
-- Affected component (`backend`, `drivers`, `mcp_server`, `frontend`, or `cli`) and commit SHA
-- Clear reproduction steps or proof of concept
-- Assessed security impact
+Include the affected component and version or commit, steps to reproduce the issue with fictional data, and the impact you observed. Remove credentials, private paths and customer information from any supporting material.
 
-### Response Timeline
+### Response and coordination
 
-- **Acknowledgment:** within 48 hours
-- **Triage & severity assessment:** within 5 business days
-- **Coordinated fix & disclosure:** prioritized by severity, with expedited fixes for command injection, token bypass, path traversal, or secret leakage issues
+Maintainers review reports as availability permits. There are no guaranteed response or resolution times. We prioritize reports by impact and coordinate fixes and disclosure with the reporter through the private channel.
 
 ## Scope
 

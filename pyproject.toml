@@ -1,7 +1,7 @@
 [project]
 name = "kadvora-pm"
 version = "0.1.0"
-description = "Kadvora Agent Hub — Multi-CLI delegation dispatcher, MCP server, usage/cost tracker, and 2D Office / Mission Control web dashboard"
+description = "Kadvora Project Manager — Multi-CLI delegation dispatcher, MCP server, usage/cost tracker, and 2D Office / Mission Control web dashboard"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

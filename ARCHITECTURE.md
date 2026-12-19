@@ -10,11 +10,19 @@ flowchart LR
     Dir -->|"CLI (pm) or MCP (stdio)"| Hub["Kadvora Hub Core\n(runner.py · worktree.py · security.py)"]
     Hub -->|"Subprocess stream-json"| CLIs["CLI Drivers\n(agy · codex · claude · opencode)"]
     Hub -->|"Async HTTP SSE"| APIs["API Drivers\n(OpenRouter · Lutheos · OpenUncensored · Custom)"]
-    CLIs & APIs -->|"Worktrees (.pm-worktrees/)"| Git[("Git Branches\nagents/<base>/<role>-<id>")]
+    CLIs -->|"Worktree mode only"| Git[("Git Branches\nagents/<base>/<role>-<id>")]
+    APIs -->|"Streamed replies and usage"| Hub
     Hub -->|"WAL transactions"| DB[("SQLite WAL\n~/.local/share/kadvora-pm/hub.db")]
-    DB -->|"REST + SSE (/api/events/stream)"| UI["React 19 Dashboard\nhttp://127.0.0.1:4310"]
+    DB -->|"Run state and events"| Web["Local FastAPI server"]
+    Web -->|"REST + SSE (/api/events/stream)"| UI["React 19 Dashboard\nhttp://127.0.0.1:4310"]
     UI -->|"Inspect · Resume · Diff & Merge"| User
 ```
+
+## Execution and permissions
+
+The runner selects a working directory independently of the CLI approval policy. For a new `worktree` run, it checks the Git repository at admission and creates the checkout when a slot opens. A resumed worker reuses its original worktree. An `inplace` worker runs in the project directory.
+
+CLI drivers translate the requested mode and autonomy profile into [provider-specific settings](SECURITY.md#provider-permissions). Direct API drivers force read-only isolation and send the prompt over HTTP. They do not open a local CLI session, create a worktree or read project files on the model's behalf.
 
 ## Module Map
 
@@ -29,17 +37,17 @@ flowchart LR
 | `worktree.py` | Isolated Git worktree creation (`agents/<base-slug>/<role>-<id>`), diff previews with sensitive-file warnings, process- and file-locked merges (`fcntl.flock` + `threading.Lock`), and pre-merge/pre-discard backup refs. |
 | `pricing.py` | Transparent separation between real pay-as-you-go API spend (`cost_usd`) and subscription-equivalent usage estimates (`estimated_equivalent_usd`). |
 | `quotas.py` | Live quota and balance polling for CLI subscriptions and API accounts. |
-| `security.py` | Local token generation (`hub.token`, `0600`), request auth (`X-Kadvora-Token`), short-lived SSE tickets, and child-worker environment scrubbing. |
-| `api.py` | FastAPI REST & SSE server serving the compiled SPA on `127.0.0.1:4310`. |
+| `security.py` | Generates the local token (`hub.token`, `0600`), validates provider settings and filters child environments. |
+| `api.py` | Serves the compiled dashboard, REST API and SSE stream on `127.0.0.1:4310` by default. Checks `X-Kadvora-Token` and issues short-lived stream tickets. |
 | `mcp_server.py` | Model Context Protocol (`stdio`) server exposing delegation, inbox messaging, shared agreements board, Kanban management, failure resolution, and external run visibility. |
 | `cli.py` & `server_ctl.py` | Typer CLI (`pm`) and idempotent background server lifecycle (`start`, `stop`, `restart`, `status`, `logs`). |
-| `sync.py` | Synchronizes global instructions, MCP server registration, and the `kadvora-orchestrator` skill symlink across all detected CLIs. |
+| `sync.py` | Updates managed instruction blocks and skill links. Attempts MCP registration for installed Antigravity and an existing OpenCode config. [Codex and Claude Code use manual registration](README.md#connect-your-coding-tools). |
 
 ### Frontend (`frontend/src/`)
 
 | Module | Responsibility |
 | --- | --- |
-| `App.tsx` & `api.ts` | Root application shell with persistent authenticated SSE stream (never drops state across tabs) and automatic switch to static sandbox mode when `VITE_DEMO_MODE=true`. |
+| `App.tsx` & `api.ts` | Keeps the authenticated SSE connection at the application level. Selects the in-memory demo backend when built with `VITE_DEMO_MODE=true` or opened with `?demo=1`. |
 | `officeLayout.ts` | Pure, unit-tested 8-room floor planner (`Director's Office`, `Meetings`, `Security · SOC`, `Accounting`, `Development`, `QA & Releases`, `HR`, `Café`), strict department routing, sticky seat allocation, and collision-free corridor pathfinding. |
 | `officeData.ts` | Deterministic role-based 16-bit character appearance generator (7 outfits, 6 hairstyles, 5 skin tones, 7 accessories), day/dawn/dusk/night phase resolver, and normalized cache-hit formatting. |
 | `components/OfficePixelArt.tsx` & `Office2D.tsx` | 16-bit SVG studio canvas with animated characters, scale-locked SVG room plaques, real-time meeting wall clock, adaptive day/night windows, warm lamps, and roaming interactive office cat (*Mishi*). |
@@ -59,8 +67,10 @@ flowchart LR
 
 ## Storage & Runtime Files (Outside Git)
 
-All persistent state lives in standard XDG user directories so any number of Git repositories can share one hub cleanly:
+Projects share one local hub by default. Set `KADVORA_PM_CONFIG_DIR` and `KADVORA_PM_DATA_DIR` in the launching environment to override these directories.
 
 - **Config & model catalog:** `~/.config/kadvora-pm/roster.yaml`
 - **Private API keys (`chmod 600`):** `~/.config/kadvora-pm/.env`
 - **Database, auth token & logs:** `~/.local/share/kadvora-pm/hub.db`, `hub.token`, `hub.log`
+
+Git worktrees live under each project's `.pm-worktrees/`. PM also reads a local `.env` in the PM checkout as a fallback. Keep credentials in the user config directory and out of version control.

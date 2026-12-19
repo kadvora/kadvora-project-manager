@@ -51,19 +51,20 @@ So the Kanban Board and 2D Office never stay empty during direct work or native 
 
 ## 4. Autonomy Profiles, Git Branches & Isolation
 - **Per-project autonomy profiles (`get_project_autonomy` / `set_project_autonomy` / `pm project autonomy`):**
-  - `project_autonomous` *(default)*: in `--isolation worktree`, runs tests, linters, and builds inside the worktree sandbox. Antigravity uses `agy --mode auto --sandbox` with `permissions.allow/deny`. Codex uses `codex exec --approve-for-me` for automatic review with workspace write access, including when resuming. Never run `git push --force`, `rm -rf /`, or `sudo`.
-  - `supervised`: edits in `worktree` only (no automatic headless shell commands).
-  - `full_auto`: unattended execution without prompts except irreversible guardrails.
-- **Audits, research, or planning:** `--isolation readonly` (read-only file access, no mutations). The runner automatically injects a read-only no-shell guardrail into headless CLI drivers (`agy`, `codex`, `claude`, `opencode`); still, **never** ask a `readonly` worker to execute shell commands (`bash`, `pytest`, `npm`, etc.) — use `worktree` if a terminal is required.
-- **Parallel code editing:** `--isolation worktree` (default). `pm` automatically creates a sub-branch `agents/<base-branch-slug>/<role>-<id>` inside `.pm-worktrees/<run_id>` from the active branch (e.g. `feature/auth`), **never touching `main` directly**.
+  - `project_autonomous` *(default)*: for editable CLI runs, Antigravity normally uses `agy --mode auto --sandbox` with allow/deny rules. Codex uses `codex exec --approve-for-me` for automatic review, including when resuming. Claude Code uses `dontAsk`. OpenCode uses its client defaults.
+  - `supervised`: workers can still edit files. Shell access and approval behavior depend on the CLI and its local settings.
+  - `full_auto`: may skip provider permission checks and disable sandboxing. Only Antigravity receives PM's explicit command deny rules for autonomous runs. Never run `git push --force`, `rm -rf /`, or `sudo` under any profile.
+- **Direct APIs:** PM forces `readonly` and sends the prompt to the selected endpoint. Include only authorized excerpts. API workers have no local file tools, worktree or resumable CLI session.
+- **Audits, research, or planning:** use `--isolation readonly`. PM requests the CLI's read-only or plan mode and adds a no-shell instruction. Enforcement depends on the client. Never ask a `readonly` worker to modify files or execute shell commands. Use `worktree` for tests and builds.
+- **Parallel code editing:** use `--isolation worktree` for CLI workers. PM creates a branch `agents/<base-branch-slug>/<role>-<id>` inside `.pm-worktrees/<run_id>` from committed history. Keep edits in that checkout and never edit `main` directly. A Git worktree shares the host and repository history.
 - When a worker finishes, inspect its `git_diff_stat` and tests; if verification passes, integrate via `pm merge <run_id>` (or explicitly discard via `pm discard <run_id>`).
 
 ## 5. Inter-Agent Communication, Kanban Board & Loop Prevention
-- Publish shared technical agreements (DB schemas, endpoints, types, Git strategy) on the mission board before launching parallel workers:
+- Publish shared technical agreements (DB schemas, endpoints, types, Git strategy) on the mission board before launching parallel workers. Use the root run ID returned by PM. Delegated workers with `PM_ROOT_RUN_ID` set can omit `--root`.
   ```bash
-  pm board set api_contract "<brief technical agreement>"
+  pm board set api_contract "<brief technical agreement>" --root "<root_run_id>"
   ```
-- For notices or blockers across roles, use `pm msg send --to <parent|all|role> "<message>"` and check `pm msg inbox`.
+- For notices or blockers across roles, use `pm msg send "<message>" --to <parent|all|role> --root <root_run_id>` and check `pm msg inbox --root <root_run_id>`.
 - If a project needs custom Kanban stages (e.g. `Review / QA`, `Security`, `Ready to Merge`), the Director can create them and move tasks dynamically:
   ```bash
   pm kanban add "Review / QA" --subtitle "Cross-check before merge" --color violet

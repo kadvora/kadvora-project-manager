@@ -1,0 +1,29 @@
+name: Feature request
+description: Suggest a change to how you coordinate agents or review their work.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use a fictional project in your example. Keep private prompts, credentials and client details out of the issue.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the workflow and where it gets difficult. Mention any workaround you use today.
+      placeholder: "I review several worktrees each day and need to find the ones waiting longest."
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a good result look like?
+      description: Give one example of how you would know the change works.
+      placeholder: "I can sort pending merges by the time the worker finished."
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: What should stay the same?
+      description: Mention any constraints on permissions, cost, provider support or existing workflows.

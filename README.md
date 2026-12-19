@@ -10,16 +10,15 @@
 
 **Orchestrate all your AI coding CLIs and APIs from one living 2D studio.**
 
-Local-first multi-CLI & multi-API orchestrator, **MCP server**, and visual **2D Pixel Art Office + Kanban dashboard** for **Antigravity (`agy`)**, **Codex**, **Claude Code**, **OpenCode**, **OpenRouter**, **Lutheos**, **OpenUncensored**, and any OpenAI-compatible API — without losing each tool's native power.
+Coordinate **Antigravity (`agy`), Codex, Claude Code and OpenCode** from a local CLI, MCP server or **2D office and Kanban dashboard**. Send prompts directly to OpenRouter, Lutheos, OpenUncensored and other compatible API endpoints.
 
-[![Live Interactive Demo](https://img.shields.io/badge/Live%20Demo-Interactive%20Sandbox-D97706?logo=githubpages&logoColor=white)](https://kadvora.github.io/kadvora-project-manager/)
 [![CI](https://github.com/kadvora/kadvora-project-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/kadvora/kadvora-project-manager/actions/workflows/ci.yml)
 [![Python 3.14](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![React 19](https://img.shields.io/badge/React-19%20%2B%20TypeScript-0284C7?logo=react&logoColor=white)](frontend/package.json)
 [![MCP Ready](https://img.shields.io/badge/MCP-stdio%20Server-0F766E)](backend/src/kadvora_pm/mcp_server.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-1E293B)](LICENSE)
 
-[**Launch Live Interactive Demo →**](https://kadvora.github.io/kadvora-project-manager/)
+[**Try the local demo**](#try-the-local-demo) · [**Start the dashboard**](#quick-start)
 
 </div>
 
@@ -37,17 +36,22 @@ Running parallel AI agents across subscriptions and pay-as-you-go APIs quickly t
 | --- | --- |
 | **Living 2D Pixel Art Office** | 8 dedicated departments (*Director, Meetings, Security SOC, Accounting, Development, QA & Releases, HR, Café*) with diverse 16-bit role-based characters, real-time wall clock, adaptive dawn/day/dusk/night lighting, and an interactive office cat (*Mishi*). |
 | **Multi-CLI + Multi-API Hub** | Coordinates local CLI subscriptions (`agy`, `codex`, `claude`, `opencode`) alongside isolated OpenAI-compatible APIs (**OpenRouter**, **Lutheos**, **OpenUncensored**, or custom endpoints) with separate keys and live model discovery. |
-| **Parallel Dispatch & Diff Gate** | Launch concurrent workers from the **Parallel Quick Dispatch** bar into isolated `.pm-worktrees/` (`agents/<branch>/<role>-<id>`) — never editing `main` directly. Track **Pending Merges**, inspect diffs & sensitive-file warnings, and squash-merge or discard with automatic backup refs. |
+| **Parallel Dispatch & Diff Gate** | Run CLI workers on separate Git branches in `.pm-worktrees/`. Track **Pending Merges**, inspect diffs and sensitive-file warnings, then merge or discard the changes. |
 | **Failure Lifecycle & Anti-Double-Work** | Automatic root-cause triage, Director inbox alerts, `--supersedes` lineage auto-resolution, stall inactivity watchdogs, and hard locks preventing duplicate active tasks or stale runs overwriting completed work. |
 | **Live Quotas, Costs & Cache Tracking** | Separates real API spend from subscription-equivalent value, monitors rolling subscription quotas, and computes normalized cache-hit savings across providers. |
 | **Project Settings, MCP & Lessons** | Customize per-project icons/colors, autonomy profiles, concurrency guardrails, and live **EN / ES** UI language in Settings; coordinate via `pm mcp` and convert post-mortems into reusable project or global rules in 1 click. |
 
-## Security & Isolation Guarantees
+## Before you delegate
 
-- **Localhost-Only & Token Protected:** Dashboard and API bind strictly to `127.0.0.1:4310` with per-user `X-Kadvora-Token` authentication and ephemeral SSE stream tickets.
-- **Zero Secrets in Git:** API keys live outside your repos in `~/.config/kadvora-pm/.env` (`chmod 600`); SQLite state and logs stay in `~/.local/share/kadvora-pm/`.
-- **Strict Read-Only Audits:** `--isolation readonly` automatically enforces read-only CLI flags and injects a headless no-shell guardrail to prevent accidental commands.
-- **Atomic Concurrency Guardrails:** Depth limits, per-tree run caps, exclusive merge locks, and automatic termination of superseded stuck workers prevent runaway loops or conflicting merges.
+The dashboard runs locally. Your chosen CLI or API provider may send prompts and project content to a remote service and incur charges. Keep credentials out of prompts and review the [permissions by provider](SECURITY.md#provider-permissions) before granting write access.
+
+| Task | Choose | What happens |
+| --- | --- | --- |
+| Review or plan | `--isolation readonly` | PM requests the CLI's read-only or planning mode and instructs the agent to avoid shell commands. Enforcement varies by CLI. |
+| Edit code or run tests | `--isolation worktree` | PM starts a CLI worker in a separate checkout from committed Git history. Uncommitted edits stay in the original checkout. Review the diff before merging. |
+| Edit the current checkout | `--isolation inplace` | The worker can change your current files directly. Use only when you intend to share that working directory. |
+
+Direct API providers receive the prompt in read-only mode. Include the relevant excerpts yourself. They have no local file tools or resumable CLI session.
 
 ---
 
@@ -74,50 +78,100 @@ Running parallel AI agents across subscriptions and pay-as-you-go APIs quickly t
 
 </details>
 
-<details>
-<summary><strong>Quick Start</strong> — Install & launch in 60 seconds</summary>
-<br />
+## Try the local demo
 
-Prerequisites: **Python 3.14** (`uv`), **Node.js 22+**, and **Git**.
+Explore the office, Kanban and merge review with fictional data. Use Git, Node.js 22 or 26 with npm, and Python 3 to serve the static files. No API key, agent login or running PM server is required. If you have a clone, start at its root and skip the first two commands.
 
 ```bash
-# 1. Clone and install backend + frontend
-git clone git@github.com:kadvora/kadvora-project-manager.git
+git clone https://github.com/kadvora/kadvora-project-manager.git
 cd kadvora-project-manager
-uv sync
-cd frontend && npm ci && npm run build && cd ..
-
-# 2. Expose the global `pm` command (if ~/.local/bin is in PATH)
-ln -sf "$(pwd)/.venv/bin/pm" ~/.local/bin/pm
-
-# 3. Sync global instructions, `kadvora-orchestrator` skill & MCP server across your CLIs
-pm sync
-
-# 4. Inspect detected CLIs/APIs and start the local dashboard (http://127.0.0.1:4310)
-pm roster
-pm start
+(cd frontend && npm ci && npm run build:demo)
+python3 -m http.server 4378 --bind 127.0.0.1 --directory frontend/dist-demo
 ```
 
-</details>
+Open [the demo](http://127.0.0.1:4378/) and press Ctrl+C in the terminal to stop it. If you already have the dashboard running, open [demo mode](http://127.0.0.1:4310/?demo=1) instead.
+
+## Quick start
+
+Use **Linux or WSL2** with Bash, Git, uv, Python 3.14 and Node.js with npm. CI runs on Ubuntu with Node.js 22. The local development pin is Node.js 26. See [runtime support](CONTRIBUTING.md#runtime-support) for details.
+
+From an existing clone, skip the first two commands and run the rest from the repository root.
+
+```bash
+git clone https://github.com/kadvora/kadvora-project-manager.git
+cd kadvora-project-manager
+uv sync --frozen
+(cd frontend && npm ci && npm run build)
+source .venv/bin/activate
+pm roster
+pm start
+pm server status
+```
+
+Open [the dashboard](http://127.0.0.1:4310/). The virtual environment provides `pm` in this shell. In a new shell, activate it again or call the absolute path to `.venv/bin/pm`. Run `pm stop` to stop the server. To delegate real work, sign in to a supported CLI or configure an API provider below.
+
+## Connect your coding tools
+
+This step is optional. From the PM repository root, preview user-level changes first.
+
+```bash
+pm sync --dry-run
+```
+
+Run `pm sync` only if you want to update the managed instruction blocks and skill links. It can also create or replace a `~/.local/bin/pm` symlink when that directory exists. The preview omits this symlink operation. Check any existing link before syncing.
+
+| Client | MCP registration |
+| --- | --- |
+| Antigravity | When `agy` is installed, sync checks for `kadvora-pm` and attempts to add it if missing. |
+| OpenCode | Sync updates the MCP entry in an existing, valid `~/.config/opencode/opencode.json`. Check the sync output for skipped entries. |
+| Codex and Claude Code | Sync handles instructions and skills. Register the stdio server separately using the commands below. |
+
+Use the block for your client from the PM repository root. Check the list first and skip registration if the correct entry already exists. The absolute path lets the client launch PM from other projects.
+
+**[Codex](https://developers.openai.com/codex/mcp/)**
+
+```bash
+codex mcp list
+codex mcp add kadvora-pm -- "$PWD/.venv/bin/pm" mcp
+```
+
+**[Claude Code](https://code.claude.com/docs/en/mcp)** (user scope)
+
+```bash
+claude mcp list
+claude mcp add --transport stdio --scope user kadvora-pm -- "$PWD/.venv/bin/pm" mcp
+```
+
+Open a new client session and verify that `kadvora-pm` exposes `list_available_providers`. If you move the checkout, update the registered path.
 
 <details>
 <summary><strong>Multi-API Key Setup</strong> — Isolated <code>.env</code> & custom OpenAI-compatible endpoints</summary>
 <br />
 
-Each API provider uses its own environment variable, base URL, and model catalog so models from the same family never collide. Create `~/.config/kadvora-pm/.env` (template in [`.env.example`](.env.example)):
+From the PM repository root, create a private config file from [`.env.example`](.env.example). This preserves an existing file.
 
 ```bash
-mkdir -p ~/.config/kadvora-pm
-cat << 'EOF' > ~/.config/kadvora-pm/.env
-OPENROUTER_API_KEY=sk-or-...
-# Optional: if your standard OpenRouter key cannot read /api/v1/credits
-# OPENROUTER_MANAGEMENT_KEY=sk-or-mgmt-...
+config_dir="${KADVORA_PM_CONFIG_DIR:-$HOME/.config/kadvora-pm}"
+(
+  set -eC
+  umask 077
+  mkdir -p "$config_dir"
+  if [[ -L "$config_dir/.env" || ( -e "$config_dir/.env" && ! -f "$config_dir/.env" ) ]]; then
+    echo "Check the .env path. Expected a regular file." >&2
+    exit 1
+  fi
+  if [ ! -e "$config_dir/.env" ]; then
+    cat .env.example > "$config_dir/.env"
+  fi
+  chmod 600 "$config_dir/.env"
+)
+```
 
-LUTHEOS_API_KEY=lrsk-...
-OPENUNCENSORED_API_KEY=...
-EOF
-chmod 600 ~/.config/kadvora-pm/.env
+If the command succeeds, edit `$config_dir/.env` in your editor. Set only the keys you need, one `NAME=value` per line. Keep the file outside Git. Restart the dashboard after saving and check provider availability.
+
+```bash
 pm restart
+pm roster
 ```
 
 | Provider ID (`--provider`) | Endpoint | Environment Variable | Default Model |
@@ -126,7 +180,7 @@ pm restart
 | `lutheos` | `https://lutheos.com/v1` | `LUTHEOS_API_KEY` | `deepseek-v4.1-flash-abliterated` |
 | `openuncensored` | `https://api.openuncensored.com/v1` | `OPENUNCENSORED_API_KEY` | `deepseek-v4.1-flash-1214-uncensored` |
 
-From the web UI (**Providers → Discover Models** / **+ Add API**) you can refresh live catalogs or register any custom OpenAI-compatible provider in one click.
+These are the bundled defaults. Check `pm roster --json` for current model IDs. In **Providers**, use **Discover Models** to refresh catalogs or **+ Add API** to register a compatible endpoint.
 
 </details>
 
@@ -134,37 +188,39 @@ From the web UI (**Providers → Discover Models** / **+ Add API**) you can refr
 <summary><strong>CLI & Orchestration Reference</strong> — Server control, delegation, worktrees & Kanban</summary>
 <br />
 
-```bash
+Run commands individually from the target project. Replace the angle-bracket placeholders and omit the brackets around optional arguments. Use `pm status --json` to find a task's `id` and its mission's `root_run_id`.
+
+```text
 # Local dashboard server (http://127.0.0.1:4310)
 pm start                     # Start in background (or cleanly restart)
-pm server status             # Show PID, health, URL & log path
+pm server status             # Check PID, health and URL
 pm server logs               # Tail recent hub logs
 pm restart [--build]         # Reload config/.env (and rebuild SPA with --build)
 pm stop                      # Stop cleanly
 
 # Discovery & global sync
 pm roster [--json]
-pm sync
+pm sync --dry-run
 
-# Delegate tasks, retry cleanly & resume sessions with full context/cache
-pm delegate "<prompt>" --provider agy --role backend --isolation worktree
-pm delegate "<prompt>" --provider lutheos --role reviewer --isolation readonly
-pm delegate "<prompt>" --supersedes <failed_run_id> --timeout 360
+# Delegate tasks, replace a failed run or resume a supported CLI session
+pm delegate "<prompt>" --provider agy --model <model_id> --role backend --isolation worktree
+pm delegate "<prompt with excerpts>" --provider openrouter --model <model_id> --role reviewer --isolation readonly
+pm delegate "<prompt>" --provider <provider_id> --model <model_id> --isolation <isolation> --supersedes <failed_run_id> --timeout 360
 pm resume <run_id> "<follow-up instruction>"
 
 # Inspection, recovery, worktrees & post-mortems
-pm status [run_id]
+pm status [run_id] [--json]
 pm kill <run_id> --reason "Superseded by updated approach"
 pm resolve <failed_run_id> --resolution dismissed --note "Covered in main"
 pm postmortem <run_id> --save-lesson
-pm merge <run_id> [--squash]
+pm merge <run_id> [--squash] [--keep-worktree]
 pm discard <run_id>
 
 # Shared technical agreements, messaging & dynamic Kanban
-pm board set api_contract "POST /v2/webhooks requires HMAC signature"
-pm board get
-pm msg send "Contract ready on board" --to all
-pm msg inbox
+pm board set api_contract "POST /v2/webhooks requires HMAC signature" --root <root_run_id>
+pm board get --root <root_run_id>
+pm msg send "Contract ready on board" --to all --root <root_run_id>
+pm msg inbox --root <root_run_id>
 pm kanban list
 pm kanban add "QA Gate" --subtitle "Cross-review" --color cyan
 pm kanban move <run_id> qa_gate
@@ -173,6 +229,10 @@ pm kanban move <run_id> qa_gate
 pm usage --days 30
 pm mcp
 ```
+
+Delegated workers inherit `PM_ROOT_RUN_ID` and can omit `--root`. In a standalone terminal, supply it for board operations and sending messages. Without a mission filter, the inbox can include other missions.
+
+Review changes before merging or discarding. By default, a successful merge attempts to remove the worktree and temporary branch. Use `--keep-worktree` to retain them. Replacing an active task with `--supersedes` stops it.
 
 </details>
 

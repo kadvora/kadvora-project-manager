@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a problem with a task, the dashboard, the CLI or an integration.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a suspected security issue, follow the [private reporting instructions](https://github.com/kadvora/kadvora-project-manager/blob/main/SECURITY.md#reporting-a-vulnerability).
+        Use fictional data. Remove keys, tokens, private paths, prompts and customer information from any examples.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did the problem appear?
+      options:
+        - Dashboard or 2D office
+        - Kanban, inspector or event stream
+        - CLI or MCP
+        - Delegation, queue or resume
+        - Git worktrees or merge review
+        - Providers, costs or quotas
+        - Static demo
+        - Setup or startup
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the PM release or commit, operating system and relevant client or browser version.
+      placeholder: "Example — main at abc1234, Ubuntu on WSL2, Chromium"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce this?
+      description: List the steps and mention whether you used the local dashboard or the demo. For delegated tasks, include the provider, isolation mode and autonomy profile if known.
+      placeholder: |
+        1. Open the task board in the demo.
+        2. Turn on the pending merge filter.
+        3. Switch to the tree view.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what did you expect?
+      description: Include a short redacted error message or screenshot if it helps. Never attach a database, a configuration file or a complete session log.
+    validations:
+      required: true

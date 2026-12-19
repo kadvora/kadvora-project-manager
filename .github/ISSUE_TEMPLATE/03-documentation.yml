@@ -1,0 +1,23 @@
+name: Documentation feedback
+description: Flag a broken example, missing step or unclear explanation.
+labels: ["documentation"]
+body:
+  - type: input
+    id: location
+    attributes:
+      label: Which page or section?
+      placeholder: "README — Connect your coding tools"
+    validations:
+      required: true
+  - type: textarea
+    id: confusion
+    attributes:
+      label: Where did you get stuck?
+      description: Tell us what you tried and what you expected. Redact personal paths, credentials and private project details.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested correction
+      description: A sentence, corrected command or link is enough.

@@ -1,22 +1,42 @@
 # Security Policy
 
-Kadvora Project Manager (`pm`) is a local-first AI agent orchestrator designed to run strictly on your workstation (`127.0.0.1`) while keeping credentials, project repositories, and provider sessions isolated.
+Kadvora Project Manager (`pm`) runs the dashboard and job coordinator on your workstation. Use a trusted machine and treat each connected CLI, MCP client and API endpoint as a party that can receive project data.
 
 ## Supported Versions
 
 | Component | Supported Versions | Runtime |
 | --- | --- | --- |
-| `kadvora-pm` Backend, CLI & MCP Server | `0.1.x` (`main`) | Python `3.14` (`uv`) |
-| `kadvora-pm-frontend` Web Dashboard & Live Demo | `0.1.x` (`main`) | Node.js `22+`, React `19` |
+| Backend, CLI and MCP server | `0.1.x` (`main`) | Linux or WSL2, Python 3.14 with uv |
+| Dashboard and static demo | `0.1.x` (`main`) | React 19, Node.js 22 in CI and 26 for local development |
 
-## Security Architecture & Guarantees
+See [runtime support](CONTRIBUTING.md#runtime-support) for the distinction between package metadata and tested versions.
 
-- **Localhost-Only Binding & Token Auth:** The web dashboard and REST API bind strictly to `127.0.0.1:4310`, require an auto-generated per-user token (`X-Kadvora-Token` from `~/.local/share/kadvora-pm/hub.token`, `chmod 600`), and issue short-lived single-use tickets for SSE streams.
-- **Credentials Never Touch Your Repositories:** API keys live outside any Git workspace in `~/.config/kadvora-pm/.env` (`chmod 600`). Delegated child workers never inherit `KADVORA_PM_TOKEN` and cannot escalate project autonomy via MCP.
-- **Git Worktree Isolation:** Code-writing workers (`--isolation worktree`) always branch into `.pm-worktrees/<run-id>` on `agents/<base-branch>/<role>-<id>` sub-branches and never edit `main` directly. Merges and discards create automatic backup Git refs (`refs/kadvora-backup/...`).
-- **Read-Only Headless Guardrails:** Read-only audits (`--isolation readonly` / `plan`) automatically enforce non-interactive read-only CLI flags and prepend an explicit no-shell guardrail.
-- **Anti-Loop & Anti-Double-Execution:** Strict depth limits, per-tree run caps, stall inactivity watchdogs, atomic SQLite state transitions, and exclusive merge locks prevent runaway loops or concurrent edits overwriting completed work.
-- **Hard Command Denylist:** Even in autonomous worktree profiles, irreversible shell commands (`git push --force`, `rm -rf /`, `sudo`, `mkfs`, `dd`) are explicitly denied.
+## Local access and data
+
+- Keep the dashboard on the default `127.0.0.1:4310` interface. Anyone able to load the local dashboard can act through it. Avoid public tunnels, port forwarding and shared access.
+- The dashboard sends `X-Kadvora-Token` on protected API requests. The health endpoint is public. The event stream also accepts short-lived tickets. Treat tokens, tickets and stream URLs as private.
+- By default, PM stores its generated token in `~/.local/share/kadvora-pm/hub.token` with mode `0600`. Keep provider keys in `~/.config/kadvora-pm/.env` with the same permissions. PM filters known credentials from child environments and passes provider-specific keys where needed.
+- Prompts, results, commands and diffs can contain sensitive content. Review the local database, logs, screenshots and diagnostic output before sharing them. Redact secrets and personal information.
+- Register the stdio server only with clients you trust. Its tools can delegate work, update project state and consume provider quota. Review the changes proposed by `pm sync --dry-run` and the [sync notes](README.md#connect-your-coding-tools) before changing user-level configuration.
+
+## Provider permissions
+
+Choose **where work runs** with `--isolation`. A `worktree` gives a CLI worker a separate checkout and branch. It shares Git history and runs on the same host. An `inplace` worker uses your current checkout. Review diffs and warnings before merging or discarding work.
+
+Choose **how a CLI handles approvals** with `--autonomy`. For `readonly` or `--mode plan`, PM sends a no-shell instruction and requests the provider's planning or read-only mode. These settings take priority over write profiles. Actual tool access depends on the installed client, its configuration and host permissions.
+
+The table describes what [PM's drivers](backend/src/kadvora_pm/drivers/) request with their default sandbox settings. Each column after the first two describes an editable run.
+
+| Provider | Read-only or plan | `supervised` | `project_autonomous` (default) | `full_auto` |
+| --- | --- | --- | --- | --- |
+| Antigravity | Plan with shell and MCP tools denied | Sandbox with MCP tools denied | Sandbox with shell commands allowed except configured denials, MCP tools denied | Skip permission prompts and pass command deny rules |
+| Codex | Read-only sandbox | Workspace-write sandbox | Automatic approval review via `--approve-for-me` | Bypass approvals and sandbox |
+| Claude Code | Plan | `acceptEdits` | `dontAsk` | Skip permission checks |
+| OpenCode | Plan agent | Client defaults | Client defaults | Client defaults |
+
+Use the least access the task needs. Only Antigravity receives PM's explicit command deny rules for autonomous runs. A supervised worker can still edit files. **Avoid `full_auto` for untrusted code or prompts.** Use a separate, restricted environment when you need stronger isolation from the host.
+
+Direct API drivers always use `readonly`. They send the prompt to the selected endpoint without a local worktree or shell. Share only the excerpts the provider needs.
 
 ## Reporting a Vulnerability
 

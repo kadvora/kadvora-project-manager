@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <title>Kadvora Project Manager — GitHub social preview</title>
+  <link rel="stylesheet" href="../frontend/public/brand/kadvora-tokens.css">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@700&amp;family=Inter:wght@500&amp;display=swap">
+  <style>
+    /* Fixed artwork for the repository's 2:1 sharing card. */
+    body {
+      margin: 0;
+      width: 1280px;
+      height: 640px;
+      position: relative;
+      overflow: hidden;
+      background: var(--kadvora-graphite-deep);
+      color: var(--kadvora-ivory);
+      font: 700 42px/1 var(--kadvora-font-display);
+      letter-spacing: -0.02em;
+    }
+    main {
+      position: absolute;
+      inset: 0 auto 0 76px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-left: -8px;
+    }
+    h1 {
+      margin: 48px 0 36px;
+      font-size: 112px;
+      line-height: 0.9;
+      letter-spacing: -0.02em;
+    }
+    p {
+      margin: 0;
+      font: 500 28px/1.45 var(--kadvora-font-sans);
+      letter-spacing: -0.02em;
+      color: var(--kadvora-ivory);
+    }
+    aside {
+      position: absolute;
+      inset: 0 0 0 680px;
+      overflow: hidden;
+      background: var(--kadvora-graphite);
+    }
+    aside img { position: absolute; top: -199px; left: -39px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header><img src="assets/kadvora-mark-dark.svg" width="64" height="64" alt="">Kadvora</header>
+    <h1>Project<br>Manager</h1>
+    <p>Run coding agents in parallel.<br>Review their changes locally.</p>
+  </main>
+  <aside><img src="assets/office-day.png" alt="The pixel art office with coding agents at their desks"></aside>
+</body>
+</html>

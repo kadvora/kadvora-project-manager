@@ -18,7 +18,7 @@ Coordinate **Antigravity (`agy`), Codex, Claude Code and OpenCode** from a local
 [![MCP Ready](https://img.shields.io/badge/MCP-stdio%20Server-0F766E)](backend/src/kadvora_pm/mcp_server.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-1E293B)](LICENSE)
 
-[**Try the local demo**](#try-the-local-demo) · [**Start the dashboard**](#quick-start)
+[**Try the live demo**](https://kadvora.github.io/kadvora-project-manager/) · [**Run the demo locally**](#try-the-local-demo) · [**Start the dashboard**](#quick-start)
 
 </div>
 

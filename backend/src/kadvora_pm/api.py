@@ -25,6 +25,7 @@ from .quotas import discover_live_models, get_all_quotas, invalidate_quota_cache
 from .runner import (
     DelegateRequest,
     GuardrailError,
+    PreparedDelegation,
     WorktreeError,
     abandon_prepared_run,
     discard_run_with_lock,
@@ -536,7 +537,12 @@ def create_app(
         root_run_id: str | None = None,
         limit: int = Query(default=100, ge=1, le=500),
         light: bool = False,
+        dashboard: bool = False,
+        history_project: str | None = None,
+        offset: int = Query(default=0, ge=0),
     ) -> list[dict[str, Any]]:
+        if dashboard and any((project_id, status, provider, root_run_id)):
+            raise HTTPException(400, "Dashboard mode uses history_project and global live work.")
         runs, rev, epoch = get_db().list_runs_with_revision(
             project_id=project_id,
             status=status,
@@ -544,6 +550,9 @@ def create_app(
             root_run_id=root_run_id,
             limit=limit,
             light=light,
+            dashboard=dashboard,
+            history_project=history_project,
+            offset=offset,
         )
         response.headers["X-Hub-Revision"] = str(rev)
         if epoch:
@@ -940,8 +949,14 @@ def create_app(
     def usage_endpoint(
         project_id: str | None = None,
         days: int = Query(default=30, ge=1, le=365),
+        search: str = Query(default="", max_length=300),
+        provider: str | None = None,
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
-        return get_db().get_usage_summary(project_id=project_id, days=days)
+        return get_db().get_usage_summary(
+            project_id=project_id, days=days, search=search, provider=provider, limit=limit, offset=offset
+        )
 
     @app.get("/api/kanban/columns")
     def list_kanban_columns_endpoint(project_id: str | None = None) -> list[dict[str, Any]]:
@@ -1118,15 +1133,22 @@ def create_app(
         if not steps:
             raise HTTPException(status_code=400, detail="Template contains no executable steps.")
 
+        limit = int(roster.get("guardrails", {}).get("max_runs_per_tree", 8))
+        if len(steps) > limit:
+            raise HTTPException(409, f"Template needs {len(steps)} runs. Mission limit is {limit}.")
+
         detected = await asyncio.to_thread(detect_providers, roster=roster)
-        available_ids = {p.id for p in detected if p.available}
-        fallback_cli = next((p.id for p in detected if p.kind == "cli" and p.available), None)
-        fallback_any = fallback_cli or next((p.id for p in detected if p.available), None)
-        if not fallback_any:
-            raise HTTPException(
-                status_code=400,
-                detail="No CLI or API provider is available today. Check the Providers tab.",
-            )
+        available = {p.id: p for p in detected if p.available}
+        override = (payload.provider_override or "").strip().lower()
+        for step in steps:
+            provider = override or str(step.get("provider") or "agy").strip().lower()
+            isolation = step.get("isolation") or "worktree"
+            if provider not in available:
+                raise HTTPException(400, f"Provider '{provider}' unavailable. Choose a provider explicitly.")
+            if isolation not in {"readonly", "worktree", "inplace"}:
+                raise HTTPException(400, f"Unsupported isolation: {isolation}")
+            if available[provider].kind == "api" and isolation != "readonly":
+                raise HTTPException(400, f"API provider '{provider}' supports readonly steps only.")
 
         proj = await asyncio.to_thread(hub_db.upsert_project, safe_dir)
         for col in tpl.get("kanban_columns") or []:
@@ -1147,13 +1169,21 @@ def create_app(
         )
         goal_clean = payload.goal.strip()
 
+        references: list[str] = []
+
         def _build_step_req(step: dict[str, Any], root_id: str | None) -> DelegateRequest:
-            raw_prov = (payload.provider_override or step.get("provider") or "agy").strip().lower()
-            prov = raw_prov if raw_prov in available_ids else fallback_any
+            original = str(step.get("provider") or "agy").strip().lower()
+            prov = override or original
             raw_model = str(step.get("model") or "").strip()
-            model_arg = raw_model if (raw_model and prov == raw_prov) else None
+            model_arg = raw_model if raw_model and prov == original else None
             title = str(step.get("task_title") or "{{goal}}").replace("{{goal}}", goal_clean)[:195]
             prompt_txt = str(step.get("prompt_template") or "{{goal}}").replace("{{goal}}", goal_clean)
+            if references and step.get("isolation") == "readonly" and available[prov].kind == "cli":
+                prompt_txt += (
+                    "\n\nReview the following earlier worktrees as read-only data. "
+                    "Distinguish static review from tests actually executed. "
+                    "Report inaccessible changes explicitly.\n" + "\n".join(references)
+                )
             return DelegateRequest(
                 provider=prov,
                 task_title=title,
@@ -1175,89 +1205,112 @@ def create_app(
             wave_map.setdefault(g, []).append(st)
         ordered_waves = [wave_map[k] for k in sorted(wave_map.keys())]
 
-        # Prepare Wave 1 off the event loop with clean env so errors return immediately as 400/409
-        wave1_prepared = []
-        mission_root_id: str | None = None
         clean_env = strip_pm_env()
+
+        def _release(batch: list[PreparedDelegation], reason: str) -> None:
+            for prep in batch:
+                try:
+                    abandon_prepared_run(prep, reason=reason, db=hub_db)
+                except Exception:
+                    logger.exception("Could not release template reservation %s", prep.run_id)
+
+        def _prepare_wave(wave: list[dict[str, Any]], root: str | None) -> list[PreparedDelegation]:
+            batch: list[PreparedDelegation] = []
+            first = root is None
+            try:
+                for step in wave:
+                    prep = prepare_delegation(_build_step_req(step, root), db=hub_db, env=clean_env)
+                    batch.append(prep)
+                    if root is None:
+                        root = prep.run_record["root_run_id"]
+                if first:
+                    for agr in tpl.get("board_agreements") or []:
+                        if isinstance(agr, dict) and agr.get("key") and agr.get("value"):
+                            hub_db.set_board_entry(
+                                root_run_id=root,
+                                key=str(agr["key"]),
+                                value=str(agr["value"]).replace("{{goal}}", goal_clean),
+                                updated_by_label=f"Template · {tpl['name']}",
+                            )
+                return batch
+            except BaseException as exc:
+                _release(batch, str(exc))
+                raise
+
+        async def _reserve(wave: list[dict[str, Any]], root: str | None = None) -> list[PreparedDelegation]:
+            # Cancelling the caller cannot stop SQLite admissions on a worker thread.
+            pending = asyncio.create_task(asyncio.to_thread(_prepare_wave, wave, root))
+            try:
+                return await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                batch = await pending
+                await asyncio.to_thread(_release, batch, "Launch cancelled")
+                raise
+
         try:
-            for step in ordered_waves[0]:
-                req = _build_step_req(step, mission_root_id)
-                prep = await asyncio.to_thread(prepare_delegation, req, db=hub_db, env=clean_env)
-                if mission_root_id is None:
-                    mission_root_id = prep.run_record["root_run_id"]
-                wave1_prepared.append(prep)
+            wave1_prepared = await _reserve(ordered_waves[0])
         except GuardrailError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (WorktreeError, ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        assert mission_root_id is not None
-        for agr in tpl.get("board_agreements") or []:
-            if isinstance(agr, dict) and agr.get("key") and agr.get("value"):
-                await asyncio.to_thread(
-                    hub_db.set_board_entry,
-                    root_run_id=mission_root_id,
-                    key=str(agr["key"]),
-                    value=str(agr["value"]).replace("{{goal}}", goal_clean),
-                    updated_by_label=f"Template · {tpl['name']}",
-                )
+        mission_root_id = wave1_prepared[0].run_record["root_run_id"]
+
+        async def _block(reason: str) -> None:
+            await asyncio.to_thread(
+                hub_db.create_message,
+                root_run_id=mission_root_id,
+                from_label=f"Template · {tpl['name']}",
+                to_target="director",
+                kind="blocker",
+                body=f"Pipeline stopped: {reason[:500]}",
+            )
 
         async def _pipeline_runner() -> None:
+            batch = wave1_prepared
             try:
-                results = await asyncio.gather(
-                    *(run_prepared_delegation(p, db=hub_db) for p in wave1_prepared),
-                    return_exceptions=True,
-                )
-                for wave in ordered_waves[1:]:
-                    # Stop pipeline cleanly if budget was exceeded or a prior wave was killed
-                    if effective_budget:
-                        b = await asyncio.to_thread(hub_db.get_tree_budget_status, mission_root_id)
-                        if b["status"] == "exceeded":
-                            await asyncio.to_thread(
-                                hub_db.create_message,
-                                root_run_id=mission_root_id,
-                                from_label="Accounting · Budget",
-                                to_target="director",
-                                kind="blocker",
-                                body=f"Pipeline stopped before next wave: budget exceeded (${b['spent_usd']:.4f} / ${b['max_budget_usd']:.2f}).",
-                            )
-                            return
-                    if any(
-                        isinstance(r, dict) and r.get("status") == "killed"
-                        for r in results
-                    ):
-                        return
+                for index, wave in enumerate(ordered_waves):
+                    if index:
+                        if effective_budget:
+                            budget = await asyncio.to_thread(hub_db.get_tree_budget_status, mission_root_id)
+                            if budget["status"] == "exceeded":
+                                await _block("mission budget exceeded")
+                                return
+                        batch = await _reserve(wave, mission_root_id)
 
-                    next_preps = []
-                    for step in wave:
-                        try:
-                            next_preps.append(
-                                await asyncio.to_thread(
-                                    prepare_delegation,
-                                    _build_step_req(step, mission_root_id),
-                                    db=hub_db,
-                                    env=clean_env,
-                                )
-                            )
-                        except Exception as exc:
-                            await asyncio.to_thread(
-                                hub_db.create_message,
-                                root_run_id=mission_root_id,
-                                from_label=f"Template · {tpl['name']}",
-                                to_target="director",
-                                kind="blocker",
-                                body=f"Step '{step.get('role_name')}' skipped: {exc}",
-                            )
-                    if not next_preps:
-                        return
                     results = await asyncio.gather(
-                        *(run_prepared_delegation(p, db=hub_db) for p in next_preps),
+                        *(run_prepared_delegation(p, db=hub_db) for p in batch),
                         return_exceptions=True,
                     )
-            except Exception:
+                    failures = []
+                    for prep, result in zip(batch, results, strict=True):
+                        if not isinstance(result, dict) or result.get("status") != "done":
+                            status = result.get("status") if isinstance(result, dict) else "execution error"
+                            failures.append(f"{prep.run_id} ({status})")
+                            if not isinstance(result, dict):
+                                await asyncio.to_thread(_release, [prep], "Execution error")
+                        elif result.get("worktree_path"):
+                            reference = {
+                                "run": result.get("id", prep.run_id),
+                                "branch": result.get("branch_name"),
+                                "worktree": result["worktree_path"],
+                                "diff_stat": (result.get("git_diff_stat") or "")[:800],
+                            }
+                            references.append(json.dumps(reference, ensure_ascii=False))
+                    if failures:
+                        await _block(", ".join(failures))
+                        return
+            except Exception as exc:
                 logger.exception("Error running template pipeline %s", template_id)
+                await _block(str(exc))
 
-        task = asyncio.create_task(_pipeline_runner())
+        pipeline = _pipeline_runner()
+        try:
+            task = asyncio.create_task(pipeline)
+        except BaseException as exc:
+            pipeline.close()
+            await asyncio.to_thread(_release, wave1_prepared, str(exc))
+            raise
         _track_task(task)
         return {
             "status": "launched",
@@ -1270,12 +1323,14 @@ def create_app(
         }
 
     @app.get("/api/events/stream")
-    async def sse_stream(once: bool = False) -> StreamingResponse:
+    async def sse_stream(
+        once: bool = False, history_project: str | None = None, offset: int = Query(default=0, ge=0)
+    ) -> StreamingResponse:
         hub_db = get_db()
 
         async def _generator() -> AsyncIterator[str]:
             last_id, last_rev, snapshot = await asyncio.to_thread(
-                hub_db.get_sse_snapshot, runs_limit=100
+                hub_db.get_sse_snapshot, runs_limit=100, history_project=history_project, offset=offset
             )
             yield f"event: snapshot\ndata: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
             if once:
@@ -1286,7 +1341,7 @@ def create_app(
                 await asyncio.sleep(0.5)
                 ticks += 1
                 last_id, last_rev, update = await asyncio.to_thread(
-                    hub_db.poll_sse_delta, last_id, last_rev, runs_limit=100
+                    hub_db.poll_sse_delta, last_id, last_rev, runs_limit=100, history_project=history_project, offset=offset
                 )
                 if update is not None:
                     yield f"event: update\ndata: {json.dumps(update, ensure_ascii=False)}\n\n"

@@ -1239,6 +1239,45 @@ class HubDB:
             light=True,
         )
 
+    def _dashboard_runs(
+        self, conn: sqlite3.Connection, *, limit: int, history_project: str | None, offset: int
+    ) -> list[dict[str, Any]]:
+        """Page the timeline, never the live global queue or unresolved work.
+
+        Keep related worktree turns together so the UI can identify the actual
+        tip and suppress merged branches even across a history page boundary.
+        """
+        rows = conn.execute(
+            f"""
+            WITH history AS (
+                SELECT id, worktree_path FROM runs
+                WHERE (? IS NULL OR project_id = ?)
+                ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?
+            ), pending_paths AS (
+                SELECT worktree_path FROM runs
+                WHERE status = 'done' AND resolution_status IS NULL
+                  AND worktree_path IS NOT NULL AND worktree_path != ''
+                  AND branch_name IS NOT NULL AND branch_name != ''
+                  AND git_diff_stat != '' AND merged_at IS NULL
+                EXCEPT SELECT worktree_path FROM runs WHERE merged_at IS NOT NULL
+            ), visible AS (
+                SELECT id FROM history
+                UNION SELECT id FROM runs WHERE status IN ('queued', 'starting', 'running')
+                UNION SELECT id FROM runs WHERE status IN ('failed', 'killed')
+                    AND resolution_status IS NULL
+                UNION SELECT id FROM runs WHERE worktree_path IN (SELECT worktree_path FROM pending_paths)
+                UNION SELECT id FROM runs WHERE worktree_path IN (
+                    SELECT worktree_path FROM history WHERE worktree_path != ''
+                )
+            )
+            SELECT {_RUN_LIGHT_SELECT} FROM runs r JOIN projects p ON p.id = r.project_id
+            WHERE r.id IN (SELECT id FROM visible)
+            ORDER BY r.started_at DESC, r.id DESC
+            """,
+            (history_project, history_project, limit, offset),
+        ).fetchall()
+        return [self._hydrate_run(r) for r in rows]
+
     def list_runs_with_revision(
         self,
         *,
@@ -1248,12 +1287,20 @@ class HubDB:
         root_run_id: str | None = None,
         limit: int = 100,
         light: bool = False,
+        dashboard: bool = False,
+        history_project: str | None = None,
+        offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int, str]:
         """Return `(runs, hub_revision, db_epoch)` from a single MVCC WAL snapshot (`BEGIN DEFERRED`)."""
         with self.connect() as conn:
             conn.execute("BEGIN DEFERRED")
             rev = self._read_revision(conn)
             epoch = self._read_db_epoch(conn)
+            if dashboard:
+                runs = self._dashboard_runs(
+                    conn, limit=limit, history_project=history_project, offset=offset
+                )
+                return runs, rev, epoch
             runs = self._query_runs(
                 conn,
                 project_id=project_id,
@@ -2635,8 +2682,10 @@ class HubDB:
         conn: sqlite3.Connection,
         *,
         runs_limit: int = 100,
+        history_project: str | None = None,
+        offset: int = 0,
     ) -> dict[str, Any]:
-        runs = self._query_runs(conn, limit=runs_limit, light=True)
+        runs = self._dashboard_runs(conn, limit=runs_limit, history_project=history_project, offset=offset)
         proj_rows = conn.execute(
             """
             SELECT p.*,
@@ -2667,7 +2716,13 @@ class HubDB:
             "kanban_columns": [self._hydrate_kanban_col(r) for r in kcol_rows],
         }
 
-    def get_sse_snapshot(self, *, runs_limit: int = 100) -> tuple[int, int, dict[str, Any]]:
+    def get_sse_snapshot(
+        self,
+        *,
+        runs_limit: int = 100,
+        history_project: str | None = None,
+        offset: int = 0,
+    ) -> tuple[int, int, dict[str, Any]]:
         """Read initial SSE snapshot + `(last_event_id, revision)` inside a single MVCC WAL snapshot."""
         with self.connect() as conn:
             conn.execute("BEGIN DEFERRED")
@@ -2675,7 +2730,9 @@ class HubDB:
             epoch = self._read_db_epoch(conn)
             ev_row = conn.execute("SELECT COALESCE(MAX(id), 0) AS max_id FROM run_events").fetchone()
             last_id = int(ev_row["max_id"]) if ev_row else 0
-            payload = self._build_sse_payload_in_conn(conn, runs_limit=runs_limit)
+            payload = self._build_sse_payload_in_conn(
+                conn, runs_limit=runs_limit, history_project=history_project, offset=offset
+            )
             payload["last_event_id"] = last_id
             payload["revision"] = rev
             payload["db_epoch"] = epoch
@@ -2687,6 +2744,8 @@ class HubDB:
         last_revision: int,
         *,
         runs_limit: int = 100,
+        history_project: str | None = None,
+        offset: int = 0,
     ) -> tuple[int, int, dict[str, Any] | None]:
         """O(1) revision/event check in one MVCC snapshot; builds lightweight SSE payload only when changed."""
         with self.connect() as conn:
@@ -2705,7 +2764,9 @@ class HubDB:
             ).fetchall()
             new_events = [self._hydrate_event(r) for r in event_rows]
             next_id = int(new_events[-1]["id"]) if new_events else (0 if reset_detected else last_event_id)
-            payload = self._build_sse_payload_in_conn(conn, runs_limit=runs_limit)
+            payload = self._build_sse_payload_in_conn(
+                conn, runs_limit=runs_limit, history_project=history_project, offset=offset
+            )
             payload["events"] = new_events
             payload["last_event_id"] = next_id
             payload["revision"] = rev
@@ -3415,6 +3476,10 @@ class HubDB:
         *,
         project_id: str | None = None,
         days: int = 30,
+        search: str = "",
+        provider: str | None = None,
+        offset: int = 0,
+        limit: int = 100,
     ) -> dict[str, Any]:
         since = (datetime.now(UTC) - timedelta(days=max(1, days))).isoformat()
         clauses = ["r.started_at >= ?"]
@@ -3425,6 +3490,7 @@ class HubDB:
         where = "WHERE " + " AND ".join(clauses)
 
         with self.connect() as conn:
+            conn.execute("BEGIN DEFERRED")
             totals_row = conn.execute(
                 f"""
                 SELECT
@@ -3510,6 +3576,20 @@ class HubDB:
                 ).fetchall()
             ]
 
+            # Search only the history. The period totals and breakdowns stay intact.
+            if provider:
+                clauses.append("r.provider = ?")
+                params.append(provider)
+            if search.strip():
+                conn.create_function("casefold", 1, lambda s: (s or "").casefold())
+                fields = ("r.id", "r.task_title", "r.provider", "r.model", "p.name")
+                clauses.append("(" + " OR ".join(f"instr(casefold({field}), ?)" for field in fields) + ")")
+                params.extend([search.strip().casefold()] * len(fields))
+            history_where = " AND ".join(clauses)
+            history_count = conn.execute(
+                f"SELECT COUNT(*) FROM runs r JOIN projects p ON p.id=r.project_id WHERE {history_where}",
+                params,
+            ).fetchone()[0]
             per_prompt = [
                 dict(r)
                 for r in conn.execute(
@@ -3521,11 +3601,11 @@ class HubDB:
                         r.duration_ms, r.started_at, p.name AS project_name
                     FROM runs r
                     JOIN projects p ON p.id = r.project_id
-                    {where}
-                    ORDER BY r.started_at DESC
-                    LIMIT 100
+                    WHERE {history_where}
+                    ORDER BY r.started_at DESC, r.id DESC
+                    LIMIT ? OFFSET ?
                     """,
-                    params,
+                    [*params, limit, offset],
                 ).fetchall()
             ]
 
@@ -3536,4 +3616,5 @@ class HubDB:
             "by_model": by_model,
             "by_project": by_project,
             "per_prompt": per_prompt,
+            "history_count": history_count,
         }

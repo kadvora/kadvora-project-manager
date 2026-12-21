@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .config import get_config_dir, get_data_dir, get_repo_root, parse_dotenv_file
+from .worktree import find_repo_root
 
 # Env var names that must NEVER be referenced as a provider api_key_env or leaked to child CLIs
 FORBIDDEN_ENV_EXACT: frozenset[str] = frozenset(
@@ -291,6 +292,19 @@ def get_allowed_project_roots(
     return unique
 
 
+def resolve_project_root(path: Path) -> Path:
+    """Use the nearest Git checkout for project identity, keeping standalone paths intact."""
+    directory = path.expanduser().resolve()
+    if directory.is_dir():
+        try:
+            root = find_repo_root(directory)
+        except FileNotFoundError:  # Git unavailable
+            return directory
+        if root and directory.is_relative_to(root):
+            return root
+    return directory
+
+
 def validate_project_path(
     project_path: str,
     *,
@@ -325,6 +339,10 @@ def validate_project_path(
             f"Path outside authorized project roots ({resolved}). "
             "Use a directory inside ~/projects or register it in roster.yaml (security.allowed_project_roots)."
         )
+    # Registered projects themselves become allowed roots on subsequent requests.
+    project_root = resolve_project_root(resolved)
+    if not any(project_root.is_relative_to(root) for root in allowed_roots):
+        raise PermissionError(f"Git repository outside authorized project roots ({project_root}).")
     return resolved
 
 

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import get_db_path
+from .security import resolve_project_root
 
 
 class MergeValidationError(ValueError):
@@ -65,6 +66,7 @@ CREATE TABLE IF NOT EXISTS runs (
     base_branch TEXT,
     base_commit TEXT,
     worktree_path TEXT,
+    working_subdir TEXT,
     branch_name TEXT,
     pid INTEGER,
     pid_starttime TEXT,
@@ -568,6 +570,8 @@ class HubDB:
                     "ALTER TABLE projects ADD COLUMN auto_retry_on_recoverable_failure INTEGER NOT NULL DEFAULT 0"
                 )
             run_cols = {row["name"] for row in conn.execute("PRAGMA table_info(runs)").fetchall()}
+            if "working_subdir" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN working_subdir TEXT")
             if "kanban_column" not in run_cols:
                 conn.execute("ALTER TABLE runs ADD COLUMN kanban_column TEXT")
             if "archived_from_office" not in run_cols:
@@ -711,7 +715,7 @@ class HubDB:
         return d
 
     def upsert_project(self, root_path: str | Path, name: str | None = None) -> dict[str, Any]:
-        resolved = str(Path(root_path).expanduser().resolve())
+        resolved = str(resolve_project_root(Path(root_path)))
         proj_name = name or Path(resolved).name or resolved
         now = utc_now()
         with self.connect() as conn:
@@ -1015,6 +1019,7 @@ class HubDB:
             "base_branch": data.get("base_branch"),
             "base_commit": data.get("base_commit"),
             "worktree_path": data.get("worktree_path"),
+            "working_subdir": data.get("working_subdir"),
             "branch_name": data.get("branch_name"),
             "pid": data.get("pid"),
             "pid_starttime": data.get("pid_starttime"),
@@ -1907,6 +1912,7 @@ class HubDB:
                 "base_branch": data.get("base_branch"),
                 "base_commit": data.get("base_commit"),
                 "worktree_path": data.get("worktree_path"),
+                "working_subdir": data.get("working_subdir"),
                 "branch_name": data.get("branch_name"),
                 "pid": data.get("pid"),
                 "pid_starttime": data.get("pid_starttime"),

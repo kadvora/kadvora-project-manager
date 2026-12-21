@@ -37,7 +37,7 @@ from .drivers import (
     get_driver,
 )
 from .pricing import compute_cost
-from .security import build_isolated_child_env, get_or_create_auth_token
+from .security import build_isolated_child_env, get_or_create_auth_token, resolve_project_root
 from .server_ctl import ensure_server_running
 from .worktree import (
     WorktreeError,
@@ -447,9 +447,16 @@ def _prepare_delegation_unlocked(
 
     # Resolve project upfront so supersede & duplicate checks can validate project ownership
     project_dir = Path(req.project_path).expanduser().resolve()
+    if prev_run and prev_run.get("working_subdir"):
+        # Resume in the same scope, even when the caller supplied the dashboard project root.
+        original_root = Path(prev_run["project_root_path"])
+        project_dir = (original_root / prev_run["working_subdir"]).resolve()
+        if not project_dir.is_relative_to(original_root) or resolve_project_root(project_dir) != original_root:
+            raise GuardrailError("Cannot resume: original working directory is no longer in this project.")
     if not project_dir.exists() or not project_dir.is_dir():
         raise ValueError(f"Project path does not exist: {project_dir}")
     project = hub_db.upsert_project(project_dir)
+    subdir = project_dir.relative_to(project["root_path"])
 
     # Resolve supersedes target if requested (or when resuming a previously failed/killed run)
     effective_supersedes_id: str | None = (req.supersedes_run_id or "").strip() or None
@@ -742,6 +749,7 @@ def _prepare_delegation_unlocked(
                 "base_branch": base_branch,
                 "base_commit": base_commit,
                 "worktree_path": worktree_path,
+                "working_subdir": str(subdir) if subdir.parts and isolation != "worktree" else None,
                 "branch_name": branch_name,
                 "max_budget_usd": effective_budget,
                 "origin": "delegated",

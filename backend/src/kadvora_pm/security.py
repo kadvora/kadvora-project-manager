@@ -198,6 +198,38 @@ def validate_roster_payload(roster: dict[str, Any]) -> dict[str, Any]:
                 val = guardrails[int_key]
                 if not isinstance(val, int) or isinstance(val, bool) or not (lo <= val <= hi):
                     raise ValueError(f"guardrails.{int_key} must be an integer between {lo} and {hi}.")
+        for bool_key in (
+            "auto_resolve_matching_failures",
+            "allow_worker_subdelegation",
+            "allow_paid_api_delegation",
+        ):
+            if bool_key in guardrails and not isinstance(guardrails[bool_key], bool):
+                raise ValueError(f"guardrails.{bool_key} must be a boolean.")
+        if "max_daily_paid_api_usd" in guardrails:
+            cap_val = guardrails["max_daily_paid_api_usd"]
+            if (
+                not isinstance(cap_val, (int, float))
+                or isinstance(cap_val, bool)
+                or not (0.0 <= float(cap_val) <= 1000.0)
+            ):
+                raise ValueError("guardrails.max_daily_paid_api_usd must be a number between 0 and 1000.")
+        if "retired_models" in guardrails:
+            retired_val = guardrails["retired_models"]
+            if not isinstance(retired_val, list):
+                raise ValueError("guardrails.retired_models must be a list of model IDs.")
+            if len(retired_val) > 100:
+                raise ValueError("guardrails.retired_models cannot exceed 100 entries.")
+            cleaned_retired: list[str] = []
+            for item in retired_val:
+                if not isinstance(item, str):
+                    raise ValueError("guardrails.retired_models entries must be strings.")
+                trimmed = item.strip()
+                if not trimmed or len(trimmed) > 120:
+                    raise ValueError(
+                        "guardrails.retired_models entries must be non-empty strings up to 120 characters."
+                    )
+                cleaned_retired.append(trimmed)
+            guardrails["retired_models"] = cleaned_retired
 
     providers = roster.get("providers")
     if providers is not None:
@@ -213,8 +245,7 @@ def validate_roster_payload(roster: dict[str, Any]) -> dict[str, Any]:
             if enabled not in ("auto", True, False):
                 raise ValueError(f"providers.{pid}.enabled must be 'auto', true, or false.")
 
-            billing = pcfg.get("billing")
-            if billing is not None and billing not in ("subscription", "api"):
+            if "billing" in pcfg and pcfg["billing"] not in ("subscription", "api"):
                 raise ValueError(f"providers.{pid}.billing must be 'subscription' or 'api'.")
 
             base_url = pcfg.get("base_url")

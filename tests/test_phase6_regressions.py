@@ -225,6 +225,7 @@ async def test_api_already_queued_never_calls_provider_after_cutoff(hub, monkeyp
             task_title="api queued",
             root_run_id=first.run_id,
             prompt="queued",
+            allow_paid_api=True,
         ),
         db=db,
     )
@@ -286,6 +287,7 @@ def test_direct_api_adds_only_applicable_mission_context(hub, monkeypatch):
                 role_name="qa",
                 task_title=title,
                 prompt="HELLO",
+                allow_paid_api=True,
                 **kw,
             ),
             db=db,

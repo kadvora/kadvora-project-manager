@@ -101,17 +101,17 @@ def test_global_and_per_provider_concurrency_slots_fifo(tmp_path: Path, monkeypa
 
     async def _run_three():
         p1 = prepare_delegation(
-            DelegateRequest(provider="agy", task_title="Agy task one", prompt="one", project_path=str(proj_dir), isolation="readonly", role_name="backend"),
+            DelegateRequest(provider="agy", task_title="Agy task one", prompt="one", project_path=str(proj_dir), isolation="readonly", role_name="backend", allow_paid_api=True),
             db=db,
         )
         await asyncio.sleep(0.01)
         p2 = prepare_delegation(
-            DelegateRequest(provider="agy", task_title="Agy task two", prompt="two", project_path=str(proj_dir), isolation="readonly", role_name="frontend"),
+            DelegateRequest(provider="agy", task_title="Agy task two", prompt="two", project_path=str(proj_dir), isolation="readonly", role_name="frontend", allow_paid_api=True),
             db=db,
         )
         await asyncio.sleep(0.01)
         p3 = prepare_delegation(
-            DelegateRequest(provider="openrouter", task_title="OpenRouter task three", prompt="three", project_path=str(proj_dir), isolation="readonly", role_name="qa"),
+            DelegateRequest(provider="openrouter", task_title="OpenRouter task three", prompt="three", project_path=str(proj_dir), isolation="readonly", role_name="qa", allow_paid_api=True),
             db=db,
         )
         return await asyncio.gather(
@@ -609,7 +609,18 @@ def test_codex_resume_flags_driver_capabilities_agy_partial_abort_and_roster_val
             resume_session_id="thr_99",
         )
     )
-    assert ro_res[:6] == ["codex", "exec", "--sandbox", "read-only", "resume", "thr_99"]
+    assert ro_res[:10] == [
+        "codex",
+        "exec",
+        "--sandbox",
+        "read-only",
+        "--disable",
+        "multi_agent",
+        "--disable",
+        "multi_agent_v2",
+        "resume",
+        "thr_99",
+    ]
     assert "--approve-for-me" not in ro_res
     assert ro_res[-2] == "--"
     assert "-leading-dash-prompt" in ro_res[-1]
@@ -628,7 +639,18 @@ def test_codex_resume_flags_driver_capabilities_agy_partial_abort_and_roster_val
         )
     )
     assert wt_res[:-2] == [
-        "codex", "exec", "--approve-for-me", "resume", "thr_99", "--json", "--model", "gpt-6.3-astra",
+        "codex",
+        "exec",
+        "--approve-for-me",
+        "--disable",
+        "multi_agent",
+        "--disable",
+        "multi_agent_v2",
+        "resume",
+        "thr_99",
+        "--json",
+        "--model",
+        "gpt-6.3-astra",
     ]
     assert wt_res[-2:] == ["--", "edit"]
 

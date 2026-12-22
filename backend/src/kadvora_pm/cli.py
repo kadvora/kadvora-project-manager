@@ -14,6 +14,7 @@ from rich.table import Table
 from .config import detect_providers, get_roster_path, load_local_env, load_roster
 from .db import HubDB
 from .mcp_server import run_mcp_server
+from .routing import build_routing_snapshot
 from .runner import (
     DelegateRequest,
     GuardrailError,
@@ -30,6 +31,7 @@ from .server_ctl import (
     DEFAULT_HOST,
     DEFAULT_PORT,
     read_server_logs,
+    run_foreground_daemon,
     server_status,
     start_server,
     stop_server,
@@ -37,18 +39,20 @@ from .server_ctl import (
 from .sync import sync_all_clis
 
 app = typer.Typer(help="Kadvora Project Manager — Multi-CLI orchestrator, MCP server, and local dashboard.")
-server_app = typer.Typer(help="Local dashboard server lifecycle (start, stop, restart, status, logs).")
+server_app = typer.Typer(help="Local dashboard server lifecycle (start, stop, restart, status, logs, daemon).")
 msg_app = typer.Typer(help="Targeted inter-agent messaging within a mission.")
 board_app = typer.Typer(help="Shared mission board for technical agreements and decisions.")
 kanban_app = typer.Typer(help="Manage project Kanban board columns and cards.")
 activity_app = typer.Typer(help="Live tracking for direct Director work, Infrastructure phases, or native subagents.")
 project_app = typer.Typer(help="Per-project settings (autonomy profile and permissions).")
+lessons_app = typer.Typer(help="Search and inspect durable project/global lessons (SQLite FTS5).")
 app.add_typer(server_app, name="server")
 app.add_typer(msg_app, name="msg")
 app.add_typer(board_app, name="board")
 app.add_typer(kanban_app, name="kanban")
 app.add_typer(activity_app, name="activity")
 app.add_typer(project_app, name="project")
+app.add_typer(lessons_app, name="lessons")
 
 console = Console()
 
@@ -61,13 +65,18 @@ def roster(
     """List which providers, CLIs, and APIs are available on this machine today."""
     cfg = load_roster()
     providers = detect_providers(roster=cfg, probe_versions=probe_versions)
+    routing = build_routing_snapshot(roster=cfg, providers=providers)
     if as_json:
         typer.echo(
             json.dumps(
                 {
                     "roster_path": str(get_roster_path()),
                     "guardrails": cfg.get("guardrails", {}),
-                    "providers": [p.to_dict() for p in providers],
+                    "recommended_by_role": routing["recommended_by_role"],
+                    "paid_api_protection": routing["paid_api_protection"],
+                    "affinity_policy": routing["affinity_policy"],
+                    "retired_models": routing["retired_models"],
+                    "providers": routing["providers"],
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -155,6 +164,11 @@ def delegate(
         help="Enable single automatic retry (max_retries=1) on recoverable failures.",
     ),
     no_sandbox: bool = typer.Option(False, "--no-sandbox", help="Disable --sandbox on CLIs that support it."),
+    allow_paid_api: bool = typer.Option(
+        False,
+        "--allow-paid-api",
+        help="Explicitly authorize a pay-per-token API provider when paid APIs are disabled by default.",
+    ),
     async_mode: bool = typer.Option(
         False,
         "--async",
@@ -180,6 +194,7 @@ def delegate(
         sandbox=not no_sandbox,
         autonomy_profile=autonomy,
         auto_retry_on_recoverable_failure=auto_retry,
+        allow_paid_api=allow_paid_api,
     )
     if async_mode:
         try:
@@ -792,6 +807,15 @@ def server_logs_cmd(
     console.print(read_server_logs(port=port, lines=lines))
 
 
+@server_app.command("daemon")
+def server_daemon_cmd(
+    host: str = typer.Option(DEFAULT_HOST, "--host", help="Bind host."),
+    port: int = typer.Option(DEFAULT_PORT, "--port", help="Local dashboard port."),
+) -> None:
+    """Run the dashboard server in the foreground (entrypoint for systemd --user)."""
+    run_foreground_daemon(host=host, port=port)
+
+
 @app.command()
 def ui(
     host: str = typer.Option(DEFAULT_HOST, "--host", help="Bind host."),
@@ -919,6 +943,28 @@ def project_autonomy_cmd(
             f"Project [bold]{proj['name']}[/bold] · autonomy: [cyan]{proj.get('autonomy_profile', 'project_autonomous')}[/cyan] "
             f"· auto_retry: [cyan]{retry_lbl}[/cyan]"
         )
+
+
+@lessons_app.command("search")
+def lessons_search_cmd(
+    query: str = typer.Argument("", help="Keywords to search across global and project lessons."),
+    project: str = typer.Option(".", "--project", help="Project path (isolates private lessons of other projects)."),
+    limit: int = typer.Option(5, "--limit", min=1, max=25, help="Maximum lessons to return."),
+    as_json: bool = typer.Option(False, "--json", help="JSON output."),
+) -> None:
+    """Search relevant past errors and durable lessons via SQLite FTS5."""
+    db = HubDB()
+    proj = db.upsert_project(project)
+    matches = db.search_lessons(query, project_id=proj["id"], include_global=True, limit=limit)
+    if as_json:
+        typer.echo(json.dumps(matches, ensure_ascii=False, indent=2))
+        return
+    if not matches:
+        console.print("[dim]No matching lessons found.[/dim]")
+        return
+    for item in matches:
+        badge = "[magenta]global[/magenta]" if item.get("scope") == "global" else f"[cyan]{proj['name']}[/cyan]"
+        console.print(f"• ({badge}) [bold]{item['title']}[/bold]: {item['rule_snippet']}")
 
 
 @app.command("mcp")

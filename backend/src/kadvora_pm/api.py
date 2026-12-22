@@ -22,6 +22,7 @@ from . import __version__
 from .config import detect_providers, load_local_env, load_roster, save_roster
 from .db import HubDB, utc_now
 from .quotas import discover_live_models, get_all_quotas, invalidate_quota_cache
+from .routing import build_routing_snapshot
 from .runner import (
     DelegateRequest,
     GuardrailError,
@@ -72,6 +73,7 @@ class CreateRunPayload(BaseModel):
     max_budget_usd: float | None = Field(default=None, gt=0, le=10000)
     autonomy_profile: str | None = None
     auto_retry_on_recoverable_failure: bool | None = None
+    allow_paid_api: bool = False
 
 
 class UpdateProjectAutonomyPayload(BaseModel):
@@ -350,10 +352,15 @@ def create_app(
     @app.get("/api/roster")
     def get_roster_endpoint(probe_versions: bool = False) -> dict[str, Any]:
         roster = load_roster()
-        providers = [p.to_dict() for p in detect_providers(roster=roster, probe_versions=probe_versions)]
+        prov_objs = detect_providers(roster=roster, probe_versions=probe_versions)
+        routing = build_routing_snapshot(roster=roster, providers=prov_objs, db=get_db())
         return {
-            "providers": providers,
+            "providers": routing["providers"],
             "guardrails": roster.get("guardrails", {}),
+            "recommended_by_role": routing["recommended_by_role"],
+            "paid_api_protection": routing["paid_api_protection"],
+            "affinity_policy": routing["affinity_policy"],
+            "retired_models": routing["retired_models"],
             "roster": roster,
         }
 
@@ -599,6 +606,7 @@ def create_app(
             max_budget_usd=payload.max_budget_usd,
             autonomy_profile=payload.autonomy_profile,
             auto_retry_on_recoverable_failure=payload.auto_retry_on_recoverable_failure,
+            allow_paid_api=payload.allow_paid_api,
         )
 
         # Prepare in worker thread with clean env (no inherited PM_* vars) so errors return immediately without blocking event loop
@@ -1016,6 +1024,15 @@ def create_app(
         include_global: bool = True,
     ) -> list[dict[str, Any]]:
         return get_db().list_lessons(project_id=project_id, include_global=include_global)
+
+    @app.get("/api/lessons/search")
+    def search_lessons_endpoint(
+        q: str = "",
+        project_id: str | None = None,
+        include_global: bool = True,
+        limit: int = Query(default=5, ge=1, le=25),
+    ) -> list[dict[str, Any]]:
+        return get_db().search_lessons(q, project_id=project_id, include_global=include_global, limit=limit)
 
     @app.post("/api/lessons")
     def create_lesson_endpoint(payload: LessonPayload) -> dict[str, Any]:

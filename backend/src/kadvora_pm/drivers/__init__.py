@@ -52,10 +52,11 @@ def _build_api_driver_from_cfg(provider_id: str, pcfg: dict[str, Any]) -> OpenAI
     default_model = str(pcfg.get("default_model") or "").strip()
 
     if provider_id == "openrouter":
+        or_default = default_model if "default_model" in pcfg else (default_model or "deepseek/deepseek-v4.1-flash-1214")
         return OpenRouterDriver(
             base_url=base_url or OPENROUTER_BASE_URL,
             api_key_env=api_key_env or "OPENROUTER_API_KEY",
-            default_model=default_model or "deepseek/deepseek-v4.1-flash-1214",
+            default_model=or_default,
         )
 
     return OpenAICompatDriver(

@@ -136,25 +136,42 @@ READONLY_HEADLESS_GUARDRAIL = (
     "---\n"
 )
 
+CODEX_READONLY_HEADLESS_GUARDRAIL = (
+    f"{READONLY_HEADLESS_GUARDRAIL_MARKER}\n"
+    "Strict restriction: this run executes in single-turn non-interactive (headless) `readonly` mode inside "
+    "Codex `--sandbox read-only`. You MAY run local read-only file inspection commands (`rg`, `cat`, `sed`, "
+    "`head`, `tail`, `find`, `git status`, `git diff`, `git log`) to inspect the repository. "
+    "You are FORBIDDEN from modifying any files, running network/mutating commands, invoking external MCP tools "
+    "(`call_mcp_tool`, `pm delegate`, browser/Playwright), or spawning subagents; deliver your complete report "
+    "directly in this response.\n"
+    "---\n"
+)
+
 HEADLESS_WORKER_GUARDRAIL_MARKER = "[Kadvora Hub Environment · HEADLESS WORKER]"
 HEADLESS_WORKER_GUARDRAIL = (
     f"{HEADLESS_WORKER_GUARDRAIL_MARKER}\n"
     "Operational restriction: you are running as a delegated single-turn non-interactive (headless) worker. "
-    "DO NOT invoke external MCP tools (`call_mcp_tool`, browser/Playwright) or spawn background subagents "
-    "(`invoke_subagent`, `run_workflow`, `swarm`): interactive MCP permissions abort headless sessions. "
+    "DO NOT invoke external MCP tools (`call_mcp_tool`, `pm delegate`, browser/Playwright) or spawn background subagents "
+    "(`invoke_subagent`, `run_workflow`, `swarm`): delegated workers are terminal nodes under the Director, and "
+    "interactive MCP permissions abort headless sessions. "
     "Validate your changes via terminal tests/typecheck/build, leave browser visual QA to the Director, and deliver your final summary in this response.\n"
     "---\n"
 )
 
 
 def apply_readonly_headless_guardrail(spec: RunSpec) -> str:
-    """Prepend a concise, idempotent headless no-shell guardrail when running in readonly/plan mode."""
+    """Prepend a concise, idempotent provider-aware headless guardrail when running in readonly/plan mode."""
     is_readonly = spec.isolation == "readonly" or spec.mode == "plan"
     if not is_readonly:
         return spec.prompt
     if READONLY_HEADLESS_GUARDRAIL_MARKER in spec.prompt:
         return spec.prompt
-    return f"{READONLY_HEADLESS_GUARDRAIL}{spec.prompt}"
+    guardrail = (
+        CODEX_READONLY_HEADLESS_GUARDRAIL
+        if (spec.provider or "").strip().lower() == "codex"
+        else READONLY_HEADLESS_GUARDRAIL
+    )
+    return f"{guardrail}{spec.prompt}"
 
 
 def apply_headless_worker_guardrail(prompt: str, *, is_readonly: bool, is_api_driver: bool) -> str:

@@ -23,6 +23,7 @@ class RunSpec:
     extra_env: dict[str, str] = field(default_factory=dict)
     timeout_seconds: int = 900
     max_tokens: int = 8192
+    explicit_effort: bool = False
 
 
 @dataclass

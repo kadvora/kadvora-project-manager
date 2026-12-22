@@ -27,9 +27,11 @@ export function resolveStep(
   return { id, model, issue };
 }
 
-// Match the agy driver's build_command. A model suffix fixes the level.
+// Match agy and codex driver effort capabilities. A suffix on agy models fixes the level.
 export function effortMode(provider: string, model: string) {
-  if (provider !== "agy") return "unavailable";
+  const pid = (provider || "").trim().toLowerCase();
+  if (pid === "codex") return "adjustable";
+  if (pid !== "agy") return "unavailable";
   const name = model.trim().toLowerCase();
   const suffix = name.match(/-(none|low|medium|high|xhigh|max)$/)?.[1];
   if (suffix) return suffix;
@@ -37,4 +39,12 @@ export function effortMode(provider: string, model: string) {
     return "unavailable";
   }
   return "adjustable";
+}
+
+export function effortLevels(provider: string, model: string): string[] | null {
+  if (effortMode(provider, model) !== "adjustable") return null;
+  if ((provider || "").trim().toLowerCase() === "codex") {
+    return ["inherit", "low", "medium", "high", "xhigh"];
+  }
+  return ["none", "low", "medium", "high", "xhigh", "max"];
 }

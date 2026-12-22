@@ -360,7 +360,7 @@ def test_concurrent_external_replacements_have_one_winner(hub):
 
 async def test_warning_at_eighty_percent_does_not_stop_work(hub):
     db, _, prepare = hub
-    run = await run_prepared_delegation(prepare("COST", max_budget_usd=0.1125), db=db)
+    run = await run_prepared_delegation(prepare("COST", max_budget_usd=0.15), db=db)
     assert run["status"] == "done"
     assert db.get_tree_budget_status(run["id"])["status"] == "warning"
     alerts = [e for e in db.list_events(run["id"]) if "Budget alert" in e["title"]]

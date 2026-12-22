@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ..model_identity import read_codex_local_model_capabilities
 from .base import (
     BaseDriver,
     ParsedEvent,
@@ -12,6 +13,14 @@ from .base import (
     apply_readonly_headless_guardrail,
     extract_usage_fields,
 )
+
+# Immutable constant map prevents arbitrary TOML injection into `codex exec -c ...`
+CODEX_EFFORT_OVERRIDES: dict[str, str] = {
+    "low": 'model_reasoning_effort="low"',
+    "medium": 'model_reasoning_effort="medium"',
+    "high": 'model_reasoning_effort="high"',
+    "xhigh": 'model_reasoning_effort="xhigh"',
+}
 
 
 class CodexDriver(BaseDriver):
@@ -43,6 +52,21 @@ class CodexDriver(BaseDriver):
         if not spec.resume_session_id:
             cmd.append("--no-subagents")
         cmd.extend(["--disable", "multi_agent", "--disable", "multi_agent_v2"])
+
+        eff = (spec.effort or "").strip().lower()
+        if spec.explicit_effort and eff and eff != "inherit":
+            if eff not in CODEX_EFFORT_OVERRIDES:
+                allowed_list = ", ".join(CODEX_EFFORT_OVERRIDES)
+                raise ValueError(f"Unsupported Codex reasoning effort '{spec.effort}'. Allowed: {allowed_list}, inherit.")
+            local_caps = read_codex_local_model_capabilities()
+            model_key = (spec.model or "").strip().lower()
+            if model_key and model_key in local_caps:
+                supported = local_caps[model_key].get("supported_efforts") or []
+                if supported and eff not in supported:
+                    raise ValueError(
+                        f"Codex model '{spec.model}' does not support effort '{eff}' (supported: {', '.join(supported)})."
+                    )
+            cmd.extend(["-c", CODEX_EFFORT_OVERRIDES[eff]])
 
         if spec.resume_session_id:
             cmd.extend(["resume", spec.resume_session_id])

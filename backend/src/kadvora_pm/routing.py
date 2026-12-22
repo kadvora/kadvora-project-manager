@@ -6,8 +6,20 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
-from .config import ProviderStatus, detect_providers, load_roster
+from .catalog import (
+    is_catalog_stale,
+    load_cached_catalog,
+    lookup_catalog_intelligence,
+    sanitize_public_catalog_sources,
+)
+from .config import ProviderStatus, detect_providers, load_custom_pricing, load_roster
 from .db import HubDB
+from .model_identity import (
+    CODEX_ALLOWED_EFFORTS,
+    classify_task_tier,
+    read_codex_local_model_capabilities,
+)
+from .pricing import resolve_effective_rates
 from .quotas import get_all_quotas
 
 # Factory-default retired models excluded from automatic recommendations and blocked unless overridden via guardrails.retired_models
@@ -33,14 +45,19 @@ LOW_QUOTA_THRESHOLD_PCT = 15.0
 
 AFFINITY_POLICY: dict[str, Any] = {
     "same_chat_first": True,
+    "warm_cache_note": (
+        "Warm prompt cache (up to 20x cheaper input reads, e.g. $0.40/M vs $8.00/M on gpt-6.3-astra) applies ONLY "
+        "to the active interactive Director session or `pm resume` of an existing session — a fresh external "
+        "`pm delegate` CLI process starts cold. Compare total expected cost (input + output + rework risk)."
+    ),
     "stay_in_director_when": [
-        "Single-module or isolated file edits where the active Director performs comparably (near-tie / preserves ~90% warm prompt-cache discount and avoids cold-start latency).",
+        "Single-module or coupled file edits where the active Director performs comparably (near-tie / preserves real warm session cache and avoids cold-start latency).",
         "Read-only codebase exploration, bug triage, or test inspection (use native in-chat subagents on the same subscription).",
     ],
     "cross_provider_when": [
         "Parallel multi-module or multi-product execution in isolated Git worktrees (distributes load across separate subscriptions simultaneously).",
         "Active Director's quota pool is low (<=15%) or exhausted (0%).",
-        "Clear specialist capability gap (e.g. bespoke UI/browser craft vs heavy backend/SQL refactoring, or authorized zero-retention/uncensored API analysis).",
+        "Bounded mechanical batch work (`mechanical_light`, e.g. i18n translations, mechanical renames, structured docs) where a lightweight executor like `gpt-6-luna` ($0.10/$0.50) or `haiku` ($0.10/$0.50) saves 20x-80x reference cost under a verified contract.",
         "Independent code or security review (--isolation readonly), requiring a different model family to avoid same-model blind spots.",
     ],
 }
@@ -438,7 +455,12 @@ def build_routing_snapshot(
             quotas_snapshot = get_all_quotas()
 
     pools_map = extract_provider_pools(quotas_snapshot)
-    paid_state = get_paid_api_protection_state(roster=cfg, db=db)
+    hub_db = db or HubDB()
+    paid_state = get_paid_api_protection_state(roster=cfg, db=hub_db)
+    cat = load_cached_catalog()
+    local_stats = hub_db.get_local_model_stats(days=60)
+    codex_caps = read_codex_local_model_capabilities()
+    eff_custom_pricing = load_custom_pricing(cfg)
 
     enriched_providers: list[dict[str, Any]] = []
     coding_ui_by_id: dict[str, dict[str, Any]] = {}
@@ -447,6 +469,12 @@ def build_routing_snapshot(
     review_candidates: list[dict[str, Any]] = []
     cross_review_pool: list[dict[str, Any]] = []
     api_review_candidates: list[dict[str, Any]] = []
+    model_intelligence: list[dict[str, Any]] = []
+    tier_candidates: dict[str, list[dict[str, Any]]] = {
+        "architecture_deep": [],
+        "coding_standard": [],
+        "mechanical_light": [],
+    }
 
     for p in prov_list:
         pdict = p.to_dict()
@@ -595,6 +623,7 @@ def build_routing_snapshot(
                 roster=cfg,
             )
         elif pid == "codex":
+            custom_default = bool(clean_default and clean_default != FACTORY_DEFAULT_MODELS["codex"])
             ui_m = _select_provider_model(
                 provider_id=pid,
                 default_model=clean_default,
@@ -605,7 +634,15 @@ def build_routing_snapshot(
                 roster=cfg,
             )
             deep_m = ui_m
-            fast_m = ui_m
+            fast_m = _select_provider_model(
+                provider_id=pid,
+                default_model=clean_default,
+                eligible_models=eligible_models,
+                prov_pools=prov_pools,
+                preferences=("gpt-6-luna", "gpt-5.6-luna", "gpt-6.3-astra"),
+                honor_default_first=custom_default,
+                roster=cfg,
+            )
         else:
             ui_m = _select_provider_model(
                 provider_id=pid,
@@ -617,7 +654,15 @@ def build_routing_snapshot(
                 roster=cfg,
             )
             deep_m = ui_m
-            fast_m = ui_m
+            fast_m = _select_provider_model(
+                provider_id=pid,
+                default_model=clean_default,
+                eligible_models=eligible_models,
+                prov_pools=prov_pools,
+                preferences=("flash", "mini", "haiku", "luna"),
+                honor_default_first=False,
+                roster=cfg,
+            ) or ui_m
 
         if not ui_m:
             continue
@@ -675,6 +720,76 @@ def build_routing_snapshot(
         if p.billing == "api":
             api_review_candidates.append(deep_entry)
 
+        # Build full intelligence cards for all eligible models first so no tier candidate (e.g. Haiku) is ever dropped,
+        # then select up to 5 representative cards per provider (guaranteeing coverage of every available tier).
+        provider_cards: list[dict[str, Any]] = []
+        ordered_unique: list[str] = []
+        for cand_m in (deep_m, ui_m, fast_m, *eligible_models):
+            if cand_m and cand_m not in ordered_unique:
+                ordered_unique.append(cand_m)
+
+        for rep_m in ordered_unique:
+            cat_info = lookup_catalog_intelligence(pid, rep_m, catalog=cat)
+            ident = cat_info["identity"]
+            rates = resolve_effective_rates(
+                rep_m, provider_id=pid, custom_pricing=eff_custom_pricing, catalog=cat
+            )
+            lstat = local_stats.get((pid, rep_m)) or {
+                "sample_size": 0,
+                "confident": False,
+                "first_pass_success_rate": None,
+                "median_equivalent_usd": None,
+            }
+            if pid == "codex":
+                supp_eff = (codex_caps.get(rep_m.lower()) or {}).get("supported_efforts") or list(CODEX_ALLOWED_EFFORTS)
+            elif pid == "agy":
+                supp_eff = [ident.fixed_effort] if ident.fixed_effort else ["low", "medium", "high", "xhigh"]
+            else:
+                supp_eff = []
+
+            q_st = _candidate_pool_status(pid, rep_m, prov_pools)
+            card = {
+                "provider": pid,
+                "model": rep_m,
+                "canonical_id": ident.canonical_id,
+                "kind": p.kind,
+                "billing": p.billing,
+                "family": ident.family,
+                "tier": ident.task_tier,
+                "identity_confidence": ident.identity_confidence,
+                "quota_status": q_st,
+                "supported_efforts": supp_eff,
+                "context_window": cat_info["context_window"],
+                "pricing_per_1m": rates,
+                "aa": cat_info["aa"],
+                "local": lstat,
+            }
+            provider_cards.append(card)
+
+            if p.kind == "cli":
+                tier_candidates[ident.task_tier].append(card)
+                if pid == "codex" and ident.task_tier == "architecture_deep" and "low" in supp_eff:
+                    low_tier = classify_task_tier(
+                        ident.canonical_id, rep_m, fixed_effort=ident.fixed_effort, effective_effort="low"
+                    )
+                    tier_candidates[low_tier].append(
+                        {**card, "effort_hint": "low", "tier": low_tier}
+                    )
+
+        selected_cards: list[dict[str, Any]] = []
+        covered_tiers: set[str] = set()
+        for t_target in ("architecture_deep", "coding_standard", "mechanical_light"):
+            match = next((c for c in provider_cards if c["tier"] == t_target), None)
+            if match and match not in selected_cards:
+                selected_cards.append(match)
+                covered_tiers.add(t_target)
+        for c in provider_cards:
+            if len(selected_cards) >= 5:
+                break
+            if c not in selected_cards:
+                selected_cards.append(c)
+        model_intelligence.extend(selected_cards)
+
     agy_source_family = (
         coding_ui_by_id["agy"]["family"]
         if "agy" in coding_ui_by_id
@@ -695,9 +810,60 @@ def build_routing_snapshot(
     api_by_id = {c["provider"]: c for c in api_review_candidates}
     api_second_opinion = _pick_by_order(api_by_id, api_order)
 
+    def _rank_tier_pool(tier_key: str, pool_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        def _tkey(item: dict[str, Any]) -> tuple[int, float, int]:
+            is_low = 1 if item.get("quota_status") == "low" else 0
+            raw_in = (item.get("pricing_per_1m") or {}).get("input")
+            p_in = float(raw_in) if raw_in is not None else 99.0
+            is_paid = 1 if item.get("billing") == "api" else 0
+            if tier_key == "mechanical_light":
+                return (is_low, p_in, is_paid)
+            if tier_key == "architecture_deep":
+                pref = {"codex": 0, "agy": 1, "claude": 2}.get(item["provider"], 5)
+                return (is_low, float(pref), is_paid)
+            pref = {"agy": 0, "codex": 1, "claude": 2}.get(item["provider"], 5)
+            return (is_low, float(pref), is_paid)
+
+        dedup: list[dict[str, Any]] = []
+        seen_pm: set[tuple[str, str, str]] = set()
+        for it in sorted(pool_items, key=_tkey):
+            eh = str(it.get("effort_hint") or "")
+            k = (it["provider"], it["model"], eh)
+            if k in seen_pm:
+                continue
+            seen_pm.add(k)
+            entry: dict[str, Any] = {
+                "provider": it["provider"],
+                "model": it["model"],
+                "family": it["family"],
+                "quota_status": it["quota_status"],
+                "pricing_per_1m": it["pricing_per_1m"],
+            }
+            if eh:
+                entry["effort"] = eh
+            elif tier_key == "architecture_deep" and "high" in (it.get("supported_efforts") or []):
+                entry["effort"] = "high"
+            elif tier_key == "mechanical_light" and "low" in (it.get("supported_efforts") or []) and it["provider"] == "codex":
+                entry["effort"] = "low"
+            if it.get("aa") and it["aa"].get("coding_index") is not None:
+                entry["aa_coding_index"] = it["aa"]["coding_index"]
+            dedup.append(entry)
+            if len(dedup) >= 3:
+                break
+        return dedup
+
+    recommended_by_tier = {
+        "architecture_deep": _rank_tier_pool("architecture_deep", tier_candidates["architecture_deep"]),
+        "coding_standard": _rank_tier_pool("coding_standard", tier_candidates["coding_standard"]),
+        "mechanical_light": _rank_tier_pool("mechanical_light", tier_candidates["mechanical_light"]),
+    }
+
     recommendations: dict[str, Any] = {
         "frontend": _pick_by_order(coding_ui_by_id, ("agy", "claude", "codex", "opencode")),
         "backend": _pick_by_order(coding_deep_by_id, ("codex", "claude", "agy", "opencode")),
+        "architecture_deep": recommended_by_tier["architecture_deep"][0] if recommended_by_tier["architecture_deep"] else None,
+        "coding_standard": recommended_by_tier["coding_standard"][0] if recommended_by_tier["coding_standard"] else None,
+        "mechanical_light": recommended_by_tier["mechanical_light"][0] if recommended_by_tier["mechanical_light"] else None,
         "review_for_agy_code": _pick_cross_family_reviewer(
             source_family=agy_source_family,
             source_provider="agy",
@@ -739,14 +905,30 @@ def build_routing_snapshot(
         ],
         "fast_exploration": {
             "mechanism": "native_subagent_in_current_chat",
-            "fallback_delegated": _pick_by_order(coding_fast_by_id, ("agy", "claude", "codex", "opencode")),
+            "fallback_delegated": (
+                {
+                    "provider": recommended_by_tier["mechanical_light"][0]["provider"],
+                    "model": recommended_by_tier["mechanical_light"][0]["model"],
+                }
+                if recommended_by_tier["mechanical_light"]
+                else _pick_by_order(coding_fast_by_id, ("codex", "agy", "claude", "opencode"))
+            ),
         },
+    }
+
+    catalog_status = {
+        "updated_at": cat.get("updated_at"),
+        "stale": is_catalog_stale(cat),
+        "sources": sanitize_public_catalog_sources(cat.get("sources")),
     }
 
     return {
         "providers": enriched_providers,
         "paid_api_protection": paid_state,
         "recommended_by_role": recommendations,
+        "recommended_by_tier": recommended_by_tier,
+        "model_intelligence": model_intelligence,
+        "catalog_status": catalog_status,
         "affinity_policy": AFFINITY_POLICY,
         "retired_models": sorted(retired_set),
     }

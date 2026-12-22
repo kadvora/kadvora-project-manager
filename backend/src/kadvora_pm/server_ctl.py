@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
+import http.client
+import ipaddress
+import json
 import os
 import re
 import shutil
@@ -11,21 +15,40 @@ import signal
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .config import get_config_dir, get_data_dir, get_repo_root, parse_dotenv_file
+from .config import (
+    HUB_SECRET_ENV_KEYS,
+    get_config_dir,
+    get_data_dir,
+    get_db_path,
+    get_repo_root,
+    parse_dotenv_file,
+)
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 4310
 SYSTEMD_USER_UNIT = "kadvora-pm.service"
 
 
+def _has_ephemeral_shell_token() -> bool:
+    """Return True when the caller shell exports KADVORA_PM_TOKEN differing from .env files."""
+    shell_tok = os.environ.get("KADVORA_PM_TOKEN", "").strip()
+    if not shell_tok:
+        return False
+    file_tok = ""
+    for env_path in (get_config_dir(create=False) / ".env", get_repo_root() / ".env"):
+        val = (parse_dotenv_file(env_path).get("KADVORA_PM_TOKEN") or "").strip()
+        if val:
+            file_tok = val
+            break
+    return shell_tok != file_tok
+
+
 def _systemd_user_unit_installed(port: int = DEFAULT_PORT) -> bool:
-    """Return True when kadvora-pm.service is installed for the default port outside pytest."""
-    if port != DEFAULT_PORT or os.environ.get("PYTEST_CURRENT_TEST"):
+    """Return True when kadvora-pm.service is installed for the default port outside pytest and without a custom shell token."""
+    if port != DEFAULT_PORT or os.environ.get("PYTEST_CURRENT_TEST") or _has_ephemeral_shell_token():
         return False
     if not shutil.which("systemctl"):
         return False
@@ -34,9 +57,9 @@ def _systemd_user_unit_installed(port: int = DEFAULT_PORT) -> bool:
 
 
 def _build_runtime_env() -> dict[str, str]:
-    """Build clean daemon environment with stripped PM_* vars, local CLI PATHs, and parsed .env."""
+    """Build clean daemon environment stripping PM_* and Hub-only catalog secrets while preserving KADVORA_PM_TOKEN parity."""
     repo = get_repo_root()
-    env = strip_pm_env()
+    env = {k: v for k, v in strip_pm_env().items() if k not in HUB_SECRET_ENV_KEYS}
     extra_bins = [
         Path.home() / ".local" / "share" / "fnm" / "aliases" / "default" / "bin",
         Path.home() / ".local" / "bin",
@@ -50,7 +73,7 @@ def _build_runtime_env() -> dict[str, str]:
 
     for env_path in (get_config_dir(create=False) / ".env", repo / ".env"):
         for k, v in parse_dotenv_file(env_path).items():
-            if k.startswith("PM_"):
+            if k.startswith("PM_") or k in HUB_SECRET_ENV_KEYS:
                 continue
             if v:
                 env.setdefault(k, v)
@@ -147,23 +170,101 @@ def _find_uvicorn_pids(port: int = DEFAULT_PORT) -> list[int]:
     return sorted(pids)
 
 
-def _health_check(host: str, port: int, timeout: float = 0.8) -> bool:
-    url = f"http://{host}:{port}/api/health"
+_FRONTEND_BUILD_ENV_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "HOME",
+        "PATH",
+        "USER",
+        "LOGNAME",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "TERM",
+        "FNM_DIR",
+        "FNM_MULTISHELL_PATH",
+        "NODE_OPTIONS",
+        "CI",
+    }
+)
+
+
+def _is_loopback_host(host: str) -> bool:
+    cleaned = (host or "").strip().lower().strip("[]")
+    if cleaned == "localhost":
+        return True
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
-            return resp.status == 200
-    except (urllib.error.URLError, TimeoutError, OSError):
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
         return False
 
 
+def _raw_local_get(
+    host: str,
+    port: int,
+    path: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 1.0,
+) -> tuple[int, dict[str, Any] | list[Any] | None]:
+    """Perform a direct loopback HTTP GET with zero proxy use and zero redirect following."""
+    if not _is_loopback_host(host):
+        return 0, None
+    conn_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    conn = http.client.HTTPConnection(conn_host, port, timeout=timeout)
+    try:
+        conn.request("GET", path, headers=headers or {"Accept": "application/json"})
+        resp = conn.getresponse()
+        status = resp.status
+        body = resp.read(65_536)
+        if status != 200:
+            return status, None
+        parsed = json.loads(body.decode("utf-8"))
+        return (status, parsed) if isinstance(parsed, (dict, list)) else (status, None)
+    except (OSError, http.client.HTTPException, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return 0, None
+    finally:
+        with contextlib.suppress(Exception):
+            conn.close()
+
+
+def _health_check(host: str, port: int, timeout: float = 0.8) -> bool:
+    """Verify loopback `/api/health` responds with the exact deterministic `db_id` of our configured `hub.db`."""
+    status, data = _raw_local_get(host, port, "/api/health", timeout=timeout)
+    if status != 200 or not isinstance(data, dict) or data.get("status") != "ok":
+        return False
+    remote_db_id = str(data.get("db_id") or "").strip()
+    if not remote_db_id:
+        return False
+    expected_db_id = hashlib.sha256(str(get_db_path().resolve()).encode("utf-8")).hexdigest()[:16]
+    return remote_db_id == expected_db_id
+
+
+def _auth_check(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, timeout: float = 1.5) -> bool:
+    """Verify the local Hub daemon's identity first, then confirm it accepts X-Kadvora-Token via O(1) `/api/auth/check`."""
+    if not _health_check(host, port, timeout=timeout):
+        return False
+    from .security import get_or_create_auth_token
+
+    tok = get_or_create_auth_token()
+    status, data = _raw_local_get(
+        host,
+        port,
+        "/api/auth/check",
+        headers={"X-Kadvora-Token": tok, "Accept": "application/json"},
+        timeout=timeout,
+    )
+    return status == 200 and isinstance(data, dict) and data.get("authenticated") is True
+
+
 def build_frontend() -> None:
-    """Compile the React/Vite frontend into backend/src/kadvora_pm/static/."""
+    """Compile the React/Vite frontend into backend/src/kadvora_pm/static/ under a strict env allowlist."""
     repo = get_repo_root()
     frontend_dir = repo / "frontend"
     if not (frontend_dir / "package.json").exists():
         raise FileNotFoundError(f"frontend/package.json not found in {frontend_dir}")
 
-    env = os.environ.copy()
+    env = {k: v for k, v in os.environ.items() if k in _FRONTEND_BUILD_ENV_ALLOWLIST}
+    env["NODE_ENV"] = "production"
     fnm_bin = Path.home() / ".local" / "share" / "fnm" / "aliases" / "default" / "bin"
     if fnm_bin.exists():
         env["PATH"] = f"{fnm_bin}:{env.get('PATH', '')}"
@@ -296,7 +397,7 @@ def start_server(
                     break
                 time.sleep(0.2)
             pids_sd = _find_uvicorn_pids(port)
-            if healthy_sd:
+            if healthy_sd and _auth_check(host, port):
                 return {
                     "running": True,
                     "healthy": True,
@@ -351,13 +452,13 @@ def start_server(
 
     pid_file.write_text(str(proc.pid), encoding="utf-8")
 
-    # Wait up to 6s for /api/health to respond
+    # Wait up to 6s for /api/health AND authenticated /api/projects parity to respond
     deadline = time.monotonic() + 6.0
     healthy = False
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             break
-        if _health_check(host, port):
+        if _auth_check(host, port):
             healthy = True
             break
         time.sleep(0.2)
@@ -381,8 +482,8 @@ def ensure_server_running(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
 ) -> dict[str, Any]:
-    """Ensure a healthy local Hub daemon is listening on `host:port` without racing concurrent callers."""
-    if _health_check(host, port):
+    """Ensure a healthy, token-authenticated local Hub daemon is listening on `host:port` without racing concurrent callers."""
+    if _health_check(host, port) and _auth_check(host, port):
         return {
             "running": True,
             "healthy": True,
@@ -397,7 +498,7 @@ def ensure_server_running(
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
         try:
             # Double-check after acquiring lock in case a parallel dispatch already booted the daemon
-            if _health_check(host, port):
+            if _health_check(host, port) and _auth_check(host, port):
                 return {
                     "running": True,
                     "healthy": True,
@@ -405,9 +506,9 @@ def ensure_server_running(
                     "url": f"http://{host}:{port}",
                 }
             res = start_server(host=host, port=port, build=False, reload=False)
-            if not res.get("healthy"):
+            if not res.get("healthy") or not _auth_check(host, port):
                 raise RuntimeError(
-                    f"Hub daemon started on http://{host}:{port} but /api/health did not respond in time."
+                    f"Hub daemon started on http://{host}:{port} but authenticated health check did not succeed."
                 )
             res["started_now"] = True
             return res

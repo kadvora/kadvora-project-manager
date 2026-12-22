@@ -12,11 +12,13 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .config import get_config_dir, get_data_dir, get_repo_root, parse_dotenv_file
-from .worktree import find_repo_root
+from .worktree import find_primary_repo_root
 
 # Env var names that must NEVER be referenced as a provider api_key_env or leaked to child CLIs
 FORBIDDEN_ENV_EXACT: frozenset[str] = frozenset(
     {
+        "ARTIFICIAL_ANALYSIS_API_KEY",
+        "ARTIFICIAL_ANALYSIS_TIER",
         "OPENROUTER_MANAGEMENT_KEY",
         "KADVORA_PM_TOKEN",
         "GITHUB_TOKEN",
@@ -62,11 +64,27 @@ def get_token_file() -> Path:
     return get_data_dir(create=False) / "hub.token"
 
 
+def read_hub_only_secret(env_name: str) -> str:
+    """Read a Hub-internal secret (such as ARTIFICIAL_ANALYSIS_API_KEY) directly from .env or daemon env without polluting os.environ."""
+    cleaned = (env_name or "").strip()
+    if not cleaned:
+        return ""
+    direct = os.environ.get(cleaned, "").strip()
+    if direct:
+        return direct
+    for env_path in (get_config_dir(create=False) / ".env", get_repo_root() / ".env"):
+        parsed = parse_dotenv_file(env_path)
+        val = (parsed.get(cleaned) or "").strip()
+        if val:
+            return val
+    return ""
+
+
 def get_or_create_auth_token(*, override: str | None = None) -> str:
     """Return the local API auth token, persisting a random 256-bit secret with chmod 600 if absent."""
     if override and override.strip():
         return override.strip()
-    env_tok = os.environ.get("KADVORA_PM_TOKEN", "").strip()
+    env_tok = os.environ.get("KADVORA_PM_TOKEN", "").strip() or read_hub_only_secret("KADVORA_PM_TOKEN")
     if env_tok:
         return env_tok
 
@@ -324,15 +342,15 @@ def get_allowed_project_roots(
 
 
 def resolve_project_root(path: Path) -> Path:
-    """Use the nearest Git checkout for project identity, keeping standalone paths intact."""
+    """Use the primary Git repository for project identity (collapsing linked worktrees), keeping standalone paths intact."""
     directory = path.expanduser().resolve()
     if directory.is_dir():
         try:
-            root = find_repo_root(directory)
+            root = find_primary_repo_root(directory)
         except FileNotFoundError:  # Git unavailable
             return directory
-        if root and directory.is_relative_to(root):
-            return root
+        if root is not None:
+            return root.resolve()
     return directory
 
 
@@ -372,7 +390,7 @@ def validate_project_path(
         )
     # Registered projects themselves become allowed roots on subsequent requests.
     project_root = resolve_project_root(resolved)
-    if not any(project_root.is_relative_to(root) for root in allowed_roots):
+    if not any(project_root == root or project_root.is_relative_to(root) for root in allowed_roots):
         raise PermissionError(f"Git repository outside authorized project roots ({project_root}).")
     return resolved
 

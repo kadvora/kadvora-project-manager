@@ -15,7 +15,7 @@ See [runtime support](CONTRIBUTING.md#runtime-support) for the distinction betwe
 
 - Keep the dashboard on the default `127.0.0.1:4310` interface. Anyone able to load the local dashboard can act through it. Avoid public tunnels, port forwarding and shared access.
 - The dashboard sends `X-Kadvora-Token` on protected API requests. The health endpoint is public. The event stream also accepts short-lived tickets. Treat tokens, tickets and stream URLs as private.
-- By default, PM stores its generated token in `~/.local/share/kadvora-pm/hub.token` with mode `0600`. Keep provider keys in `~/.config/kadvora-pm/.env` with the same permissions. PM filters known credentials from child environments and passes provider-specific keys where needed.
+- By default, PM stores its generated token in `~/.local/share/kadvora-pm/hub.token` with mode `0600`. Keep provider keys in `~/.config/kadvora-pm/.env` with the same permissions. PM filters known credentials from child environments, passes provider-specific keys only to their matching API driver, and keeps Hub-only enrichment keys (such as `ARTIFICIAL_ANALYSIS_API_KEY`, queried against the Free Tier `/api/v2/language/models/free` endpoint by default) strictly isolated inside the Hub process (excluded from global `os.environ` and listed in `FORBIDDEN_ENV_EXACT`).
 - Prompts, results, commands and diffs can contain sensitive content. Review the local database, logs, screenshots and diagnostic output before sharing them. Redact secrets and personal information.
 - Register the stdio server only with clients you trust. Its tools can delegate work, update project state and consume provider quota. Review the changes proposed by `pm sync --dry-run` and the [sync notes](README.md#connect-your-coding-tools) before changing user-level configuration.
 
@@ -30,7 +30,7 @@ The table describes what [PM's drivers](backend/src/kadvora_pm/drivers/) request
 | Provider | Read-only or plan | `supervised` | `project_autonomous` (default) | `full_auto` |
 | --- | --- | --- | --- | --- |
 | Antigravity | Plan with shell and MCP tools denied | Sandbox with MCP tools denied | Sandbox with shell commands allowed except configured denials, MCP tools denied | Skip permission prompts and pass command deny rules |
-| Codex | Read-only sandbox (`--sandbox read-only`, `--disable multi_agent_v2`, read-only local inspection only) | Workspace-write sandbox (subagents disabled) | Automatic approval review via `--approve-for-me` (subagents disabled) | Bypass approvals and sandbox (subagents disabled) |
+| Codex | Read-only sandbox (`--sandbox read-only`, `--disable multi_agent_v2`, read-only local inspection only; optional allowlisted `-c model_reasoning_effort="<low\|medium\|high\|xhigh>"`) | Workspace-write sandbox (subagents disabled) | Automatic approval review via `--approve-for-me` (subagents disabled) | Bypass approvals and sandbox (subagents disabled) |
 | Claude Code | Plan | `acceptEdits` | `dontAsk` | Skip permission checks |
 | OpenCode | Plan agent | Client defaults | Client defaults | Client defaults |
 

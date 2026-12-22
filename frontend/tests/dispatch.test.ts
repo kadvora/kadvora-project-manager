@@ -35,13 +35,30 @@ test("destination path determines inherited autonomy", () => {
 });
 
 test("effort controls mirror CLI support and fixed model suffixes", async () => {
-  const { effortMode } = await import("../src/dispatch.ts");
-  for (const id of ["codex", "claude", "opencode", "openrouter"]) {
+  const { effortMode, effortLevels } = await import("../src/dispatch.ts");
+  for (const id of ["claude", "opencode", "openrouter"]) {
     assert.equal(effortMode(id, "custom-high"), "unavailable");
+    assert.equal(effortLevels(id, "custom-high"), null);
   }
+  assert.equal(effortMode("codex", "gpt-6.3-astra"), "adjustable");
+  assert.deepEqual(effortLevels("codex", "gpt-6.3-astra"), [
+    "inherit",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+  ]);
   for (const id of ["carbon", "neon", "gemini-pro-orchestrator"]) {
     assert.equal(effortMode("agy", id), "unavailable");
   }
   assert.equal(effortMode("agy", "gemini-4-neon-high"), "high");
   assert.equal(effortMode("agy", "custom"), "adjustable");
+  assert.deepEqual(effortLevels("agy", "custom"), [
+    "none",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+  ]);
 });

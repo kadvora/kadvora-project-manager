@@ -4,42 +4,47 @@ description: >-
   Multi-CLI orchestration protocol for Kadvora Project Manager (`pm`). Activate when
   starting a new project, planning a medium/large feature, delegating subtasks
   across subscriptions (`agy`, `codex`, `claude`, `opencode`, or explicitly authorized
-  APIs), coordinating parallel Git worktrees, or searching/recording post-mortem lessons.
+  APIs), selecting cost/capability tiers (`architecture_deep`, `coding_standard`,
+  `mechanical_light`), coordinating parallel Git worktrees, or searching/recording lessons.
 ---
 
 # Kadvora Multi-CLI Orchestrator (`pm`)
 
-Use this protocol whenever you act as the primary agent ("Director") in any user project, whether you are running inside **Antigravity (`agy`)**, **Codex**, **Claude Code**, or **OpenCode**.
+Use this protocol whenever you act as the primary Frontier agent ("Director") in any user project, whether you are running inside **Antigravity (`agy`)**, **Codex**, **Claude Code**, or **OpenCode**.
 
-## 1. Startup Discovery, Quota-Pool Routing & Lesson Search
-1. Before proposing models or delegating tasks, inspect live eligibility, quota pools, and recommendations:
+## 1. Startup Discovery, Live Model Intelligence & Lesson Search
+1. Before proposing models or delegating tasks, inspect live quota pools, 3-tier candidates, and 24h synced pricing/benchmark cards:
    - MCP: `list_available_providers()`
    - CLI: `pm roster --json`
-2. **Follow `recommended_by_role`, `eligible_models`, `retired_models`, and `affinity_policy` (never hardcode model names from memory):**
-   - Never select models from an **exhausted (`0%`) quota pool** (e.g. if `agy`'s third-party pool hits `0%` while `Gemini Models` has quota, use `agy`'s eligible Gemini models, `codex`, or `claude`).
-   - Never select models listed in `retired_models` (configured via `guardrails.retired_models` in `roster.yaml`, defaulting to `gpt-6.2-sol`).
-   - Honor each provider's configured `default_model` when present in `eligible_models`, and rebalance automatically away from `"low"` (`<= 15%`) quota pools when another active coding CLI has healthy quota.
-   - **Double Paid-API Protection:** pay-per-token providers (`openrouter`, `lutheos`, `openuncensored`, custom OpenAI-compatible APIs, and `opencode` API billing) are **disabled by default** (`paid_api_protection.allow_paid_api_delegation == false`) and bounded by `max_daily_paid_api_usd`. Only invoke them when unlocked in Guardrails (within the daily USD cap) OR when the user explicitly requests a paid API (`allow_paid_api=True` / `--allow-paid-api`, still bounded by the daily cap).
+2. **Use `recommended_by_tier`, `model_intelligence`, `recommended_by_role`, and `eligible_models` (never guess slugs or prices from memory):**
+   - Never select models from an **exhausted (`0%`) quota pool** or `retired_models` (configured via `guardrails.retired_models`, default `["gpt-6.2-sol"]`).
+   - Rebalance automatically away from `"low"` (`<= 15%`) quota pools when another active coding CLI has healthy quota.
+   - Each provider's `default_model` is the default preference **within `coding_standard`** — you are explicitly authorized to override `model` and `effort` (`low|medium|high|xhigh` on Codex and adjustable Antigravity models) to match the subtask's cognitive complexity.
+   - **Double Paid-API Protection:** pay-per-token providers (`openrouter`, `lutheos`, `openuncensored`, custom APIs, and `opencode` API billing) are **disabled by default** (`paid_api_protection.allow_paid_api_delegation == false`) and guarded by `max_daily_paid_api_usd`. Invoke them only when unlocked in Guardrails or explicitly requested by the user (`allow_paid_api=True` / `--allow-paid-api`).
 3. **Search past lessons before acting (`search_lessons` / `pm lessons search "<keywords>"`):**
    - Before starting a medium/large task or retrying an error, query `search_lessons` for the current project so you never repeat previously solved bugs.
    - When starting a brand-new project or large feature with ambiguous requirements, ask **3–5 short clarifying questions** (with your recommended option) before writing code.
 
-## 2. Warm-Cache Affinity vs. `pm delegate` (Strict Hub-and-Spoke)
+## 2. Architect → Executor 3-Tier Routing & Warm-Cache Affinity
 
-Follow this boundary strictly to maximize prompt-cache speed (~90% input discount) while preventing file collisions and recursive loops:
+As a Frontier Director, **always inspect the relevant files and define contracts first**, then choose between staying in your active session vs. delegating to the right execution tier:
 
-1. **Stay in your current Director chat (or use Native Subagents: `multi_agent_v2` in Codex / `invoke_subagent` in `agy`) when:**
-   - The subtask is **read-only exploration, bug triage, test inspection**, or a **single-module / isolated edit** where your active Director model performs comparably ("near-tie" — crossing CLIs on a near-tie wastes warm prompt cache and adds cold-start latency).
-2. **Use `pm delegate` (`delegate_task` MCP) when:**
-   - **Parallel multi-module code writing (`--isolation worktree`, `wait=False` / `--async`):** each CLI worker (`agy`, `codex`, `claude`, or unlocked `opencode`) edits an isolated branch `agents/<base>/<role>-<id>` inside `.pm-worktrees/<run_id>`, distributing load across active subscriptions and passing through the Diff Gate before merging.
-   - **Rebalancing low/exhausted quotas or leveraging a clear specialist gap:**
-     - **Frontend / UI / Visual Design** → `recommended_by_role.frontend` (CLI providers only).
-     - **Backend / Data / Complex Logic / Hard Debugging** → `recommended_by_role.backend` (CLI providers only).
-     - **Independent Code & Security Review (`--isolation readonly`)** → **cross-family whenever another eligible model family is available** (`review_for_agy_code`, `review_for_codex_code`, `review_for_claude_code`, or `api_second_opinion` across `openrouter` / `lutheos` / `openuncensored` when paid APIs are unlocked; falls back to same-family only on single-provider setups).
-   - **Advancing a second product** in the background while keeping your current chat focused.
-   - **Continuing a specialist's prior worktree/session** via `pm resume <run_id> "<follow-up>"` (`resume_task`).
+1. **Warm-Cache Session Affinity (Stay in Active Director Chat or `pm resume`):**
+   - Warm prompt-cache discounts (up to `20×` cheaper input reads, e.g. `$0.40/M` cached vs `$8.00/M` cold on `gpt-6.3-astra`) apply **only to your active interactive session or `pm resume` of an open worker thread** — a fresh external `pm delegate` subprocess starts cold.
+   - Stay in your current chat for coupled edits, urgent critical-path blockers, or single-module tasks where another CLI offers only a marginal (`1–3` point) benchmark difference.
+2. **Three Execution Tiers When Delegating (`pm delegate` / `delegate_task`):**
+   - **`architecture_deep`** (*complex state, concurrency, auth/security, ambiguous debugging, risky refactors*):
+     - Candidates: `gpt-6.3-astra` (`effort="high"` / `"xhigh"`), `gemini-4-carbon-high`, `claude/opus`.
+   - **`coding_standard`** (*bounded feature implementation with clear contracts, UI components, standard tests*):
+     - Candidates: `gemini-4-neon-high`, `gpt-6.3-astra` (`effort="low"` / `"medium"`), `claude/sonnet`.
+   - **`mechanical_light`** (*closed-contract mechanical work verified by the Director first: batched i18n translations preserving keys/ICU placeholders, mechanical symbol renames, structured doc formatting, read-only extraction*):
+     - Candidates: `gpt-6-luna` (`$0.10/$0.50`, `effort="low"` or `"medium"` — `80×` lower reference cost than `Astra`), `claude/haiku` (`$0.10/$0.50`), `gemini-4-hydrogen-medium` / `helium-medium`, or authorized `deepseek-v4.1-flash`.
+     - **Contract & batching rule for `mechanical_light`:** group mechanical files into 1–3 coherent batches (do not spawn 15 separate worktrees for 15 translation files), specify exact invariants (keys, types, automated validation command), and **never** assign open-ended design or coupled stateful refactors to `mechanical_light`.
+     - When using native in-chat subagents for simple mechanical/search sidecars, you are also authorized to select lighter native tiers where supported (`flash` / `flash_lite` in Antigravity, `gpt-6-luna` in Codex, `haiku` in Claude Code).
+   - **Independent Code & Security Review (`--isolation readonly`):**
+     - Cross-family whenever another eligible model family is available (`review_for_agy_code`, `review_for_codex_code`, `review_for_claude_code`, or `api_second_opinion` when paid APIs are unlocked).
 3. **Strict Hub-and-Spoke Hierarchy (`max_depth = 1`, Zero Worker → Worker Delegation):**
-   - **All delegated workers are terminal nodes.** A worker must **never** call `pm delegate`, `pm resume`, or spawn nested subagents; it delivers its result (or reports a blocker via `pm msg send --to parent`) back to the Director, and the Director coordinates the next step.
+   - **All delegated workers are terminal nodes.** A worker must **never** call `pm delegate`, `pm resume`, or spawn nested subagents; it delivers its result (or reports a blocker via `pm msg send --to parent`) back to the Director.
 
 ### Mandatory Department Role Map (`--role` / `role_name`)
 Assign `role_name` accurately so every task routes to the right 2D Office room:
@@ -52,9 +57,7 @@ Assign `role_name` accurately so every task routes to the right 2D Office room:
 - Register umbrella coordination runs with `register_external_run(task_title="...", role_name="director", origin="director", project_path=...)`, update with `update_external_run`, and close with `complete_external_run`.
 - Register direct infra phases (`origin="director"`, `role_name="infra"|"backend"|"frontend"|"qa"|"security"`) and native subagents (`origin="subagent"`) so the Kanban Board and 2D Office reflect live work.
 
-## 3. Shared Agreements, Failure Recovery (`--supersedes`) & Durable Lessons
+## 3. Shared Agreements, Failure Recovery (`--supersedes`) & Weekly Efficiency Review
 - **Shared contracts:** before parallel backend + frontend worktrees start, publish API/schema contracts with `set_board_entry` (`pm board set`).
-- **Zero orphan failures in «Attention / Review»:**
-  - When retrying a failed, killed, or stuck worker, **always** pass `supersedes_run_id="<failed_run_id>"` (`--supersedes <failed_run_id>`): `pm` stops the stuck process first and auto-resolves the old failure once the substitute finishes in `done`.
-  - When a failure is covered another way or obsolete, close it explicitly with `resolve_failed_run` (`pm resolve`) — never move a failed card to `done`.
-- **Save durable lessons without bloating global prompts:** when a non-obvious bug or recurring root cause is fixed, record it via `save_lesson(..., scope="project"|"global")` (or `pm postmortem <run_id> --save-lesson`). It becomes immediately searchable via `search_lessons` across sessions without inflating `AGENTS.md`.
+- **Zero orphan failures in «Attention / Review»:** when retrying a failed, killed, or stuck worker, **always** pass `supersedes_run_id="<failed_run_id>"` (`--supersedes <failed_run_id>`), and close obsolete failures with `resolve_failed_run` (`pm resolve`).
+- **Durable lessons & weekly scorecard:** record non-obvious root causes via `save_lesson(..., scope="project"|"global")`, and evaluate week-over-week efficiency & quality via `pm usage --compare --days 7` (or the **Accounting → Weekly Scorecard & Catalog** panel in the dashboard).

@@ -88,12 +88,30 @@ _GIT_STRIP_ENV_SUFFIXES = (
 )
 
 
+_GIT_CONTEXT_ENV_KEYS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_PREFIX",
+    }
+)
+
+
 def _sanitized_git_env() -> dict[str, str]:
-    """Build a child environment for Hub-driven Git commands without provider API keys or Hub tokens."""
+    """Build a child environment for Hub-driven Git commands without provider keys, Hub tokens, or inherited GIT_* overrides."""
     clean: dict[str, str] = {}
     for key, value in os.environ.items():
         upper = key.upper()
-        if upper.startswith(_GIT_STRIP_ENV_PREFIXES) or upper.endswith(_GIT_STRIP_ENV_SUFFIXES):
+        if (
+            upper in _GIT_CONTEXT_ENV_KEYS
+            or upper.startswith(_GIT_STRIP_ENV_PREFIXES)
+            or upper.endswith(_GIT_STRIP_ENV_SUFFIXES)
+        ):
             continue
         clean[key] = value
     clean["GIT_TERMINAL_PROMPT"] = "0"
@@ -570,6 +588,91 @@ def find_repo_root(path: Path) -> Path | None:
     return Path(out) if out else None
 
 
+def find_primary_repo_root(path: Path) -> Path | None:
+    """Resolve the canonical primary checkout for `path`, collapsing linked Git worktrees to their main repo.
+
+    Standalone nested Git repositories (`repo/nested` with their own `.git/`) and Git submodules keep their
+    own repository identity (`git_dir == common_dir`), whereas linked worktrees (`git worktree add`, including
+    `<repo>/.pm-worktrees/*` or sibling worktrees) share `--git-common-dir` and resolve to the main worktree.
+    """
+    proc = _git(
+        ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"],
+        cwd=path,
+        read_only=True,
+    )
+    if proc.returncode != 0:
+        return find_repo_root(path)
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    if len(lines) < 3:
+        return Path(lines[0]).resolve() if lines else None
+    toplevel = Path(lines[0]).resolve()
+    git_dir = Path(lines[1]).resolve()
+    common_dir = Path(lines[2]).resolve()
+    if git_dir == common_dir:
+        return toplevel
+
+    wt_proc = _git(["worktree", "list", "--porcelain"], cwd=path, read_only=True)
+    if wt_proc.returncode == 0 and wt_proc.stdout.strip():
+        first_block = wt_proc.stdout.split("\n\n", 1)[0].splitlines()
+        main_wt: Path | None = None
+        is_bare = False
+        for ln in first_block:
+            if ln == "bare":
+                is_bare = True
+            elif ln.startswith("worktree "):
+                raw_wt = ln[len("worktree ") :].strip()
+                if raw_wt:
+                    main_wt = Path(raw_wt).resolve()
+        if is_bare:
+            return toplevel
+        if main_wt is not None:
+            return main_wt
+
+    if common_dir.name == ".git" and common_dir.parent.is_dir():
+        return common_dir.parent.resolve()
+    return toplevel
+
+
+def _resolve_target_checkout(
+    repo_root: Path,
+    target_branch: str | None,
+    *,
+    exclude_worktree: Path | None = None,
+) -> Path:
+    """Return the active checkout currently holding `target_branch` (if checked out in a linked worktree), else `repo_root`.
+
+    Git forbids checking out a branch in `repo_root` while that branch is already checked out in a linked worktree,
+    so branch health checks and merges targeting `target_branch` must operate on the worktree owning that branch.
+    """
+    if not target_branch or target_branch == "HEAD" or not repo_root.exists():
+        return repo_root
+    wt_proc = _git(["worktree", "list", "--porcelain"], cwd=repo_root, read_only=True)
+    if wt_proc.returncode != 0 or not wt_proc.stdout.strip():
+        return repo_root
+    expected_ref = f"refs/heads/{target_branch}"
+    excluded_resolved = exclude_worktree.resolve() if exclude_worktree is not None else None
+    for block in wt_proc.stdout.strip().split("\n\n"):
+        wt_dir: Path | None = None
+        branch_ref = ""
+        is_bare = False
+        for ln in block.splitlines():
+            if ln == "bare":
+                is_bare = True
+            elif ln.startswith("worktree "):
+                raw_wt = ln[len("worktree ") :].strip()
+                if raw_wt:
+                    wt_dir = Path(raw_wt).resolve()
+            elif ln.startswith("branch "):
+                branch_ref = ln[len("branch ") :].strip()
+        if is_bare or wt_dir is None or branch_ref != expected_ref:
+            continue
+        if excluded_resolved is not None and wt_dir == excluded_resolved:
+            continue
+        if wt_dir.is_dir():
+            return wt_dir
+    return repo_root
+
+
 def get_current_branch(repo_root: Path) -> str:
     proc = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_root, read_only=True)
     if proc.returncode != 0:
@@ -643,9 +746,10 @@ def create_worktree(
             )
 
         branch_name = build_agent_branch_name(base_branch, role_name, run_id)
-        worktrees_dir = repo_root / ".pm-worktrees"
+        primary_root = find_primary_repo_root(project_path) or repo_root
+        worktrees_dir = primary_root / ".pm-worktrees"
         worktrees_dir.mkdir(parents=True, exist_ok=True)
-        _ensure_local_exclude(repo_root)
+        _ensure_local_exclude(primary_root)
 
         worktree_path = worktrees_dir / run_id
         proc = _git(
@@ -657,7 +761,7 @@ def create_worktree(
             raise WorktreeError(f"Could not create worktree {branch_name}: {proc.stderr.strip()}")
 
         return WorktreeInfo(
-            repo_root=repo_root,
+            repo_root=primary_root,
             worktree_path=worktree_path,
             base_branch=base_branch,
             base_commit=base_commit,
@@ -1091,8 +1195,9 @@ def _merge_agent_branch_locked(
             f"({', '.join(committed_sensitive[:5])}). Remove them from branch history or discard the worktree."
         )
 
-    _require_no_pending_git_operation(repo_root)
-    main_status = _git(["status", "--porcelain"], cwd=repo_root, read_only=True)
+    target_root = _resolve_target_checkout(repo_root, target_branch, exclude_worktree=worktree_path)
+    _require_no_pending_git_operation(target_root)
+    main_status = _git(["status", "--porcelain"], cwd=target_root, read_only=True)
     if main_status.returncode != 0:
         raise WorktreeError(f"Could not check main repository status: {main_status.stderr.strip()}")
     if main_status.stdout.strip():
@@ -1101,7 +1206,7 @@ def _merge_agent_branch_locked(
         )
 
     # Capture final committed diff + complete manifest directly from immutable `hist_base..source_sha` BEFORE
-    # mutating repo_root; capture failures abort the merge cleanly while preserving repo_root and worktree intact.
+    # mutating target_root; capture failures abort the merge cleanly while preserving target_root and worktree intact.
     final_diff_stat = ""
     final_diff = ""
     final_diff_manifest: list[dict[str, Any]] | None = None
@@ -1131,28 +1236,28 @@ def _merge_agent_branch_locked(
     protected_this_merge: set[str] = set()
     t_rev = _git(
         ["rev-parse", "--verify", f"refs/heads/{target_branch}^{{commit}}"],
-        cwd=repo_root,
+        cwd=target_root,
         read_only=True,
     )
     if t_rev.returncode != 0 or not t_rev.stdout.strip():
         raise WorktreeError(f"Could not resolve target branch '{target_branch}': {t_rev.stderr.strip()}")
     target_sha = t_rev.stdout.strip()
 
-    # Protect ignored files in `repo_root` against overwrites by branch switching OR incoming merge files
-    original_branch = get_current_branch(repo_root)
-    original_commit = get_head_commit(repo_root)
+    # Protect ignored files in `target_root` against overwrites by branch switching OR incoming merge files
+    original_branch = get_current_branch(target_root)
+    original_commit = get_head_commit(target_root)
     if original_branch != target_branch:
         if not original_commit:
             raise WorktreeError("Could not determine original HEAD commit before switching branches.")
-        switch_conflicts = _find_ignored_overwrite_conflicts(repo_root, original_commit, target_sha)
+        switch_conflicts = _find_ignored_overwrite_conflicts(target_root, original_commit, target_sha)
         if switch_conflicts:
             raise WorktreeError(
                 "Merge blocked to avoid overwriting ignored files while switching branches "
                 f"({', '.join(switch_conflicts[:5])}). Move or back them up before merging."
             )
-    merge_base_proc = _git(["merge-base", target_sha, source_sha], cwd=repo_root, read_only=True)
+    merge_base_proc = _git(["merge-base", target_sha, source_sha], cwd=target_root, read_only=True)
     incoming_from = merge_base_proc.stdout.strip() if merge_base_proc.returncode == 0 and merge_base_proc.stdout.strip() else target_sha
-    ignored_conflicts = _find_ignored_overwrite_conflicts(repo_root, incoming_from, source_sha)
+    ignored_conflicts = _find_ignored_overwrite_conflicts(target_root, incoming_from, source_sha)
     if ignored_conflicts:
         raise WorktreeError(
             "Merge blocked to avoid overwriting ignored files in the main repository "
@@ -1162,7 +1267,7 @@ def _merge_agent_branch_locked(
     safe_target = _slugify(target_branch, max_len=36)
     unique_slug = _slugify(run_id, max_len=16) if run_id else _slugify(branch_name, max_len=16)
     pre_merge_backup_ref = _create_unique_backup_ref(
-        repo_root,
+        target_root,
         f"refs/kadvora-backups/pre-merge-{safe_target}-{unique_slug}",
         target_sha,
     )
@@ -1171,7 +1276,7 @@ def _merge_agent_branch_locked(
     # Preserve full source commit history (including any intermediate staged-index snapshots) before squash cleanup
     if squash and cleanup and branch_name and branch_name.startswith("agents/"):
         source_backup_ref = _create_unique_backup_ref(
-            repo_root,
+            target_root,
             f"refs/kadvora-backups/pre-squash-{_slugify(branch_name, max_len=48)}",
             source_sha,
             protected_refs=protected_this_merge,
@@ -1182,13 +1287,13 @@ def _merge_agent_branch_locked(
     restore_error = ""
     operation_error: Exception | None = None
     if original_branch != target_branch:
-        sw = _git(["switch", "--no-overwrite-ignore", target_branch], cwd=repo_root, disable_hooks=True)
+        sw = _git(["switch", "--no-overwrite-ignore", target_branch], cwd=target_root, disable_hooks=True)
         if sw.returncode != 0:
             raise WorktreeError(f"Could not switch to {target_branch}: {sw.stderr.strip()}")
         switched_branch = True
 
     try:
-        _require_no_pending_git_operation(repo_root)
+        _require_no_pending_git_operation(target_root)
         # Always merge the verified `source_sha` (never an unqualified branch name that a tag could shadow)
         merge_cmd = (
             ["merge", "--no-overwrite-ignore", "--squash", source_sha]
@@ -1204,25 +1309,25 @@ def _merge_agent_branch_locked(
                 f"merge(agent): {branch_name} into {target_branch}",
             ]
         )
-        mproc = _git(merge_cmd, cwd=repo_root, disable_hooks=True)
+        mproc = _git(merge_cmd, cwd=target_root, disable_hooks=True)
         if mproc.returncode != 0 and (
             "signing" in (mproc.stderr or "").lower() or "gpg" in (mproc.stderr or "").lower()
         ):
             # If Git already prepared MERGE_HEAD and only failed while signing the merge commit, conclude it
             # with `commit --no-edit` instead of repeating `git merge` over an already-pending merge!
-            pending_mh = _git(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], cwd=repo_root, read_only=True)
+            pending_mh = _git(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], cwd=target_root, read_only=True)
             if not squash and pending_mh.returncode == 0 and pending_mh.stdout.strip() == source_sha:
                 mproc = _git(
                     ["-c", "commit.gpgsign=false", "commit", "--no-verify", "--no-edit"],
-                    cwd=repo_root,
+                    cwd=target_root,
                     disable_hooks=True,
                 )
             elif pending_mh.returncode != 0:
-                mproc = _git(["-c", "commit.gpgsign=false", *merge_cmd], cwd=repo_root, disable_hooks=True)
+                mproc = _git(["-c", "commit.gpgsign=false", *merge_cmd], cwd=target_root, disable_hooks=True)
         if mproc.returncode != 0:
             if squash:
                 # `git merge --squash` creates no MERGE_HEAD, so `merge --abort` fails; reset --merge restores cleanly
-                rollback = _git(["reset", "--merge"], cwd=repo_root, disable_hooks=True)
+                rollback = _git(["reset", "--merge"], cwd=target_root, disable_hooks=True)
                 if rollback.returncode != 0:
                     raise WorktreeError(
                         f"Merge conflict integrating {branch_name} into {target_branch} and automatic rollback "
@@ -1231,11 +1336,11 @@ def _merge_agent_branch_locked(
                     )
             else:
                 has_mh = (
-                    _git(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], cwd=repo_root, read_only=True).returncode
+                    _git(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], cwd=target_root, read_only=True).returncode
                     == 0
                 )
                 if has_mh:
-                    rollback = _git(["merge", "--abort"], cwd=repo_root, disable_hooks=True)
+                    rollback = _git(["merge", "--abort"], cwd=target_root, disable_hooks=True)
                     if rollback.returncode != 0:
                         raise WorktreeError(
                             f"Merge conflict integrating {branch_name} into {target_branch} and automatic rollback "
@@ -1243,9 +1348,9 @@ def _merge_agent_branch_locked(
                             f"Merge: {mproc.stdout.strip()} {mproc.stderr.strip()}"
                         )
                 else:
-                    post_st = _git(["status", "--porcelain"], cwd=repo_root, read_only=True)
+                    post_st = _git(["status", "--porcelain"], cwd=target_root, read_only=True)
                     if post_st.returncode != 0 or post_st.stdout.strip():
-                        rollback = _git(["reset", "--merge"], cwd=repo_root, disable_hooks=True)
+                        rollback = _git(["reset", "--merge"], cwd=target_root, disable_hooks=True)
                         if rollback.returncode != 0:
                             raise WorktreeError(
                                 f"Merge failed integrating {branch_name} into {target_branch} and automatic rollback "
@@ -1259,9 +1364,9 @@ def _merge_agent_branch_locked(
 
         if squash:
             # Check staged changes via exit code (locale-independent: 0 = no staged diff, 1 = staged diff)
-            staged_probe = _git(["diff", "--cached", "--quiet", "--exit-code"], cwd=repo_root, read_only=True)
+            staged_probe = _git(["diff", "--cached", "--quiet", "--exit-code"], cwd=target_root, read_only=True)
             if staged_probe.returncode not in (0, 1):
-                rollback = _git(["reset", "--merge"], cwd=repo_root, disable_hooks=True)
+                rollback = _git(["reset", "--merge"], cwd=target_root, disable_hooks=True)
                 if rollback.returncode != 0:
                     raise WorktreeError(
                         f"Could not check index after squash of {branch_name} and rollback failed: "
@@ -1273,7 +1378,7 @@ def _merge_agent_branch_locked(
             if staged_probe.returncode == 1:
                 sproc = _git(
                     ["commit", "--no-verify", "-m", f"feat(agent): squash {branch_name} into {target_branch}"],
-                    cwd=repo_root,
+                    cwd=target_root,
                     disable_hooks=True,
                 )
                 if sproc.returncode != 0:
@@ -1286,11 +1391,11 @@ def _merge_agent_branch_locked(
                             "-m",
                             f"feat(agent): squash {branch_name} into {target_branch}",
                         ],
-                        cwd=repo_root,
+                        cwd=target_root,
                         disable_hooks=True,
                     )
                 if sproc.returncode != 0:
-                    rollback = _git(["reset", "--merge"], cwd=repo_root, disable_hooks=True)
+                    rollback = _git(["reset", "--merge"], cwd=target_root, disable_hooks=True)
                     if rollback.returncode != 0:
                         raise WorktreeError(
                             f"Squash commit failed for {branch_name} and automatic rollback could not be verified "
@@ -1302,11 +1407,11 @@ def _merge_agent_branch_locked(
                     )
         else:
             # Verify Git actually completed the merge commit (guards against branch.<name>.mergeOptions=--no-commit)
-            merge_head = _git(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], cwd=repo_root, read_only=True)
-            integrated = _git(["merge-base", "--is-ancestor", source_sha, "HEAD"], cwd=repo_root, read_only=True)
+            merge_head = _git(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], cwd=target_root, read_only=True)
+            integrated = _git(["merge-base", "--is-ancestor", source_sha, "HEAD"], cwd=target_root, read_only=True)
             if merge_head.returncode == 0 or integrated.returncode != 0:
                 if merge_head.returncode == 0:
-                    rollback = _git(["merge", "--abort"], cwd=repo_root, disable_hooks=True)
+                    rollback = _git(["merge", "--abort"], cwd=target_root, disable_hooks=True)
                     if rollback.returncode != 0:
                         raise WorktreeError(
                             f"Git left a pending merge ({branch_name} into {target_branch}) and automatic rollback "
@@ -1327,7 +1432,7 @@ def _merge_agent_branch_locked(
                 if original_branch == "HEAD" and original_commit
                 else ["switch", "--no-overwrite-ignore", original_branch]
             )
-            restored = _git(restore_args, cwd=repo_root, disable_hooks=True)
+            restored = _git(restore_args, cwd=target_root, disable_hooks=True)
             if restored.returncode != 0:
                 restore_error = restored.stderr.strip() or f"Could not restore {original_branch}"
                 if operation_error is not None:
@@ -2106,17 +2211,18 @@ def preview_worktree_diff(
     current_branch = ""
     if worktree_state_warning:
         _add_warning("worktree_state", worktree_state_warning, {"detail": worktree_state_warning})
-    if repo_root.exists():
-        current_branch = get_current_branch(repo_root)
+    target_root = _resolve_target_checkout(repo_root, target_branch, exclude_worktree=worktree_path)
+    if target_root.exists():
+        current_branch = get_current_branch(target_root)
         if has_live_worktree:
-            if branch_name and not _resolve_valid_commit(repo_root, f"refs/heads/{branch_name}"):
+            if branch_name and not _resolve_valid_commit(target_root, f"refs/heads/{branch_name}"):
                 refs_valid = False
                 _add_warning(
                     "missing_source_branch",
                     f"Source branch '{branch_name}' does not exist.",
                     {"branch": branch_name},
                 )
-            if has_explicit_target and not _resolve_valid_commit(repo_root, f"refs/heads/{target_branch}"):
+            if has_explicit_target and not _resolve_valid_commit(target_root, f"refs/heads/{target_branch}"):
                 refs_valid = False
                 _add_warning(
                     "missing_target_branch",
@@ -2124,11 +2230,11 @@ def preview_worktree_diff(
                     {"branch": str(target_branch)},
                 )
         try:
-            _require_no_pending_git_operation(repo_root)
+            _require_no_pending_git_operation(target_root)
         except WorktreeError as exc:
             repo_clean = False
             _add_warning("pending_git_op", str(exc), {"detail": str(exc)})
-        main_st = _git(["status", "--porcelain"], cwd=repo_root, read_only=True)
+        main_st = _git(["status", "--porcelain"], cwd=target_root, read_only=True)
         if main_st.returncode != 0:
             repo_clean = False
             _add_warning(

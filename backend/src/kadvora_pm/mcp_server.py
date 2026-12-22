@@ -8,6 +8,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
+from .catalog import get_catalog_status_summary, refresh_model_catalog
 from .config import detect_providers, load_local_env, load_roster
 from .db import HubDB
 from .routing import build_routing_snapshot
@@ -27,18 +28,34 @@ load_local_env()
 
 @mcp.tool()
 def list_available_providers(probe_versions: bool = False) -> dict[str, Any]:
-    """List all configured CLI/API providers, live quota pools, eligible models, role-based recommendations, and spend protection."""
+    """List all configured CLI/API providers, live quota pools, 3-tier recommendations (`architecture_deep`, `coding_standard`, `mechanical_light`), model pricing/benchmark intelligence, warm-cache affinity, and spend protection."""
     roster = load_roster()
     prov_objs = detect_providers(roster=roster, probe_versions=probe_versions)
     routing = build_routing_snapshot(roster=roster, providers=prov_objs)
     return {
         "providers": routing["providers"],
         "recommended_by_role": routing["recommended_by_role"],
+        "recommended_by_tier": routing["recommended_by_tier"],
+        "model_intelligence": routing["model_intelligence"],
+        "catalog_status": routing["catalog_status"],
         "paid_api_protection": routing["paid_api_protection"],
         "affinity_policy": routing["affinity_policy"],
         "retired_models": routing["retired_models"],
         "guardrails": roster.get("guardrails", {}),
     }
+
+
+@mcp.tool()
+def refresh_live_model_catalog(force: bool = True) -> dict[str, Any]:
+    """Refresh or inspect the 24h live model pricing & Artificial Analysis v2 benchmark catalog."""
+    refresh_model_catalog(force=force)
+    roster = load_roster()
+    pairs: list[tuple[str, str]] = []
+    for p in detect_providers(roster=roster):
+        for m in ([p.default_model] if p.default_model else []) + list(p.models or []):
+            if m:
+                pairs.append((p.id, m))
+    return get_catalog_status_summary(roster_models=pairs)
 
 
 @mcp.tool()
@@ -445,6 +462,8 @@ def register_external_run(
     origin: str = "",
     provider: str = "agy",
     model: str = "",
+    effort: str = "",
+    billing_type: str = "",
     prompt: str = "",
     caller_label: str = "Director",
     root_run_id: str | None = None,
@@ -470,6 +489,8 @@ def register_external_run(
             origin=origin,
             provider=provider,
             model=model,
+            effort=effort,
+            billing_type=billing_type,
             prompt=prompt,
             caller_label=caller_label,
             root_run_id=root_run_id,

@@ -51,6 +51,7 @@ import type {
 import { QuotaCardsGrid } from "./CostsView";
 import type { HirePreset } from "./DelegateModal";
 import { HorizontalScrollRail } from "./HorizontalScrollRail";
+import { WeeklyEfficiencyPanel } from "./WeeklyEfficiencyPanel";
 import {
   classifyRunDepartment,
   collapseRunsByThread,
@@ -125,6 +126,7 @@ export function OfficePopupModal({
   const [expandedLessonTech, setExpandedLessonTech] = useState<Set<string>>(new Set());
   const [expandedBoardTech, setExpandedBoardTech] = useState<Set<string>>(new Set());
   const [loadingQuotas, setLoadingQuotas] = useState(false);
+  const [accountingTab, setAccountingTab] = useState<"quotas" | "scorecard">("quotas");
   const [cafePage, setCafePage] = useState(1);
   const [cafePageSize, setCafePageSize] = useState<number>(CAFE_PAGE_SIZES[0]);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -319,7 +321,9 @@ export function OfficePopupModal({
             ? "h-[630px] max-h-[90vh]"
             : hotspot === "cafe"
               ? "h-[680px] max-h-[88vh]"
-              : "max-h-[88vh]"
+              : hotspot === "accounting"
+                ? "h-[min(720px,88vh)]"
+                : "max-h-[88vh]"
         }`}
       >
         {/* Header */}
@@ -357,57 +361,99 @@ export function OfficePopupModal({
         <div ref={contentRef} className="flex-1 overflow-y-auto p-5 space-y-5">
           {hotspot === "accounting" && (
             <>
-              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-                <div className="ui-inset rounded-xl p-4">
-                  <div className="text-xs font-medium text-[var(--sem-ok-text)]">
-                    {t("popup.accounting.apiSpend30d")}
-                  </div>
-                  <div className="mt-1.5 font-mono text-2xl font-bold text-[var(--ui-text)] tabular-nums">
-                    ${(usage?.totals.api_spend_usd || 0).toFixed(4)}
-                  </div>
-                  {usage?.totals.api_reported_usd != null && (
-                    <p className="mt-1 text-xs text-[var(--ui-text-muted)]">
-                      {t("costs.breakdown", {
-                        reported: usage.totals.api_reported_usd.toFixed(4),
-                        estimated: usage.totals.api_estimated_usd.toFixed(4),
-                        unknown: usage.totals.api_unknown_runs,
-                      })}
-                    </p>
-                  )}
-                </div>
-                <div className="ui-inset rounded-xl p-4">
-                  <div className="text-xs font-medium text-[var(--sem-info-text)]">
-                    {t("popup.accounting.subEquiv")}
-                  </div>
-                  <div className="mt-1.5 font-mono text-2xl font-bold text-[var(--ui-text)] tabular-nums">
-                    ~${(usage?.totals.subscription_equiv_usd || 0).toFixed(2)}
-                  </div>
-                </div>
-                <div className="ui-inset rounded-xl p-4">
-                  <div className="text-xs font-medium text-[var(--ui-text-muted)]">
-                    {t("popup.accounting.promptsTokens")}
-                  </div>
-                  <div className="mt-1.5 font-mono text-2xl font-bold text-[var(--ui-text)] tabular-nums">
-                    {usage?.totals.total_runs || 0}{" "}
-                    <span className="text-xs font-normal text-[var(--ui-text-muted)]">
-                      ({((usage?.totals.total_input_tokens || 0) + (usage?.totals.total_output_tokens || 0)).toLocaleString(locale)} tok)
-                    </span>
-                  </div>
-                </div>
+              <div
+                role="tablist"
+                aria-label={t("popup.accounting.tabsAria")}
+                className="inline-flex rounded-xl border border-[var(--ui-border-strong)] bg-[var(--ui-inset)] p-1 text-sm"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={accountingTab === "quotas"}
+                  onClick={() => setAccountingTab("quotas")}
+                  className={`rounded-lg px-3.5 py-1.5 font-medium transition ${
+                    accountingTab === "quotas"
+                      ? "ui-pill-active"
+                      : "text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)]"
+                  }`}
+                >
+                  {t("popup.accounting.tabQuotas")}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={accountingTab === "scorecard"}
+                  onClick={() => setAccountingTab("scorecard")}
+                  className={`rounded-lg px-3.5 py-1.5 font-medium transition ${
+                    accountingTab === "scorecard"
+                      ? "ui-pill-active"
+                      : "text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)]"
+                  }`}
+                >
+                  {t("popup.accounting.tabScorecard")}
+                </button>
               </div>
-              <QuotaCardsGrid
-                quotas={quotas}
-                loading={loadingQuotas}
-                compact
-                onRefresh={() => {
-                  setLoadingQuotas(true);
-                  api
-                    .getQuotas(true)
-                    .then(setQuotas)
-                    .catch(() => {})
-                    .finally(() => setLoadingQuotas(false));
-                }}
-              />
+
+              {accountingTab === "quotas" ? (
+                <>
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                    <div className="ui-inset rounded-xl p-4">
+                      <div className="text-xs font-medium text-[var(--sem-ok-text)]">
+                        {t("popup.accounting.apiSpend30d")}
+                      </div>
+                      <div className="mt-1.5 font-mono text-2xl font-bold text-[var(--ui-text)] tabular-nums">
+                        ${(usage?.totals.api_spend_usd || 0).toFixed(4)}
+                      </div>
+                      {usage?.totals.api_reported_usd != null && (
+                        <p className="mt-1 text-xs text-[var(--ui-text-muted)]">
+                          {t("costs.breakdown", {
+                            reported: usage.totals.api_reported_usd.toFixed(4),
+                            estimated: usage.totals.api_estimated_usd.toFixed(4),
+                            unknown: usage.totals.api_unknown_runs,
+                          })}
+                        </p>
+                      )}
+                    </div>
+                    <div className="ui-inset rounded-xl p-4">
+                      <div className="text-xs font-medium text-[var(--sem-info-text)]">
+                        {t("popup.accounting.subEquiv")}
+                      </div>
+                      <div className="mt-1.5 font-mono text-2xl font-bold text-[var(--ui-text)] tabular-nums">
+                        ~${(usage?.totals.subscription_equiv_usd || 0).toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="ui-inset rounded-xl p-4">
+                      <div className="text-xs font-medium text-[var(--ui-text-muted)]">
+                        {t("popup.accounting.promptsTokens")}
+                      </div>
+                      <div className="mt-1.5 font-mono text-2xl font-bold text-[var(--ui-text)] tabular-nums">
+                        {usage?.totals.total_runs || 0}{" "}
+                        <span className="text-xs font-normal text-[var(--ui-text-muted)]">
+                          ({((usage?.totals.total_input_tokens || 0) + (usage?.totals.total_output_tokens || 0)).toLocaleString(locale)} tok)
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <QuotaCardsGrid
+                    quotas={quotas}
+                    loading={loadingQuotas}
+                    compact
+                    onRefresh={() => {
+                      setLoadingQuotas(true);
+                      api
+                        .getQuotas(true)
+                        .then(setQuotas)
+                        .catch(() => {})
+                        .finally(() => setLoadingQuotas(false));
+                    }}
+                  />
+                </>
+              ) : (
+                <WeeklyEfficiencyPanel
+                  projectId={projectId || undefined}
+                  compact
+                />
+              )}
             </>
           )}
 

@@ -390,9 +390,115 @@ export interface RosterResponse {
   guardrails: Record<string, unknown>;
   paid_api_protection?: PaidApiProtectionState;
   recommended_by_role?: Record<string, unknown>;
+  recommended_by_tier?: Record<string, unknown>;
+  model_intelligence?: CatalogModelEntry[];
+  catalog_status?: {
+    updated_at: string | null;
+    stale: boolean;
+    sources: Record<string, CatalogSourceStatus>;
+  };
   affinity_policy?: Record<string, unknown>;
   retired_models?: string[];
   roster: Record<string, unknown>;
+}
+
+export interface CatalogSourceStatus {
+  status: "live" | "stale" | "unconfigured" | "invalid_key" | "forbidden_tier" | "never_synced" | "error" | string;
+  updated_at: string | null;
+  item_count: number;
+  tier?: string;
+  error?: string;
+}
+
+export interface CatalogModelEntry {
+  provider: string;
+  model: string;
+  canonical_id: string;
+  family: string;
+  tier: "architecture_deep" | "coding_standard" | "mechanical_light" | string;
+  identity_confidence: "exact" | "canonical" | "unresolved" | string;
+  context_window?: number | null;
+  pricing_per_1m?: {
+    input: number;
+    cache_read: number;
+    output: number;
+    source: string;
+  } | null;
+  aa?: {
+    slug?: string | null;
+    coding_index?: number | null;
+    intelligence_index?: number | null;
+    agentic_index?: number | null;
+    output_tokens_per_second?: number | null;
+  } | null;
+  local?: {
+    sample_size: number;
+    confident: boolean;
+    first_pass_success_rate: number | null;
+    median_equivalent_usd: number | null;
+    median_duration_ms?: number | null;
+  };
+}
+
+export interface ModelCatalogResponse {
+  updated_at: string | null;
+  stale: boolean;
+  ttl_hours: number;
+  sources: Record<string, CatalogSourceStatus>;
+  models: CatalogModelEntry[];
+}
+
+export interface UsageTierSummary {
+  tier: "architecture_deep" | "coding_standard" | "mechanical_light" | string;
+  run_count: number;
+  share_pct: number;
+  equivalent_usd: number;
+}
+
+export interface UsageComparisonPeriod {
+  start_at: string;
+  end_at: string;
+  started_tasks: number;
+  resolved_tasks: number;
+  external_director_runs: number;
+  measured_token_runs: number;
+  telemetry_coverage_pct: number;
+  cost_per_resolved_task_usd: number | null;
+  total_equivalent_usd: number;
+  api_spend_usd: number;
+  first_pass_rate_pct: number | null;
+  rework_rate_pct: number | null;
+  median_duration_s: number | null;
+  p90_duration_s: number | null;
+  cache_hit_pct: number;
+  light_tier_share_pct: number;
+  by_tier: UsageTierSummary[];
+  by_model: Array<{
+    provider: string;
+    model: string;
+    tier: string;
+    run_count: number;
+    equivalent_usd: number;
+    first_pass_rate_pct: number;
+  }>;
+}
+
+export interface UsageComparisonResponse {
+  window_days: number;
+  normalize_prices: boolean;
+  min_required_resolved: number;
+  verdict: "improved" | "regressed" | "inconclusive";
+  reason_code: "efficiency_gain_verified" | "quality_or_cost_regression" | "steady_within_band" | "insufficient_sample" | string;
+  current: UsageComparisonPeriod;
+  previous: UsageComparisonPeriod;
+  deltas: {
+    cost_per_resolved_pct: number | null;
+    first_pass_pp: number | null;
+    rework_pp: number | null;
+    median_duration_pct: number | null;
+    p90_duration_pct: number | null;
+    api_spend_delta_usd: number;
+  };
 }
 
 export interface QuotaBucket {

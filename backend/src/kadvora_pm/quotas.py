@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from .config import CLI_BINARIES, get_data_dir, load_roster
+from .config import CLI_BINARIES, build_sanitized_helper_env, get_data_dir, load_roster
 from .security import validate_api_key_env, validate_provider_url
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\r")
@@ -202,6 +202,7 @@ def discover_live_models() -> dict[str, list[dict[str, str]]]:
                 text=True,
                 timeout=12,
                 check=False,
+                env=build_sanitized_helper_env(),
             )
             parsed = parse_agy_models_output(proc.stdout + "\n" + proc.stderr)
             if parsed:
@@ -252,6 +253,7 @@ def fetch_agy_quota() -> dict[str, Any]:
             text=True,
             timeout=12,
             check=False,
+            env=build_sanitized_helper_env(),
         )
         out = proc.stdout.strip()
         if proc.returncode != 0 or not out:

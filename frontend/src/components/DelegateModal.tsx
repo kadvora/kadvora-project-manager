@@ -166,7 +166,9 @@ export function DelegateModal({
       if (seedProv) {
         setProvider(seedProv.id);
         setModel(seedRun.model || seedProv.default_model);
-        setEffort(seedRun.effort || seedProv.default_effort);
+        setEffort(
+          seedRun.effort || (seedProv.id === "codex" ? "inherit" : seedProv.default_effort),
+        );
       }
       setTaskTitle(seedRun.task_title);
       setPrompt(seedRun.prompt);
@@ -224,7 +226,7 @@ export function DelegateModal({
       if (preferred) {
         setProvider(preferred.id);
         setModel(preferred.default_model);
-        setEffort(preferred.default_effort);
+        setEffort(preferred.id === "codex" ? "inherit" : preferred.default_effort);
       }
       setRoleName(hirePreset.role || "worker");
       setIsolation(hirePreset.isolation || "worktree");
@@ -238,7 +240,7 @@ export function DelegateModal({
       if (def) {
         setProvider(def.id);
         setModel(def.default_model);
-        setEffort(def.default_effort);
+        setEffort(def.id === "codex" ? "inherit" : def.default_effort);
       }
       setRoleName("worker");
       setIsolation("worktree");
@@ -323,7 +325,10 @@ export function DelegateModal({
         {
           provider,
           model: model || undefined,
-          effort: effortMode(provider, model) === "adjustable" ? effort : undefined,
+          effort:
+            effortMode(provider, model) === "adjustable" && effort && effort !== "inherit"
+              ? effort
+              : undefined,
           isolation: apiOnly ? "readonly" : isolation,
           role_name: roleName || "worker",
           project_path: resolvedProjectPath,
@@ -450,7 +455,7 @@ export function DelegateModal({
                   const found = providers.find((p) => p.id === id);
                   if (found) {
                     setModel(found.default_model);
-                    setEffort(found.default_effort);
+                    setEffort(found.id === "codex" ? "inherit" : found.default_effort);
                   }
                 }}
                 className="w-full"

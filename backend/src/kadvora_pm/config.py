@@ -82,6 +82,7 @@ DEFAULT_ROSTER: dict[str, Any] = {
             "models": ["gpt-6.3-astra", "gpt-6-luna"],
             "strengths": [
                 "Backend, complex reasoning & debugging (gpt-6.3-astra)",
+                "Fast, lightweight mechanical execution (gpt-6-luna)",
                 "Independent cross-family code & security review",
             ],
         },
@@ -249,6 +250,37 @@ def parse_dotenv_file(env_path: Path) -> dict[str, str]:
     return loaded
 
 
+# Hub-internal catalog/management secrets; never exported to daemon os.environ, global os.environ, or child processes
+HUB_SECRET_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "ARTIFICIAL_ANALYSIS_API_KEY",
+        "ARTIFICIAL_ANALYSIS_TIER",
+        "OPENROUTER_MANAGEMENT_KEY",
+    }
+)
+
+# Secrets excluded from global os.environ injection during load_local_env()
+HUB_ONLY_ENV_KEYS: frozenset[str] = HUB_SECRET_ENV_KEYS | frozenset({"KADVORA_PM_TOKEN"})
+
+HELPER_STRIPPED_ENV_KEYS: frozenset[str] = HUB_ONLY_ENV_KEYS | frozenset(
+    {
+        "OPENROUTER_API_KEY",
+        "LUTHEOS_API_KEY",
+        "OPENUNCENSORED_API_KEY",
+    }
+)
+
+
+def build_sanitized_helper_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a sanitized environment for local helper probes (`agy models`, `agy usage`, `--version`, `npm`)."""
+    src = base_env if base_env is not None else dict(os.environ)
+    return {
+        k: v
+        for k, v in src.items()
+        if not k.startswith("PM_") and k not in HELPER_STRIPPED_ENV_KEYS
+    }
+
+
 def load_local_env() -> None:
     """Load API keys & settings from ~/.config/kadvora-pm/.env and repo .env (without overriding shell env)."""
     candidates = [
@@ -257,7 +289,7 @@ def load_local_env() -> None:
     ]
     for env_path in candidates:
         for key, val in parse_dotenv_file(env_path).items():
-            if key.startswith("PM_"):
+            if key.startswith("PM_") or key in HUB_ONLY_ENV_KEYS:
                 continue
             if val and not os.environ.get(key):
                 os.environ[key] = val
@@ -300,6 +332,26 @@ def save_roster(data: dict[str, Any]) -> Path:
     return roster_path
 
 
+def load_custom_pricing(roster: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Collect custom per-1M token pricing overrides from guardrails and provider blocks in roster.yaml."""
+    eff_roster = roster if isinstance(roster, dict) else load_roster()
+    merged: dict[str, Any] = {}
+    guard = eff_roster.get("guardrails")
+    if isinstance(guard, dict) and isinstance(guard.get("custom_pricing_per_mtok"), dict):
+        merged.update(guard["custom_pricing_per_mtok"])
+    if isinstance(eff_roster.get("custom_pricing_per_mtok"), dict):
+        merged.update(eff_roster["custom_pricing_per_mtok"])
+    provs = eff_roster.get("providers")
+    if isinstance(provs, dict):
+        for pid, pcfg in provs.items():
+            if isinstance(pcfg, dict) and isinstance(pcfg.get("custom_pricing_per_mtok"), dict):
+                clean_pid = str(pid).strip().lower()
+                for mkey, mval in pcfg["custom_pricing_per_mtok"].items():
+                    # Scoped strictly to `<provider>:<model>` so provider overrides never leak across commercial routes
+                    merged[f"{clean_pid}:{str(mkey).strip().lower()}"] = mval
+    return merged
+
+
 def _probe_version(binary_path: str) -> str | None:
     try:
         proc = subprocess.run(
@@ -308,6 +360,7 @@ def _probe_version(binary_path: str) -> str | None:
             text=True,
             timeout=3,
             check=False,
+            env=build_sanitized_helper_env(),
         )
         out = (proc.stdout or proc.stderr or "").strip()
         if out:

@@ -246,7 +246,10 @@ export function DirectorQuickBar({
       const res = await api.createRun({
         provider: providerSnapshot,
         model: effectiveModel || undefined,
-        effort: effectiveProviderObj?.default_effort || undefined,
+        effort:
+          providerSnapshot === "codex"
+            ? undefined
+            : effectiveProviderObj?.default_effort || undefined,
         isolation: isolationSnapshot,
         role_name: roleSnapshot,
         project_path: targetProject.root_path,

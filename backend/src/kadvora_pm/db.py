@@ -103,7 +103,10 @@ CREATE TABLE IF NOT EXISTS runs (
     merged_at TEXT,
     last_activity_at TEXT NOT NULL DEFAULT '',
     owner_pid INTEGER,
-    owner_starttime TEXT
+    owner_starttime TEXT,
+    pricing_snapshot_json TEXT NOT NULL DEFAULT '',
+    effective_effort TEXT NOT NULL DEFAULT '',
+    task_tier TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_project ON runs(project_id, started_at DESC);
@@ -618,6 +621,12 @@ class HubDB:
                 conn.execute("ALTER TABLE runs ADD COLUMN execution_started_at TEXT")
             if "git_diff_manifest" not in run_cols:
                 conn.execute("ALTER TABLE runs ADD COLUMN git_diff_manifest TEXT NOT NULL DEFAULT ''")
+            if "pricing_snapshot_json" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN pricing_snapshot_json TEXT NOT NULL DEFAULT ''")
+            if "effective_effort" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN effective_effort TEXT NOT NULL DEFAULT ''")
+            if "task_tier" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN task_tier TEXT NOT NULL DEFAULT ''")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_updated ON runs(updated_at)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_supersedes ON runs(supersedes_run_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_resolution ON runs(resolution_status)")
@@ -675,6 +684,13 @@ class HubDB:
                     ),
                 )
             self._init_lessons_fts(conn)
+            proj_count_row = conn.execute("SELECT COUNT(*) FROM projects").fetchone()
+            proj_count = int(proj_count_row[0]) if proj_count_row else 0
+            has_worktree_marker = conn.execute(
+                "SELECT 1 FROM projects WHERE root_path LIKE '%/.pm-worktrees/%' LIMIT 1"
+            ).fetchone()
+        if proj_count >= 2 or has_worktree_marker:
+            self.reconcile_worktree_projects()
 
     def _init_lessons_fts(self, conn: sqlite3.Connection) -> None:
         """Initialize idempotent SQLite FTS5 index & sync triggers on `lessons` (with safe fallback)."""
@@ -760,6 +776,16 @@ class HubDB:
         d["queued_duration_ms"] = queued_ms
         return d
 
+    def find_project_by_path(self, root_path: str | Path) -> dict[str, Any] | None:
+        """Read-only lookup of a registered project by path (never inserts or mutates `projects`)."""
+        resolved = str(resolve_project_root(Path(root_path)))
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM projects WHERE root_path = ?",
+                (resolved,),
+            ).fetchone()
+        return self._hydrate_project(row) if row else None
+
     def upsert_project(self, root_path: str | Path, name: str | None = None) -> dict[str, Any]:
         resolved = str(resolve_project_root(Path(root_path)))
         proj_name = name or Path(resolved).name or resolved
@@ -803,6 +829,196 @@ class HubDB:
                 "created_at": now,
                 "last_seen_at": now,
             }
+
+    def merge_project_into(self, source_project_id: str, target_project_id: str) -> dict[str, Any]:
+        """Atomically reassign all runs, messages, lessons, and custom Kanban columns from `source` into `target` and delete `source`."""
+        if source_project_id == target_project_id:
+            raise ValueError("Source and target project IDs must differ.")
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            src = conn.execute("SELECT * FROM projects WHERE id = ?", (source_project_id,)).fetchone()
+            tgt = conn.execute("SELECT * FROM projects WHERE id = ?", (target_project_id,)).fetchone()
+            if not src:
+                raise KeyError(f"Source project not found: {source_project_id}")
+            if not tgt:
+                raise KeyError(f"Target project not found: {target_project_id}")
+
+            src_root = Path(src["root_path"])
+            tgt_root = Path(tgt["root_path"])
+            autonomy_rank = {"supervised": 0, "project_autonomous": 1, "full_auto": 2}
+            src_autonomy = str(src["autonomy_profile"] or "project_autonomous").strip().lower()
+            tgt_autonomy = str(tgt["autonomy_profile"] or "project_autonomous").strip().lower()
+            src_rank = autonomy_rank.get(src_autonomy, 1)
+            tgt_rank = autonomy_rank.get(tgt_autonomy, 1)
+
+            # Never allow project consolidation to escalate execution permissions (e.g. supervised -> full_auto)
+            conn.execute(
+                """
+                UPDATE runs
+                SET autonomy_profile = ?
+                WHERE project_id = ?
+                  AND (autonomy_profile IS NULL OR autonomy_profile = '')
+                """,
+                (src_autonomy, source_project_id),
+            )
+            if src_rank < tgt_rank:
+                conn.execute(
+                    "UPDATE projects SET autonomy_profile = ? WHERE id = ?",
+                    (src_autonomy, target_project_id),
+                )
+
+            if src["root_path"] != tgt["root_path"]:
+                delegated_rows = conn.execute(
+                    """
+                    SELECT id, working_subdir
+                    FROM runs
+                    WHERE project_id = ?
+                      AND isolation != 'worktree'
+                      AND origin = 'delegated'
+                    """,
+                    (source_project_id,),
+                ).fetchall()
+                for drow in delegated_rows:
+                    existing_sub = str(drow["working_subdir"] or "").strip()
+                    orig_abs = (
+                        Path(existing_sub)
+                        if existing_sub and Path(existing_sub).is_absolute()
+                        else (src_root / existing_sub if existing_sub else src_root)
+                    )
+                    rebased = (
+                        str(orig_abs.relative_to(tgt_root))
+                        if orig_abs.is_relative_to(tgt_root)
+                        else str(orig_abs)
+                    )
+                    if rebased and rebased != ".":
+                        conn.execute(
+                            "UPDATE runs SET working_subdir = ? WHERE id = ?",
+                            (rebased, drow["id"]),
+                        )
+
+            triage_rows = conn.execute(
+                "SELECT id, auto_triage_json FROM runs WHERE project_id = ? AND auto_triage_json != ''",
+                (source_project_id,),
+            ).fetchall()
+            for r in triage_rows:
+                try:
+                    parsed = json.loads(r["auto_triage_json"])
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(parsed, dict):
+                    changed = False
+                    if parsed.get("project_id") == source_project_id:
+                        parsed["project_id"] = target_project_id
+                        changed = True
+                    if parsed.get("project_name") == src["name"]:
+                        parsed["project_name"] = tgt["name"]
+                        changed = True
+                    if changed:
+                        conn.execute(
+                            "UPDATE runs SET auto_triage_json = ? WHERE id = ?",
+                            (json.dumps(parsed, ensure_ascii=False), r["id"]),
+                        )
+
+            moved_runs = conn.execute(
+                "UPDATE runs SET project_id = ? WHERE project_id = ?",
+                (target_project_id, source_project_id),
+            ).rowcount
+            moved_messages = conn.execute(
+                "UPDATE messages SET project_id = ? WHERE project_id = ?",
+                (target_project_id, source_project_id),
+            ).rowcount
+            moved_lessons = conn.execute(
+                "UPDATE lessons SET project_id = ? WHERE project_id = ?",
+                (target_project_id, source_project_id),
+            ).rowcount
+            conn.execute(
+                "UPDATE OR IGNORE kanban_columns SET project_id = ? WHERE project_id = ? AND is_system = 0",
+                (target_project_id, source_project_id),
+            )
+            latest_seen = max(str(tgt["last_seen_at"] or ""), str(src["last_seen_at"] or "")) or utc_now()
+            conn.execute(
+                "UPDATE projects SET last_seen_at = ? WHERE id = ?",
+                (latest_seen, target_project_id),
+            )
+            conn.execute("DELETE FROM projects WHERE id = ?", (source_project_id,))
+            self._bump_revision(conn)
+            return {
+                "source_project_id": source_project_id,
+                "target_project_id": target_project_id,
+                "moved_runs": moved_runs,
+                "moved_messages": moved_messages,
+                "moved_lessons": moved_lessons,
+            }
+
+    @staticmethod
+    def _is_linked_git_worktree_dir(path: Path) -> bool:
+        """Return True iff `path` sits inside a linked Git worktree (where `.git` is a regular file, not a `.git/` directory)."""
+        cur = path.resolve()
+        for candidate in (cur, *cur.parents):
+            dot_git = candidate / ".git"
+            if dot_git.is_file() and not dot_git.is_symlink():
+                return True
+            if dot_git.is_dir():
+                return False
+        return False
+
+    def reconcile_worktree_projects(self) -> list[dict[str, Any]]:
+        """Consolidate any legacy projects created from `.pm-worktrees/*` or linked Git worktrees into their primary project."""
+        with self.connect() as conn:
+            rows = [dict(r) for r in conn.execute("SELECT * FROM projects ORDER BY created_at ASC").fetchall()]
+            known_worktrees = [
+                (str(r["worktree_path"]), str(r["project_id"]))
+                for r in conn.execute(
+                    "SELECT DISTINCT worktree_path, project_id FROM runs WHERE worktree_path IS NOT NULL AND worktree_path != ''"
+                ).fetchall()
+            ]
+        by_root: dict[str, dict[str, Any]] = {str(r["root_path"]): r for r in rows}
+        by_id: dict[str, dict[str, Any]] = {str(r["id"]): r for r in rows}
+        merged_results: list[dict[str, Any]] = []
+
+        for row in rows:
+            raw_root = str(row["root_path"])
+            p_obj = Path(raw_root)
+            target: dict[str, Any] | None = None
+            if p_obj.is_dir():
+                if not self._is_linked_git_worktree_dir(p_obj):
+                    # Primary Git repositories (`.git/` dir) and standalone directories are never linked worktrees
+                    continue
+                resolved = str(resolve_project_root(p_obj))
+                if resolved != str(p_obj.resolve()):
+                    target = by_root.get(resolved)
+                    if target is None and Path(resolved).is_dir():
+                        target = self.upsert_project(resolved)
+                        by_root[target["root_path"]] = target
+                        by_id[target["id"]] = target
+                else:
+                    continue
+            elif not p_obj.exists() and re.search(r"/\.pm-worktrees/run_[A-Za-z0-9_-]+(?:/|$)", raw_root):
+                # Deleted worktree directory: require exact root match against historical `runs.worktree_path`
+                # so an independent nested repository inside a deleted worktree is never merged into the parent project.
+                owner_pid = next(
+                    (
+                        pid
+                        for wt_path, pid in known_worktrees
+                        if pid != row["id"] and raw_root == wt_path
+                    ),
+                    None,
+                )
+                if owner_pid:
+                    target = by_id.get(owner_pid)
+
+            if target is None or target["id"] == row["id"]:
+                continue
+
+            try:
+                res = self.merge_project_into(row["id"], target["id"])
+            except KeyError:
+                # Another concurrent CLI/MCP/daemon process already reconciled this ghost project
+                by_root.pop(raw_root, None)
+                continue
+            by_root.pop(raw_root, None)
+            merged_results.append(res)
+        return merged_results
 
     def update_project_autonomy(
         self,
@@ -1118,6 +1334,9 @@ class HubDB:
             "last_activity_at": str(data.get("last_activity_at") or now),
             "owner_pid": data.get("owner_pid"),
             "owner_starttime": data.get("owner_starttime"),
+            "pricing_snapshot_json": str(data.get("pricing_snapshot_json", "")),
+            "effective_effort": str(data.get("effective_effort", "")),
+            "task_tier": str(data.get("task_tier", "")),
         }
         with self.connect() as conn:
             external = fields["isolation"] == "external"
@@ -1176,6 +1395,9 @@ class HubDB:
             "last_activity_at",
             "owner_pid",
             "owner_starttime",
+            "pricing_snapshot_json",
+            "effective_effort",
+            "task_tier",
         }
         clean = {k: v for k, v in updates.items() if k in allowed}
         if not clean:
@@ -1211,6 +1433,9 @@ class HubDB:
             "git_diff",
             "git_diff_manifest",
             "error_message",
+            "pricing_snapshot_json",
+            "effective_effort",
+            "task_tier",
         }
         clean = {k: v for k, v in updates.items() if k in allowed}
         if not clean:
@@ -2003,6 +2228,9 @@ class HubDB:
                 "last_activity_at": str(data.get("last_activity_at") or now),
                 "owner_pid": data.get("owner_pid"),
                 "owner_starttime": data.get("owner_starttime"),
+                "pricing_snapshot_json": str(data.get("pricing_snapshot_json", "")),
+                "effective_effort": str(data.get("effective_effort", "")),
+                "task_tier": str(data.get("task_tier", "")),
             }
             self._insert_run_in_conn(conn, fields, supersedes_run_id)
             self._bump_revision(conn)
@@ -3024,6 +3252,8 @@ class HubDB:
         origin: str = "",
         provider: str = "agy",
         model: str = "",
+        effort: str = "",
+        billing_type: str = "",
         prompt: str = "",
         caller_label: str = "Director",
         root_run_id: str | None = None,
@@ -3086,6 +3316,27 @@ class HubDB:
 
         clean_supersedes = (supersedes_run_id or "").strip() or None
         preview_tag = "Direct Director Activity" if clean_origin == "director" else "Supervised Native Subagent"
+        clean_provider = provider.strip().lower() or "agy"
+        clean_model = model.strip()
+        from .config import load_roster
+        from .model_identity import resolve_model_identity
+
+        roster_providers = (load_roster().get("providers") or {})
+        prov_cfg = roster_providers.get(clean_provider) if isinstance(roster_providers, dict) else None
+        cfg_billing = str(prov_cfg.get("billing") or "").strip().lower() if isinstance(prov_cfg, dict) else ""
+        resolved_billing = (
+            billing_type.strip().lower()
+            if billing_type.strip().lower() in {"subscription", "api"}
+            else (
+                cfg_billing
+                if cfg_billing in {"subscription", "api"}
+                else ("api" if clean_provider in {"opencode", "openrouter", "lutheos", "openuncensored"} else "subscription")
+            )
+        )
+        clean_effort = effort.strip().lower()
+        base_ident = resolve_model_identity(clean_provider, clean_model, effective_effort=clean_effort or None) if clean_model else None
+        effective_eff = clean_effort or (base_ident.fixed_effort if base_ident and base_ident.fixed_effort else "")
+        inferred_tier = base_ident.task_tier if base_ident else ""
         run = self.create_run(
             {
                 "project_id": proj["id"],
@@ -3094,12 +3345,14 @@ class HubDB:
                 "depth": depth,
                 "caller_label": caller_label,
                 "role_name": raw_role,
-                "provider": provider.strip().lower() or "agy",
-                "model": model.strip(),
-                "effort": "high",
+                "provider": clean_provider,
+                "model": clean_model,
+                "effort": clean_effort,
+                "effective_effort": effective_eff,
+                "task_tier": inferred_tier,
                 "mode": "external",
                 "isolation": "external",
-                "billing_type": "subscription",
+                "billing_type": resolved_billing,
                 "task_title": task_title.strip()[:200],
                 "prompt": prompt.strip() or task_title.strip(),
                 "command_preview": f"[{preview_tag}] {raw_role} · {task_title.strip()[:120]}",
@@ -3224,14 +3477,17 @@ class HubDB:
         out_tok = int(output_tokens) if output_tokens is not None else int(existing.get("output_tokens") or 0)
         cache_tok = int(cached_tokens) if cached_tokens is not None else int(existing.get("cached_tokens") or 0)
 
+        from .config import load_custom_pricing
         from .pricing import compute_cost
 
         cost = compute_cost(
             model=str(existing.get("model") or ""),
+            provider_id=str(existing.get("provider") or ""),
             billing_type=str(existing.get("billing_type") or "subscription"),
             input_tokens=in_tok,
             output_tokens=out_tok,
             cached_tokens=cache_tok,
+            custom_pricing=load_custom_pricing(),
         )
 
         payload: dict[str, Any] = {
@@ -3245,6 +3501,7 @@ class HubDB:
             "cost_usd": cost.cost_usd,
             "estimated_equivalent_usd": cost.estimated_equivalent_usd,
             "cost_source": cost.cost_source,
+            "pricing_snapshot_json": cost.snapshot_json(),
             "summary": (summary or existing.get("summary") or "")[:12_000],
             "error_message": (error_message or "")[:2000] if final_status != "done" else "",
         }
@@ -3808,4 +4065,424 @@ class HubDB:
             "by_project": by_project,
             "per_prompt": per_prompt,
             "history_count": history_count,
+        }
+
+    def get_local_model_stats(
+        self,
+        *,
+        days: int = 60,
+        project_id: str | None = None,
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        """Return empirical reliability & median equivalent cost per `(provider, model)` from local delegated runs."""
+        import statistics
+
+        since = (datetime.now(UTC) - timedelta(days=max(1, days))).isoformat()
+        clauses = [
+            "started_at >= ?",
+            "origin = 'delegated'",
+            "status IN ('done', 'failed', 'killed')",
+            "model != ''",
+        ]
+        params: list[Any] = [since]
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(project_id)
+        where = "WHERE " + " AND ".join(clauses)
+
+        with self.connect() as conn:
+            explicit_superseded = {
+                str(r["supersedes_run_id"])
+                for r in conn.execute(
+                    "SELECT supersedes_run_id FROM runs WHERE supersedes_run_id IS NOT NULL AND supersedes_run_id != ''"
+                ).fetchall()
+            }
+            rows = conn.execute(
+                f"""
+                SELECT id, provider, model, status, input_tokens, output_tokens, cost_usd,
+                       estimated_equivalent_usd, duration_ms, supersedes_run_id
+                FROM runs
+                {where}
+                """,
+                params,
+            ).fetchall()
+
+        grouped: dict[tuple[str, str], list[sqlite3.Row]] = {}
+        for row in rows:
+            key = (str(row["provider"]).lower(), str(row["model"]))
+            grouped.setdefault(key, []).append(row)
+
+        stats: dict[tuple[str, str], dict[str, Any]] = {}
+        for key, items in grouped.items():
+            n = len(items)
+            original_items = [r for r in items if not str(r["supersedes_run_id"] or "").strip()]
+            orig_n = len(original_items)
+            first_pass_ok = sum(
+                1
+                for r in original_items
+                if r["status"] == "done" and str(r["id"]) not in explicit_superseded
+            )
+            costs = [
+                float(r["cost_usd"] if float(r["cost_usd"] or 0.0) > 0 else (r["estimated_equivalent_usd"] or 0.0))
+                for r in items
+                if (int(r["input_tokens"] or 0) > 0 or int(r["output_tokens"] or 0) > 0 or float(r["cost_usd"] or 0.0) > 0)
+            ]
+            durations = [int(r["duration_ms"] or 0) for r in items if int(r["duration_ms"] or 0) > 0]
+            stats[key] = {
+                "sample_size": n,
+                "confident": orig_n >= 10,
+                "first_pass_success_rate": round(first_pass_ok / orig_n, 4) if orig_n >= 3 else None,
+                "median_equivalent_usd": round(float(statistics.median(costs)), 4) if costs else None,
+                "median_duration_ms": int(statistics.median(durations)) if durations else None,
+            }
+        return stats
+
+    def get_usage_comparison(
+        self,
+        *,
+        days: int = 7,
+        project_id: str | None = None,
+        normalize_prices: bool = True,
+    ) -> dict[str, Any]:
+        """Compare Current `[now-days, now]` vs Previous `[now-2*days, now-days]` across the 5 quality & cost scorecard metrics."""
+        import statistics
+
+        from .config import load_custom_pricing
+        from .model_identity import resolve_model_identity
+        from .pricing import compute_cost
+
+        custom_pricing = load_custom_pricing()
+        safe_days = max(1, min(90, int(days)))
+        now_dt = datetime.now(UTC)
+        mid_dt = now_dt - timedelta(days=safe_days)
+        start_dt = now_dt - timedelta(days=safe_days * 2)
+        start_iso = start_dt.isoformat()
+        mid_iso = mid_dt.isoformat()
+        now_iso = now_dt.isoformat()
+
+        clauses = ["started_at >= ?", "status IN ('done', 'failed', 'killed')"]
+        params: list[Any] = [start_iso]
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(project_id)
+        where = "WHERE " + " AND ".join(clauses)
+
+        with self.connect() as conn:
+            explicit_superseded = {
+                str(r["supersedes_run_id"])
+                for r in conn.execute(
+                    "SELECT supersedes_run_id FROM runs WHERE supersedes_run_id IS NOT NULL AND supersedes_run_id != ''"
+                ).fetchall()
+            }
+            all_rows = [
+                dict(r)
+                for r in conn.execute(
+                    f"""
+                    SELECT id, provider, model, effort, effective_effort, task_tier, origin,
+                           billing_type, status, input_tokens, output_tokens, cached_tokens,
+                           cost_usd, estimated_equivalent_usd, cost_source, duration_ms,
+                           started_at, supersedes_run_id
+                    FROM runs
+                    {where}
+                    ORDER BY started_at ASC
+                    """,
+                    params,
+                ).fetchall()
+            ]
+
+        prev_rows = [r for r in all_rows if r["started_at"] < mid_iso]
+        curr_rows = [r for r in all_rows if r["started_at"] >= mid_iso]
+
+        def _percentile_90(vals: list[float]) -> float | None:
+            if not vals:
+                return None
+            ordered = sorted(vals)
+            idx = min(len(ordered) - 1, max(0, int(round(0.90 * (len(ordered) - 1)))))
+            return round(ordered[idx], 1)
+
+        def _summarize_period(period_rows: list[dict[str, Any]], label_start: str, label_end: str) -> dict[str, Any]:
+            total_closed = len(period_rows)
+            delegated = [r for r in period_rows if (r.get("origin") or "delegated") == "delegated"]
+            external_count = total_closed - len(delegated)
+            measured_delegated_runs = sum(
+                1 for r in delegated if (int(r.get("input_tokens") or 0) + int(r.get("output_tokens") or 0)) > 0
+            )
+            coverage_pct = (
+                round((measured_delegated_runs / len(delegated)) * 100.0, 1)
+                if delegated
+                else 100.0
+            )
+
+            total_attempts = len(delegated)
+            original_runs = [
+                r for r in delegated if not str(r.get("supersedes_run_id") or "").strip()
+            ]
+            started_tasks = len(original_runs)
+            resolved_runs = [
+                r for r in delegated if r["status"] == "done" and str(r["id"]) not in explicit_superseded
+            ]
+            resolved_tasks = len(resolved_runs)
+            first_pass_tasks = sum(
+                1
+                for r in original_runs
+                if r["status"] == "done" and str(r["id"]) not in explicit_superseded
+            )
+            rework_runs = sum(
+                1 for r in delegated if bool(str(r.get("supersedes_run_id") or "").strip())
+            )
+
+            total_in = 0
+            total_cached = 0
+            total_out = 0
+            api_spend = 0.0
+            total_equiv = 0.0
+            priced_attempts = 0
+            priced_resolved_ids: set[str] = set()
+            tier_buckets: dict[str, dict[str, Any]] = {
+                "architecture_deep": {"tier": "architecture_deep", "run_count": 0, "equivalent_usd": 0.0},
+                "coding_standard": {"tier": "coding_standard", "run_count": 0, "equivalent_usd": 0.0},
+                "mechanical_light": {"tier": "mechanical_light", "run_count": 0, "equivalent_usd": 0.0},
+            }
+            model_agg: dict[tuple[str, str], dict[str, Any]] = {}
+
+            for r in delegated:
+                pid = str(r.get("provider") or "").lower()
+                mid = str(r.get("model") or "")
+                in_t = int(r.get("input_tokens") or 0)
+                out_t = int(r.get("output_tokens") or 0)
+                c_t = int(r.get("cached_tokens") or 0)
+                b_type = str(r.get("billing_type") or "subscription")
+                eff_eff = str(r.get("effective_effort") or "").strip().lower() or None
+
+                # Actual recorded API spend is NEVER rewritten by price normalization
+                api_val = float(r.get("cost_usd") or 0.0) if b_type == "api" else 0.0
+                has_known_price = False
+
+                if normalize_prices:
+                    if mid and (in_t > 0 or out_t > 0):
+                        cb = compute_cost(
+                            model=mid,
+                            provider_id=pid,
+                            billing_type=b_type,
+                            input_tokens=in_t,
+                            output_tokens=out_t,
+                            cached_tokens=c_t,
+                            reported_cost_usd=None,
+                            custom_pricing=custom_pricing,
+                        )
+                        eq_val = cb.estimated_equivalent_usd
+                        has_known_price = cb.cost_source != "unknown"
+                    else:
+                        eq_val = 0.0
+                        has_known_price = False
+                else:
+                    eq_val = float(r.get("estimated_equivalent_usd") or 0.0)
+                    has_known_price = str(r.get("cost_source") or "unknown") != "unknown" and (
+                        (in_t + out_t) > 0 or eq_val > 0 or api_val > 0
+                    )
+
+                if has_known_price:
+                    priced_attempts += 1
+                    if r["status"] == "done" and str(r["id"]) not in explicit_superseded:
+                        priced_resolved_ids.add(str(r["id"]))
+
+                total_in += in_t
+                total_cached += min(c_t, in_t) if in_t > 0 else 0
+                total_out += out_t
+                api_spend += api_val
+                total_equiv += eq_val
+
+                tier = str(r.get("task_tier") or "").strip()
+                if tier not in tier_buckets:
+                    tier = resolve_model_identity(pid, mid, effective_effort=eff_eff).task_tier
+                tier_buckets[tier]["run_count"] += 1
+                tier_buckets[tier]["equivalent_usd"] += eq_val
+
+                mkey = (pid, mid or "(default)")
+                mrec = model_agg.setdefault(
+                    mkey,
+                    {
+                        "provider": pid,
+                        "model": mid or "(default)",
+                        "tier": tier,
+                        "run_count": 0,
+                        "orig_count": 0,
+                        "first_pass_ok": 0,
+                        "equivalent_usd": 0.0,
+                    },
+                )
+                mrec["run_count"] += 1
+                is_orig = not str(r.get("supersedes_run_id") or "").strip()
+                if is_orig:
+                    mrec["orig_count"] += 1
+                    if r["status"] == "done" and str(r["id"]) not in explicit_superseded:
+                        mrec["first_pass_ok"] += 1
+                mrec["equivalent_usd"] += eq_val
+
+            resolved_durations_s = [
+                round(int(r.get("duration_ms") or 0) / 1000.0, 1)
+                for r in resolved_runs
+                if int(r.get("duration_ms") or 0) > 0
+            ]
+            priced_resolved_count = len(priced_resolved_ids)
+            cost_per_resolved = (
+                round(total_equiv / priced_resolved_count, 4) if priced_resolved_count > 0 else None
+            )
+            first_pass_pct = (
+                round((first_pass_tasks / started_tasks) * 100.0, 1) if started_tasks > 0 else None
+            )
+            rework_pct = (
+                round((rework_runs / total_attempts) * 100.0, 1) if total_attempts > 0 else None
+            )
+            cache_pct = round((total_cached / total_in) * 100.0, 1) if total_in > 0 else 0.0
+
+            by_tier_list = []
+            for t_id in ("architecture_deep", "coding_standard", "mechanical_light"):
+                tb = tier_buckets[t_id]
+                by_tier_list.append(
+                    {
+                        "tier": t_id,
+                        "run_count": tb["run_count"],
+                        "share_pct": round((tb["run_count"] / total_attempts) * 100.0, 1) if total_attempts > 0 else 0.0,
+                        "equivalent_usd": round(tb["equivalent_usd"], 4),
+                    }
+                )
+
+            by_model_list = sorted(
+                [
+                    {
+                        "provider": m["provider"],
+                        "model": m["model"],
+                        "tier": m["tier"],
+                        "run_count": m["run_count"],
+                        "equivalent_usd": round(m["equivalent_usd"], 4),
+                        "first_pass_rate_pct": (
+                            round((m["first_pass_ok"] / m["orig_count"]) * 100.0, 1)
+                            if m["orig_count"] > 0
+                            else 0.0
+                        ),
+                    }
+                    for m in model_agg.values()
+                ],
+                key=lambda item: (item["equivalent_usd"], item["run_count"]),
+                reverse=True,
+            )
+
+            unpriced_attempts = max(0, total_attempts - priced_attempts)
+            economic_coverage_pct = (
+                round((priced_attempts / total_attempts) * 100.0, 1)
+                if total_attempts > 0
+                else 100.0
+            )
+
+            return {
+                "start_at": label_start,
+                "end_at": label_end,
+                "started_tasks": started_tasks,
+                "resolved_tasks": resolved_tasks,
+                "priced_resolved_tasks": priced_resolved_count,
+                "unpriced_attempts": unpriced_attempts,
+                "economic_coverage_pct": economic_coverage_pct,
+                "external_director_runs": external_count,
+                "measured_token_runs": measured_delegated_runs,
+                "telemetry_coverage_pct": coverage_pct,
+                "cost_per_resolved_task_usd": cost_per_resolved,
+                "total_equivalent_usd": round(total_equiv, 4),
+                "api_spend_usd": round(api_spend, 4),
+                "first_pass_rate_pct": first_pass_pct,
+                "rework_rate_pct": rework_pct,
+                "median_duration_s": round(float(statistics.median(resolved_durations_s)), 1) if resolved_durations_s else None,
+                "p90_duration_s": _percentile_90(resolved_durations_s),
+                "cache_hit_pct": cache_pct,
+                "light_tier_share_pct": by_tier_list[2]["share_pct"],
+                "by_tier": by_tier_list,
+                "by_model": by_model_list,
+            }
+
+        curr = _summarize_period(curr_rows, mid_iso, now_iso)
+        prev = _summarize_period(prev_rows, start_iso, mid_iso)
+
+        def _pct_delta(curr_v: float | None, prev_v: float | None) -> float | None:
+            if curr_v is None or prev_v is None or prev_v <= 0:
+                return None
+            return round(((curr_v - prev_v) / prev_v) * 100.0, 1)
+
+        def _pp_delta(curr_v: float | None, prev_v: float | None) -> float | None:
+            if curr_v is None or prev_v is None:
+                return None
+            return round(curr_v - prev_v, 1)
+
+        deltas = {
+            "cost_per_resolved_pct": _pct_delta(curr["cost_per_resolved_task_usd"], prev["cost_per_resolved_task_usd"]),
+            "first_pass_pp": _pp_delta(curr["first_pass_rate_pct"], prev["first_pass_rate_pct"]),
+            "rework_pp": _pp_delta(curr["rework_rate_pct"], prev["rework_rate_pct"]),
+            "median_duration_pct": _pct_delta(curr["median_duration_s"], prev["median_duration_s"]),
+            "p90_duration_pct": _pct_delta(curr["p90_duration_s"], prev["p90_duration_s"]),
+            "api_spend_delta_usd": round(curr["api_spend_usd"] - prev["api_spend_usd"], 4),
+        }
+
+        min_required = 5
+        verdict: str = "inconclusive"
+        reason_code: str = "insufficient_sample"
+        has_sample = (
+            curr["resolved_tasks"] >= min_required
+            and prev["resolved_tasks"] >= min_required
+            and curr["priced_resolved_tasks"] >= min_required
+            and prev["priced_resolved_tasks"] >= min_required
+            and curr["telemetry_coverage_pct"] >= 60.0
+            and prev["telemetry_coverage_pct"] >= 60.0
+        )
+        has_complete_economic_coverage = (
+            curr["unpriced_attempts"] == 0 and prev["unpriced_attempts"] == 0
+        )
+        if has_sample:
+            fp_dd = deltas["first_pass_pp"] or 0.0
+            rw_dd = deltas["rework_pp"] or 0.0
+            cost_dd = deltas["cost_per_resolved_pct"]
+            p90_dd = deltas["p90_duration_pct"]
+            med_dd = deltas["median_duration_pct"]
+
+            if (
+                fp_dd < -5.0
+                or rw_dd > 5.0
+                or (p90_dd is not None and p90_dd > 25.0)
+                or (has_complete_economic_coverage and cost_dd is not None and cost_dd > 20.0)
+            ):
+                verdict = "regressed"
+                reason_code = "quality_or_cost_regression"
+            elif not has_complete_economic_coverage:
+                verdict = "inconclusive"
+                reason_code = "incomplete_price_coverage"
+            elif (
+                cost_dd is not None
+                and cost_dd <= -15.0
+                and fp_dd >= -2.0
+                and rw_dd <= 2.0
+                and (p90_dd is None or p90_dd <= 10.0)
+            ):
+                verdict = "improved"
+                reason_code = "efficiency_gain_verified"
+            elif (
+                med_dd is not None
+                and med_dd <= -15.0
+                and cost_dd is not None
+                and cost_dd <= 5.0
+                and fp_dd >= -2.0
+                and rw_dd <= 2.0
+                and (p90_dd is None or p90_dd <= 10.0)
+            ):
+                verdict = "improved"
+                reason_code = "speed_gain_verified"
+            else:
+                verdict = "inconclusive"
+                reason_code = "steady_within_band"
+
+        return {
+            "window_days": safe_days,
+            "normalize_prices": normalize_prices,
+            "min_required_resolved": min_required,
+            "verdict": verdict,
+            "reason_code": reason_code,
+            "current": curr,
+            "previous": prev,
+            "deltas": deltas,
         }

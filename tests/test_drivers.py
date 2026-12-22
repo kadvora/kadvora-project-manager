@@ -282,7 +282,8 @@ def test_pricing_prefers_specific_uncensored_rate_and_rejects_reverse_substring(
     assert short_unknown.cost_usd == 0.0
 
 
-def test_pricing_separates_api_spend_vs_subscription_equivalent() -> None:
+def test_pricing_separates_api_spend_vs_subscription_equivalent(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("KADVORA_PM_DATA_DIR", str(tmp_path))
     sub = compute_cost(
         model="neon",
         billing_type="subscription",
@@ -329,7 +330,7 @@ def test_pricing_separates_api_spend_vs_subscription_equivalent() -> None:
         cached_tokens=255_324,
     )
     assert legacy_carbon.estimated_equivalent_usd == pytest.approx(normalized_carbon.estimated_equivalent_usd)
-    assert legacy_carbon.estimated_equivalent_usd > 0.30
+    assert legacy_carbon.estimated_equivalent_usd == pytest.approx(0.261289, rel=1e-4)
 
 
 def test_openai_compat_drivers_lutheos_openuncensored_and_custom(monkeypatch) -> None:
@@ -398,6 +399,37 @@ def test_effort_flag_matches_dashboard_controls(provider, model, adjustable):
     assert (low != high) is adjustable
     if adjustable:
         assert high[high.index("--effort") + 1] == "xhigh"
+
+
+def test_codex_explicit_effort_emits_safe_toml_override_and_rejects_injection(monkeypatch):
+    monkeypatch.setattr(
+        "kadvora_pm.drivers.codex.read_codex_local_model_capabilities",
+        lambda: {"gpt-6.3-astra": {"supported_efforts": ["low", "medium", "high", "xhigh"]}},
+    )
+    driver = get_driver("codex")
+
+    # Implicit effort (explicit_effort=False) leaves Codex config untouched ("inherit")
+    implicit_cmd = driver.build_command(_spec("codex", model="gpt-6.3-astra", effort="high"))
+    assert "-c" not in implicit_cmd
+
+    # Explicit "inherit" also leaves Codex config untouched
+    inherit_spec = _spec("codex", model="gpt-6.3-astra", effort="inherit")
+    inherit_spec.explicit_effort = True
+    assert "-c" not in driver.build_command(inherit_spec)
+
+    # Explicit valid effort emits exact constant `-c model_reasoning_effort="low"` before `--json`
+    low_spec = _spec("codex", model="gpt-6.3-astra", effort="low")
+    low_spec.explicit_effort = True
+    low_cmd = driver.build_command(low_spec)
+    c_idx = low_cmd.index("-c")
+    assert low_cmd[c_idx + 1] == 'model_reasoning_effort="low"'
+    assert c_idx < low_cmd.index("--json")
+
+    # Arbitrary TOML injection string is rejected by constant allowlist
+    bad_spec = _spec("codex", model="gpt-6.3-astra", effort='high"\nsandbox_mode="danger-full-access')
+    bad_spec.explicit_effort = True
+    with pytest.raises(ValueError, match="Unsupported Codex reasoning effort"):
+        driver.build_command(bad_spec)
 
 
 async def test_direct_api_does_not_forward_effort(monkeypatch):

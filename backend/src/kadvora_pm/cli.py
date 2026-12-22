@@ -46,6 +46,7 @@ kanban_app = typer.Typer(help="Manage project Kanban board columns and cards.")
 activity_app = typer.Typer(help="Live tracking for direct Director work, Infrastructure phases, or native subagents.")
 project_app = typer.Typer(help="Per-project settings (autonomy profile and permissions).")
 lessons_app = typer.Typer(help="Search and inspect durable project/global lessons (SQLite FTS5).")
+catalog_app = typer.Typer(help="Inspect and refresh the 24h live model pricing & Artificial Analysis v2 catalog.")
 app.add_typer(server_app, name="server")
 app.add_typer(msg_app, name="msg")
 app.add_typer(board_app, name="board")
@@ -53,6 +54,7 @@ app.add_typer(kanban_app, name="kanban")
 app.add_typer(activity_app, name="activity")
 app.add_typer(project_app, name="project")
 app.add_typer(lessons_app, name="lessons")
+app.add_typer(catalog_app, name="catalog")
 
 console = Console()
 
@@ -73,6 +75,9 @@ def roster(
                     "roster_path": str(get_roster_path()),
                     "guardrails": cfg.get("guardrails", {}),
                     "recommended_by_role": routing["recommended_by_role"],
+                    "recommended_by_tier": routing["recommended_by_tier"],
+                    "model_intelligence": routing["model_intelligence"],
+                    "catalog_status": routing["catalog_status"],
                     "paid_api_protection": routing["paid_api_protection"],
                     "affinity_policy": routing["affinity_policy"],
                     "retired_models": routing["retired_models"],
@@ -136,7 +141,12 @@ def delegate(
     provider: str = typer.Option("agy", "--provider", "-p", help="Provider ID (agy|codex|claude|opencode|openrouter|lutheos|openuncensored|<custom>)."),
     task: str = typer.Option("Delegated task", "--task", "-t", help="Short title displayed in the dashboard."),
     model: str | None = typer.Option(None, "--model", "-m", help="Explicit model (e.g. neon, carbon, gpt-6.3-astra)."),
-    effort: str | None = typer.Option(None, "--effort", "-e", help="Requested effort. Only forwarded by agy for models with adjustable effort."),
+    effort: str | None = typer.Option(
+        None,
+        "--effort",
+        "-e",
+        help="Requested reasoning effort (agy adjustable models and codex: low|medium|high|xhigh|inherit).",
+    ),
     mode: str | None = typer.Option(None, "--mode", help="Execution mode (plan|accept-edits|auto)."),
     isolation: str = typer.Option("worktree", "--isolation", "-i", help="Isolation mode: worktree|readonly|inplace."),
     role: str = typer.Option("worker", "--role", "-r", help="Role/department: frontend|backend|security|auditor|qa|tester|release|architect|reviewer."),
@@ -500,17 +510,109 @@ def discard(
 
 @app.command()
 def usage(
-    days: int = typer.Option(30, "--days", "-d", help="Lookback window in days."),
+    days: int | None = typer.Option(None, "--days", "-d", help="Lookback window in days (defaults to 7 with --compare, else 30)."),
+    compare: bool = typer.Option(False, "--compare", "-c", help="Compare current N days against previous N days (5-metric scorecard)."),
+    normalize_prices: bool = typer.Option(
+        True,
+        "--normalize-prices/--historical-prices",
+        help="Evaluate both windows at current catalog rates so price updates do not distort efficiency comparisons.",
+    ),
+    project: str | None = typer.Option(None, "--project", help="Optional project path to scope the summary/comparison."),
     as_json: bool = typer.Option(False, "--json", help="JSON output."),
 ) -> None:
-    """Show token usage, reported and estimated API costs, and estimated subscription-equivalent value."""
-    summary = HubDB().get_usage_summary(days=days)
+    """Show token usage, API/subscription-equivalent costs, or run a week-over-week efficiency scorecard (--compare)."""
+    db = HubDB()
+    proj_id: str | None = None
+    if project:
+        found = db.find_project_by_path(project)
+        proj_id = found["id"] if found else "__unregistered__"
+
+    if compare:
+        win_days = days if days is not None else 7
+        comp = db.get_usage_comparison(days=win_days, project_id=proj_id, normalize_prices=normalize_prices)
+        if as_json:
+            typer.echo(json.dumps(comp, ensure_ascii=False, indent=2))
+            return
+        verdict = comp["verdict"]
+        v_badge = {
+            "improved": "[bold green]IMPROVED (MEJORA)[/bold green]",
+            "regressed": "[bold red]REGRESSED (REGRESIÓN)[/bold red]",
+            "inconclusive": "[bold yellow]INCONCLUSIVE (INCONCLUSO)[/bold yellow]",
+        }.get(verdict, verdict.upper())
+        curr = comp["current"]
+        prev = comp["previous"]
+        deltas = comp["deltas"]
+        console.print(
+            f"Window: [bold]Last {win_days}d vs Previous {win_days}d[/bold] · "
+            f"Verdict: {v_badge} ({comp['reason_code']}) · "
+            f"Resolved sample: {curr['resolved_tasks']} current / {prev['resolved_tasks']} prev (min {comp['min_required_resolved']})"
+        )
+        sc_table = Table(title=f"Efficiency & Quality Scorecard ({win_days}d vs {win_days}d)")
+        sc_table.add_column("Metric", style="bold")
+        sc_table.add_column(f"Previous {win_days}d", justify="right")
+        sc_table.add_column(f"Current {win_days}d", justify="right")
+        sc_table.add_column("Delta", justify="right")
+
+        def _fmt_usd(v: float | None) -> str:
+            return f"~${v:.4f}" if v is not None else "—"
+
+        def _fmt_pct(v: float | None) -> str:
+            return f"{v:.1f}%" if v is not None else "—"
+
+        def _fmt_delta_pct(v: float | None) -> str:
+            return f"{v:+.1f}%" if v is not None else "—"
+
+        def _fmt_delta_pp(v: float | None) -> str:
+            return f"{v:+.1f} pp" if v is not None else "—"
+
+        sc_table.add_row(
+            "1. Equiv. cost / resolved task",
+            _fmt_usd(prev["cost_per_resolved_task_usd"]),
+            _fmt_usd(curr["cost_per_resolved_task_usd"]),
+            _fmt_delta_pct(deltas["cost_per_resolved_pct"]),
+        )
+        sc_table.add_row(
+            "2. First-pass success rate",
+            _fmt_pct(prev["first_pass_rate_pct"]),
+            _fmt_pct(curr["first_pass_rate_pct"]),
+            _fmt_delta_pp(deltas["first_pass_pp"]),
+        )
+        sc_table.add_row(
+            "3. Rework rate (--supersedes)",
+            _fmt_pct(prev["rework_rate_pct"]),
+            _fmt_pct(curr["rework_rate_pct"]),
+            _fmt_delta_pp(deltas["rework_pp"]),
+        )
+        prev_t = f"{prev['median_duration_s'] or '—'}s / P90 {prev['p90_duration_s'] or '—'}s"
+        curr_t = f"{curr['median_duration_s'] or '—'}s / P90 {curr['p90_duration_s'] or '—'}s"
+        sc_table.add_row(
+            "4. Time to resolution (Med / P90)",
+            prev_t,
+            curr_t,
+            f"Med {_fmt_delta_pct(deltas['median_duration_pct'])} · P90 {_fmt_delta_pct(deltas['p90_duration_pct'])}",
+        )
+        sc_table.add_row(
+            "5. Actual paid API spend ($)",
+            f"${prev['api_spend_usd']:.4f}",
+            f"${curr['api_spend_usd']:.4f}",
+            f"{deltas['api_spend_delta_usd']:+.4f}",
+        )
+        console.print(sc_table)
+        console.print(
+            f"[dim]Light-tier share: {curr['light_tier_share_pct']:.1f}% · "
+            f"Cache hit: {curr['cache_hit_pct']:.1f}% · "
+            f"Delegated telemetry coverage: {curr['telemetry_coverage_pct']:.1f}%[/dim]"
+        )
+        return
+
+    eff_days = days if days is not None else 30
+    summary = db.get_usage_summary(days=eff_days, project_id=proj_id)
     if as_json:
         typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
         return
     totals = summary["totals"]
     console.print(
-        f"[bold]Last {days} days:[/bold] {totals.get('total_runs', 0)} runs · "
+        f"[bold]Last {eff_days} days:[/bold] {totals.get('total_runs', 0)} runs · "
         f"API reported ${totals['api_reported_usd']:.4f} · estimated ${totals['api_estimated_usd']:.4f} · "
         f"unknown {totals['api_unknown_runs']} runs · "
         f"Subscriptions (est. equiv.): [cyan]${totals.get('subscription_equiv_usd', 0.0):.4f}[/cyan]"
@@ -965,6 +1067,64 @@ def lessons_search_cmd(
     for item in matches:
         badge = "[magenta]global[/magenta]" if item.get("scope") == "global" else f"[cyan]{proj['name']}[/cyan]"
         console.print(f"• ({badge}) [bold]{item['title']}[/bold]: {item['rule_snippet']}")
+
+
+def _collect_roster_model_pairs() -> list[tuple[str, str]]:
+    from .routing import is_retired_model
+
+    cfg = load_roster()
+    pairs: list[tuple[str, str]] = []
+    for p in detect_providers(roster=cfg):
+        for m in ([p.default_model] if p.default_model else []) + list(p.models or []):
+            if m and not is_retired_model(m, roster=cfg):
+                pairs.append((p.id, m))
+    return pairs
+
+
+@catalog_app.command("status")
+def catalog_status_cmd(
+    as_json: bool = typer.Option(False, "--json", help="JSON output."),
+) -> None:
+    """Show live 24h model catalog sync status, pricing, and Artificial Analysis v2 indexes."""
+    from .catalog import get_catalog_status_summary
+
+    summary = get_catalog_status_summary(roster_models=_collect_roster_model_pairs())
+    if as_json:
+        typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+        return
+    console.print(
+        f"Catalog updated: [bold]{summary['updated_at'] or 'never'}[/bold] · "
+        f"stale: {'yes' if summary['stale'] else 'no'}"
+    )
+    src_table = Table(title="Catalog Sources")
+    src_table.add_column("Source", style="bold cyan")
+    src_table.add_column("Status")
+    src_table.add_column("Records", justify="right")
+    src_table.add_column("Updated At")
+    for sname, sdata in (summary.get("sources") or {}).items():
+        src_table.add_row(
+            sname,
+            str(sdata.get("status", "?")),
+            str(sdata.get("item_count", 0)),
+            str(sdata.get("updated_at") or "—"),
+        )
+    console.print(src_table)
+
+
+@catalog_app.command("refresh")
+def catalog_refresh_cmd(
+    force: bool = typer.Option(True, "--force/--if-stale", help="Force immediate sync even if within 24h TTL."),
+    as_json: bool = typer.Option(False, "--json", help="JSON output."),
+) -> None:
+    """Fetch fresh pricing & Artificial Analysis v2 Free indexes into the local 24h cache."""
+    from .catalog import get_catalog_status_summary, refresh_model_catalog
+
+    refresh_model_catalog(force=force)
+    summary = get_catalog_status_summary(roster_models=_collect_roster_model_pairs())
+    if as_json:
+        typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+        return
+    catalog_status_cmd(as_json=False)
 
 
 @app.command("mcp")

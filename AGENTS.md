@@ -9,19 +9,19 @@ Local-first multi-CLI and multi-API orchestrator, MCP server, and reusable web d
 - **Reusable global data (outside the repo)**:
   - Config/Roster: `~/.config/kadvora-pm/roster.yaml`
   - Private API keys: `~/.config/kadvora-pm/.env` (`chmod 600`)
-  - Database, auth token, and logs: `~/.local/share/kadvora-pm/hub.db` / `hub.token` / `hub.log`
+  - Database, 24h catalog, auth token, and logs: `~/.local/share/kadvora-pm/hub.db` / `model_catalog.json` / `hub.token` / `hub.log`
 
 ## Commands
 
 - **Dashboard server control (`http://127.0.0.1:4310`)**: `pm start` | `pm stop` | `pm restart` (`--build` to rebuild frontend) | `pm server status` | `pm server logs` | `pm server daemon` (foreground entrypoint for `systemd --user`)
-- **Primary CLI**: `pm roster [--json]` | `pm sync` | `pm delegate ...` | `pm resume ...` | `pm lessons search "<query>"` | `pm kanban ...` | `pm usage`
+- **Primary CLI**: `pm roster [--json]` | `pm catalog status|refresh` | `pm usage [--compare --days 7]` | `pm sync` | `pm delegate ...` | `pm resume ...` | `pm lessons search "<query>"` | `pm kanban ...`
 - **Backend lint & tests**: `uv run ruff check backend tests` and `uv run pytest -v` (or `.venv/bin/ruff` / `.venv/bin/pytest` offline)
 - **Frontend check, tests & builds**: `cd frontend && npm run typecheck && npm test && npm run build && npm run build:demo`
 
 ## Structure & Core Invariants
 
-- `backend/src/kadvora_pm/`: Python core (`config.py`, `db.py`, `routing.py`, `pricing.py`, `quotas.py`, `security.py`, `worktree.py`, `drivers/` incl. `openai_compat.py`, `runner.py`, `server_ctl.py`, `sync.py`, `cli.py`, `mcp_server.py`, `api.py`).
-  - **Quota-pool routing & affinity (`routing.py`)**: evaluates live quota pools across all configured CLI & API providers (`0%` exhausted blocked, `<= 15%` low rebalanced), respects each provider's `default_model`, excludes `guardrails.retired_models` (default `["gpt-6.2-sol"]`), separates CLI worktree writers (`kind == "cli"`) from read-only HTTP APIs (`kind == "api"`), classifies actual model family (`gemini`, `openai`, `anthropic`, `open_weights`, `unknown`) for cross-family reviews, and exposes `affinity_policy` (same-chat first on near-ties).
+- `backend/src/kadvora_pm/`: Python core (`config.py`, `model_identity.py`, `catalog.py`, `db.py`, `routing.py`, `pricing.py`, `quotas.py`, `security.py`, `worktree.py`, `drivers/` incl. `openai_compat.py`, `runner.py`, `server_ctl.py`, `sync.py`, `cli.py`, `mcp_server.py`, `api.py`).
+  - **24h model intelligence catalog & 3-tier routing (`model_identity.py`, `catalog.py`, `routing.py`)**: syncs `models.dev`, `OpenRouter`, and optional Hub-only `Artificial Analysis API v2 Free` (`/api/v2/language/models/free`), isolates commercial pricing routes, evaluates live quota pools (`0%` exhausted blocked, `<= 15%` low rebalanced), excludes `guardrails.retired_models` (default `["gpt-6.2-sol"]`), exposes 3-tier recommendations (`architecture_deep`, `coding_standard`, `mechanical_light` incl. `gpt-6-luna`), supports safe Codex reasoning effort overrides (`inherit|low|medium|high|xhigh`), and computes `7d vs 7d` efficiency scorecards (`db.get_usage_comparison`).
   - **Double paid-API protection (`routing.py`, `runner.py`)**: `billing == "api"` providers are OFF by default (`allow_paid_api_delegation: false`) AND capped by `max_daily_paid_api_usd` (checked both at admission and before dequeuing queued runs).
   - **Strict Hub-and-Spoke (`runner.py`, `drivers/codex.py`)**: `max_depth` defaults to `1`; delegated workers (`origin == "delegated"`) are terminal nodes and cannot call `pm delegate`, `pm resume`, or spawn nested CLI subagents.
   - **FTS5 lesson memory (`db.py`)**: `lessons_fts` (`unicode61 remove_diacritics 2`) indexes project and global lessons with strict cross-project privacy scrubbing on global hits.

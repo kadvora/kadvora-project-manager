@@ -4,8 +4,14 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
-# Load .env safely without executing arbitrary shell expansions
-if [[ -f ".env" ]]; then
+# Strip any Hub-only catalog/management secrets inherited from the parent shell
+unset ARTIFICIAL_ANALYSIS_API_KEY ARTIFICIAL_ANALYSIS_TIER OPENROUTER_MANAGEMENT_KEY
+
+# Load .env files safely without executing shell expansions and preserving precedence:
+# shell env > ~/.config/kadvora-pm/.env > repo/.env
+load_env_file() {
+  local env_file="$1"
+  [[ -f "$env_file" ]] || return 0
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
     if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
@@ -15,10 +21,20 @@ if [[ -f ".env" ]]; then
       val="${val#\"}"
       val="${val%\'}"
       val="${val#\'}"
-      export "$key=$val"
+      case "$key" in
+        PM_*|ARTIFICIAL_ANALYSIS_API_KEY|ARTIFICIAL_ANALYSIS_TIER|OPENROUTER_MANAGEMENT_KEY)
+          continue
+          ;;
+      esac
+      if [[ -n "$val" && -z "${!key:-}" ]]; then
+        export "$key=$val"
+      fi
     fi
-  done < ".env"
-fi
+  done < "$env_file"
+}
+
+load_env_file "${KADVORA_PM_CONFIG_DIR:-$HOME/.config/kadvora-pm}/.env"
+load_env_file ".env"
 
 # Ensure fnm Node 26 is available if needed for frontend builds
 FNM_NODE_BIN="$HOME/.local/share/fnm/aliases/default/bin"
@@ -42,7 +58,17 @@ STATIC_INDEX="$ROOT_DIR/backend/src/kadvora_pm/static/index.html"
 if [[ "$BUILD_FRONTEND" == "true" || ! -f "$STATIC_INDEX" ]]; then
   if [[ -d "$ROOT_DIR/frontend" && -f "$ROOT_DIR/frontend/package.json" ]]; then
     echo "[kadvora-pm] Building frontend..."
-    (cd "$ROOT_DIR/frontend" && npm run build)
+    (
+      cd "$ROOT_DIR/frontend" && env -i \
+        HOME="${HOME}" \
+        PATH="${PATH}" \
+        USER="${USER:-}" \
+        LOGNAME="${LOGNAME:-}" \
+        TMPDIR="${TMPDIR:-/tmp}" \
+        LANG="${LANG:-C.UTF-8}" \
+        NODE_ENV="production" \
+        npm run build
+    )
   fi
 fi
 

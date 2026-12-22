@@ -10,6 +10,7 @@ import type {
   MissionTemplateRecord,
   MissionTemplateStep,
   MissionTree,
+  ModelCatalogResponse,
   PostMortemReport,
   ProjectPatchPayload,
   ProjectRecord,
@@ -17,6 +18,7 @@ import type {
   RosterResponse,
   RunEvent,
   RunRecord,
+  UsageComparisonResponse,
   UsageSummary,
   UsageHistoryQuery,
 } from "./types";
@@ -346,6 +348,16 @@ const httpApi = {
     if (projectId) params.set("project_id", projectId);
     return req<UsageSummary>(`/api/usage?${params.toString()}`);
   },
+  getUsageComparison: (projectId?: string, days = 7, normalizePrices = true) => {
+    const params = new URLSearchParams({
+      days: String(days),
+      normalize_prices: String(normalizePrices),
+    });
+    if (projectId) params.set("project_id", projectId);
+    return req<UsageComparisonResponse>(`/api/usage/compare?${params.toString()}`);
+  },
+  getCatalog: () => req<ModelCatalogResponse>("/api/catalog"),
+  refreshCatalog: () => req<ModelCatalogResponse>("/api/catalog/refresh", { method: "POST" }),
   getLessons: (projectId?: string, includeGlobal = true) => {
     const params = new URLSearchParams();
     if (projectId) params.set("project_id", projectId);

@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from .config import CLI_BINARIES, get_repo_root
+from .config import CLI_BINARIES, build_sanitized_helper_env, get_repo_root
 
 MARKER_START = "<!-- KADVORA-PM:START -->"
 MARKER_END = "<!-- KADVORA-PM:END -->"
@@ -18,8 +18,8 @@ MARKER_END = "<!-- KADVORA-PM:END -->"
 BASE_MANAGED_LINES = """## Multi-CLI Orchestration (`pm` — Kadvora Project Manager)
 
 You have the local `pm` dispatcher installed (dashboard at `http://127.0.0.1:4310`).
-- **Quota-aware routing & warm-cache affinity (`list_available_providers` / `pm roster --json`):** always inspect `recommended_by_role`, `eligible_models`, `affinity_policy`, and `retired_models` first. Never pick models from exhausted (`0%`) quota pools or `retired_models`; pay-per-token APIs are disabled by default (double protection: OFF toggle + daily USD cap) unless unlocked or explicitly authorized by the user.
-- **Same-chat first vs `pm delegate` (strict Hub-and-Spoke):** for single-module/near-tie edits or read-only codebase exploration, stay in your current Director chat (or native in-chat read-only subagent) to preserve warm prompt cache (~90% discount). Use `pm delegate` (`--isolation worktree` or `readonly`) for parallel worktrees across subscriptions (`agy`, `codex`, `claude`, `opencode`), low/0% quota rebalancing, clear specialist gaps, background work on other products, or cross-family reviews (including authorized APIs). Delegated workers are terminal nodes (`max_depth = 1`) and never delegate to other workers.
+- **Quota-aware 3-tier routing & live catalog (`list_available_providers` / `pm roster --json`):** always inspect `recommended_by_tier` (`architecture_deep`, `coding_standard`, `mechanical_light`), `model_intelligence` (live $/1M input/cache/output rates + Artificial Analysis indexes), `eligible_models`, and `retired_models` first. Never pick models from exhausted (`0%`) quota pools or `retired_models`; pay-per-token APIs are disabled by default (double protection: OFF toggle + daily USD cap) unless unlocked or explicitly authorized by the user.
+- **Architect -> Executor tier choice & warm-cache affinity (strict Hub-and-Spoke):** you are a Frontier Director — inspect task scope first and choose the right tier freely (each provider's `default_model` is the preference inside `coding_standard`, NOT a ban on lighter models). Stay in your active Director session (or `pm resume`) for coupled/near-tie edits to preserve real warm prompt cache. Delegate bounded, closed-contract mechanical work (e.g. batched i18n translations preserving keys/ICU, mechanical renames, structured docs) to `mechanical_light` (`gpt-6-luna` `--effort low`, `haiku`, `hydrogen/helium`, or authorized `deepseek-flash`), standard bounded coding to `coding_standard` (incl. Codex `--effort low|medium`), and complex/uncertain logic or security to `architecture_deep`. Delegated workers are terminal nodes (`max_depth = 1`) and never delegate to other workers.
 - **Search past lessons (`search_lessons` / `pm lessons search`):** before starting a medium/large feature or retrying a failure, query `search_lessons` to avoid repeating known project or global bugs, and record new post-mortem fixes with `save_lesson`.
 - When a specialist already worked on a module, continue their session with `pm resume <run_id> "<follow-up>"` to reuse context and prompt caching.
 - **Live visibility (Director / Infra / Native subagents):** when running direct infrastructure/setup phases or launching native subagents (`invoke_subagent`), register them via `register_external_run` / `update_external_run` / `complete_external_run` (or `pm activity start|update|done`) so they appear on the Kanban board and 2D Office.
@@ -261,12 +261,14 @@ def sync_all_clis(
                 )
             else:
                 try:
+                    helper_env = build_sanitized_helper_env()
                     chk = subprocess.run(
                         [agy_bin, "mcp", "list"],
                         capture_output=True,
                         text=True,
                         timeout=6,
                         check=False,
+                        env=helper_env,
                     )
                     if chk.returncode == 0 and "kadvora-pm" in chk.stdout:
                         actions.append(
@@ -279,6 +281,7 @@ def sync_all_clis(
                             text=True,
                             timeout=8,
                             check=False,
+                            env=helper_env,
                         )
                         if add.returncode == 0:
                             actions.append(

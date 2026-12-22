@@ -41,8 +41,10 @@ Both `build_routing_snapshot()` (exposed via `list_available_providers`, `pm ros
    - Within each eligible provider, the user's configured `default_model` takes priority whenever it belongs to a healthy pool, falling back to role-tier preferences (`deep` / `ui` / `fast`).
 4. **Model-First Family Classification & Cross-Family Review:**
    - `classify_model_family(provider_id, model)` inspects the **model identifier before the provider** (`gemini`, `openai`, `anthropic`, `open_weights`, or `unknown` for unrecognized custom models), so aggregators like OpenRouter, OpenCode, or Antigravity partner pools never mislabel same-family models as independent cross-family reviewers.
-5. **Warm-Cache Session Affinity (`affinity_policy`):**
-   - Advises the active Director to keep single-module/near-tie tasks and read-only exploration inside its current chat (preserving ~90% prompt-cache discounts) and reserve `pm delegate` for parallel `worktree` execution, low/exhausted quota rebalancing, clear specialist gaps, or cross-family reviews.
+5. **Informed Frontier-Director 3-Tier Routing (`recommended_by_tier`, `model_intelligence`):**
+   - Exposes verified $/1M token rates (`input`, `cache_read`, `output`), Artificial Analysis Free indexes (`coding_index`, `intelligence_index`, `output_tokens_per_second`), local `hub.db` first-pass success rates (`N >= 5`), and 3-tier candidates (`architecture_deep`, `coding_standard`, `mechanical_light` such as `gpt-6-luna` at `$0.10/$0.50` or `gemini-4-hydrogen`) without overriding explicit Frontier Director model choices.
+6. **Warm-Cache Session Affinity (`affinity_policy`):**
+   - Advises the active Director to keep single-module/near-tie tasks and read-only exploration inside its current chat (preserving ~90% prompt-cache discounts) and reserve `pm delegate` for parallel `worktree` execution, bounded mechanical offload to `mechanical_light` executors, low/exhausted quota rebalancing, clear specialist gaps, or cross-family reviews.
 
 ## Module Map
 
@@ -50,13 +52,14 @@ Both `build_routing_snapshot()` (exposed via `list_available_providers`, `pm ros
 
 | Module | Responsibility |
 | --- | --- |
-| `config.py` | Loads `~/.config/kadvora-pm/roster.yaml` and `~/.config/kadvora-pm/.env`, detects installed CLIs, probes live model catalogs, and defines guardrail defaults (`max_depth: 1`, double paid-API protection, `retired_models`). |
-| `routing.py` | Deterministic multi-provider quota-pool router, model-family classifier, role & cross-family reviewer selector, warm-cache `affinity_policy`, and double paid-API spend validator. |
+| `config.py` | Loads `~/.config/kadvora-pm/roster.yaml` and `~/.config/kadvora-pm/.env` (keeping Hub-only secrets out of global `os.environ`), detects installed CLIs, probes live model catalogs, and defines guardrail defaults (`max_depth: 1`, double paid-API protection, `retired_models`). |
+| `model_identity.py` & `catalog.py` | Deterministic canonical model resolver (preserving version boundaries and `-abliterated`/`-uncensored` modified-weight tags), local Codex capability reader, and `fcntl.flock`-locked 24h `model_catalog.json` sync across `models.dev`, `OpenRouter`, and `Artificial Analysis API v2 Free` (`/api/v2/language/models/free`). |
+| `routing.py` | Deterministic multi-provider quota-pool router, 3-tier & role recommender (`recommended_by_tier`, `recommended_by_role`), compact `model_intelligence` enricher, cross-family reviewer selector, warm-cache `affinity_policy`, and double paid-API spend validator. |
 | `db.py` | SQLite WAL persistence (`projects`, `runs`, `run_events`, `messages`, `board_entries`, `lessons`, `lessons_fts`, `kanban_columns`, `mission_templates`), diacritic-insensitive FTS5 lesson search (`unicode61 remove_diacritics 2`) with cross-project privacy scrubbing, UTC daily paid-API spend aggregation, and atomic `BEGIN IMMEDIATE` transitions. |
 | `runner.py` | Orchestrates run preparation, strict Hub-and-Spoke terminal worker enforcement (blocking worker-initiated `delegate` and `resume`), anti-double-execution checks, stall watchdogs, streaming ingestion, `kill_run`, `resume`, auto-triage, capped auto-retry, and post-mortems. |
 | `drivers/` | Provider adapters (`agy.py`, `codex.py`, `claude.py`, `opencode.py`, `openai_compat.py`, `base.py`). Normalizes stream events, provider-aware read-only headless guardrails (allowing read-only local inspection inside Codex `--sandbox read-only` while disabling nested Codex subagents), and canonical token usage (`cached_tokens <= input_tokens`). |
 | `worktree.py` | Isolated Git worktree creation (`agents/<base-slug>/<role>-<id>`), diff previews with sensitive-file warnings, process- and file-locked merges (`fcntl.flock` + `threading.Lock`), and pre-merge/pre-discard backup refs. |
-| `pricing.py` | Transparent separation between real pay-as-you-go API spend (`cost_usd`) and subscription-equivalent usage estimates (`estimated_equivalent_usd`). |
+| `pricing.py` | Transparent separation between real pay-as-you-go API spend (`cost_usd`) and subscription-equivalent usage estimates (`estimated_equivalent_usd`), commercial-route rate isolation, and per-run `pricing_snapshot_json` snapshots. |
 | `quotas.py` | Live quota and balance polling for CLI subscriptions and API accounts. |
 | `security.py` | Generates the local token (`hub.token`, `0600`), validates roster guardrails (including `max_daily_paid_api_usd` and `retired_models`) and provider URLs/env vars, and filters child environments. |
 | `api.py` | Serves the compiled dashboard, REST API (including `GET /api/lessons/search`) and SSE stream on `127.0.0.1:4310` by default. Checks `X-Kadvora-Token` and issues short-lived stream tickets. |
@@ -74,7 +77,7 @@ Both `build_routing_snapshot()` (exposed via `list_available_providers`, `pm ros
 | `components/OfficePixelArt.tsx` & `Office2D.tsx` | 16-bit SVG studio canvas with animated characters, scale-locked SVG room plaques, real-time meeting wall clock, adaptive day/night windows, warm lamps, and roaming interactive office cat (*Mishi*). |
 | `components/MissionControl.tsx` & `RunInspectorDrawer.tsx` | Dynamic Kanban & mission-tree views, failure triage/retry/resolve flows, live log stream, Diff Gate & Merge approval drawer, and session resume controls. |
 | `components/SettingsModal.tsx` | Fixed-height multi-tab project & system settings (`Projects`, `Guardrails`, `System`), including Hub-and-Spoke concurrency limits, Double Paid-API Spend Protection toggle + daily USD hard cap, lighting mode, and EN/ES switcher. |
-| `components/CostsView.tsx`, `RosterView.tsx`, `LessonsView.tsx` | Live quota gauges, per-model token/cache efficiency breakdown, multi-API provider configuration, and reusable project/global lessons library. |
+| `components/CostsView.tsx`, `WeeklyEfficiencyPanel.tsx`, `RosterView.tsx`, `LessonsView.tsx` | Live quota gauges, week-over-week (`7d vs 7d`) 5-metric efficiency & quality scorecard (also embedded in the 2D Office Accounting popup), live 24h catalog & AA index table, multi-API provider configuration, and reusable project/global lessons library. |
 | `demoBackend.ts` | Zero-backend in-memory simulator powering the static GitHub Pages Interactive Demo with realistic fictional projects and parity guardrail defaults. |
 
 ## Failure Lifecycle, Hub-and-Spoke & Anti-Double-Execution
@@ -91,6 +94,6 @@ Projects share one local hub by default. Set `KADVORA_PM_CONFIG_DIR` and `KADVOR
 
 - **Config & model catalog:** `~/.config/kadvora-pm/roster.yaml`
 - **Private API keys (`chmod 600`):** `~/.config/kadvora-pm/.env`
-- **Database, auth token & logs:** `~/.local/share/kadvora-pm/hub.db`, `hub.token`, `hub.log`
+- **Database, 24h model catalog, auth token & logs:** `~/.local/share/kadvora-pm/hub.db`, `model_catalog.json`, `hub.token`, `hub.log`
 
 Git worktrees live under each project's `.pm-worktrees/`. PM also reads a local `.env` in the PM checkout as a fallback. Keep credentials in the user config directory and out of version control.

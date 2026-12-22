@@ -227,8 +227,11 @@ export const ES_OFFICE = {
   "popup.showTechDetailKey": "Ver detalle técnico ({key})",
 
   // Popup 1: Accounting
-  "popup.accounting.title": "Despacho de Contabilidad · Cuotas y Gastos",
+  "popup.accounting.title": "Despacho de Contabilidad · Cuotas y Eficiencia",
   "popup.accounting.cta": "Abrir Gastos y Uso completo",
+  "popup.accounting.tabQuotas": "Cuotas y Gasto",
+  "popup.accounting.tabScorecard": "Comparativa 7d y Catálogo",
+  "popup.accounting.tabsAria": "Secciones del despacho de contabilidad",
   "popup.accounting.apiSpend30d": "API con estimaciones (30 d)",
   "popup.accounting.subEquiv": "Uso Suscripciones (equiv.)",
   "popup.accounting.promptsTokens": "Prompts / Tokens",
@@ -566,8 +569,11 @@ export const EN_OFFICE: Record<keyof typeof ES_OFFICE, string> = {
   "popup.showTechDetailKey": "Show technical detail ({key})",
 
   // Popup 1: Accounting
-  "popup.accounting.title": "Accounting Office · Quotas & Costs",
+  "popup.accounting.title": "Accounting Office · Quotas & Efficiency",
   "popup.accounting.cta": "Open full Costs & Usage",
+  "popup.accounting.tabQuotas": "Quotas & Spend",
+  "popup.accounting.tabScorecard": "7d Scorecard & Catalog",
+  "popup.accounting.tabsAria": "Accounting office sections",
   "popup.accounting.apiSpend30d": "API including estimates (30d)",
   "popup.accounting.subEquiv": "Subscription usage (equiv.)",
   "popup.accounting.promptsTokens": "Prompts / Tokens",

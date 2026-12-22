@@ -4,6 +4,7 @@ import {
   Activity,
   Coins,
   Cpu,
+  Database,
   DollarSign,
   FolderKanban,
   Gauge,
@@ -21,8 +22,16 @@ import {
   formatProviderShortLabel,
   getProviderTheme,
 } from "../officeData";
-import type { Lang, ProviderQuota, ProviderStatus, QuotasResponse, UsageSummary } from "../types";
+import type {
+  Lang,
+  ModelCatalogResponse,
+  ProviderQuota,
+  ProviderStatus,
+  QuotasResponse,
+  UsageSummary,
+} from "../types";
 import { StyledSelect } from "./StyledSelect";
+import { WeeklyEfficiencyPanel, formatTierLabel } from "./WeeklyEfficiencyPanel";
 
 interface CostsViewProps {
   projectId?: string;
@@ -30,7 +39,7 @@ interface CostsViewProps {
   refreshKey: number;
 }
 
-type BreakdownTab = "provider" | "project" | "model";
+type BreakdownTab = "provider" | "project" | "model" | "catalog";
 
 export interface QuotaLevel {
   barClass: string;
@@ -368,6 +377,7 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
   const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>("provider");
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [quotas, setQuotas] = useState<QuotasResponse | null>(null);
+  const [catalog, setCatalog] = useState<ModelCatalogResponse | null>(null);
   const [loadingUsage, setLoadingUsage] = useState(true);
   const [loadingQuotas, setLoadingQuotas] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -385,6 +395,7 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
 
   useEffect(() => {
     loadQuotas(false);
+    api.getCatalog().then(setCatalog).catch(() => {});
   }, []);
 
   const pageSize = 100;
@@ -562,10 +573,18 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
         </div>
       </div>
 
+      {/* 2.5. Weekly Efficiency & Quality Scorecard (7d vs 7d) + Live Catalog Strip */}
+      <WeeklyEfficiencyPanel
+        projectId={projectId}
+        refreshKey={usageRevision}
+        catalog={catalog}
+        onCatalogUpdated={setCatalog}
+      />
+
       {/* 3. Single Clean Tabbed Breakdown Card */}
       <div className="ui-card rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex rounded-xl border border-[var(--ui-border-strong)] bg-[var(--ui-inset)] p-1 text-sm">
+          <div className="inline-flex flex-wrap rounded-xl border border-[var(--ui-border-strong)] bg-[var(--ui-inset)] p-1 text-sm">
             <button
               type="button"
               onClick={() => setBreakdownTab("provider")}
@@ -601,6 +620,18 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
             >
               <Cpu className="h-4 w-4" />
               {t("costs.tabModel")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setBreakdownTab("catalog")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 font-medium transition ${
+                breakdownTab === "catalog"
+                  ? "ui-pill-active"
+                  : "text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)]"
+              }`}
+            >
+              <Database className="h-4 w-4" />
+              {t("costs.tabCatalog")}
             </button>
           </div>
           <span className="text-xs font-medium text-[var(--ui-text-muted)]">
@@ -701,7 +732,7 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
               ))
             )}
           </div>
-        ) : (
+        ) : breakdownTab === "model" ? (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {(usage?.by_model || []).length === 0 ? (
               <p className="text-sm text-[var(--ui-text-muted)]">{t("costs.emptyModel")}</p>
@@ -740,6 +771,101 @@ export function CostsView({ projectId, providers, refreshKey }: CostsViewProps) 
                   </div>
                 </div>
               ))
+            )}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            {(catalog?.models || []).length === 0 ? (
+              <p className="py-4 text-sm text-[var(--ui-text-muted)]">{t("costs.catalog.empty")}</p>
+            ) : (
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-[var(--ui-border)] text-xs uppercase tracking-wider text-[var(--ui-text-muted)]">
+                    <th className="pb-3 pr-3 font-semibold">{t("costs.catalog.colModel")}</th>
+                    <th className="pb-3 pr-3 font-semibold">{t("costs.catalog.colTier")}</th>
+                    <th className="pb-3 pr-3 font-semibold text-right">{t("costs.catalog.colRates")}</th>
+                    <th className="pb-3 pr-3 font-semibold text-right">{t("costs.catalog.colBenchmarks")}</th>
+                    <th className="pb-3 pr-3 font-semibold text-right">{t("costs.catalog.colSpeed")}</th>
+                    <th className="pb-3 font-semibold text-right">{t("costs.catalog.colLocal")}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--ui-border)]">
+                  {catalog!.models.map((entry) => {
+                    const tierMeta = formatTierLabel(entry.tier, t);
+                    const rates = entry.pricing_per_1m;
+                    const aa = entry.aa;
+                    const local = entry.local;
+                    return (
+                      <tr key={`${entry.provider}:${entry.model}`} className="hover:bg-[var(--ui-surface-2)]/50">
+                        <td className="py-3 pr-3">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold text-neutral-950"
+                              style={{ backgroundColor: getProviderTheme(entry.provider).accent }}
+                            >
+                              {formatProviderShortLabel(entry.provider, lang)}
+                            </span>
+                            <span className="font-mono text-xs font-semibold text-[var(--ui-text)]">
+                              {entry.model}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3 pr-3">
+                          <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${tierMeta.tone}`}>
+                            {tierMeta.label}
+                          </span>
+                        </td>
+                        <td className="py-3 pr-3 text-right font-mono text-xs tabular-nums text-[var(--ui-text)]">
+                          {rates ? (
+                            <span>
+                              ${rates.input.toFixed(2)} ·{" "}
+                              <span className="text-[var(--sem-ok-text)]">${rates.cache_read.toFixed(3)}</span> · $
+                              {rates.output.toFixed(2)}
+                            </span>
+                          ) : (
+                            <span className="text-[var(--ui-text-muted)]">{t("costs.catalog.noRates")}</span>
+                          )}
+                        </td>
+                        <td className="py-3 pr-3 text-right font-mono text-xs tabular-nums">
+                          {aa && (aa.intelligence_index != null || aa.coding_index != null) ? (
+                            <span className="text-[var(--ui-text)]">
+                              {aa.intelligence_index != null ? aa.intelligence_index.toFixed(1) : "—"} /{" "}
+                              <strong className="text-[var(--sem-info-text)]">
+                                {aa.coding_index != null ? aa.coding_index.toFixed(1) : "—"}
+                              </strong>
+                            </span>
+                          ) : (
+                            <span className="text-[var(--ui-text-muted)]">{t("costs.catalog.noAA")}</span>
+                          )}
+                        </td>
+                        <td className="py-3 pr-3 text-right font-mono text-xs tabular-nums text-[var(--ui-text-secondary)]">
+                          {aa?.output_tokens_per_second != null
+                            ? `${aa.output_tokens_per_second.toFixed(0)} tok/s`
+                            : t("costs.catalog.noAA")}
+                        </td>
+                        <td className="py-3 text-right font-mono text-xs tabular-nums">
+                          {local && local.sample_size > 0 ? (
+                            local.confident && local.first_pass_success_rate != null ? (
+                              <span className="text-[var(--sem-ok-text)] font-semibold">
+                                {t("costs.catalog.localSample", {
+                                  rate: (local.first_pass_success_rate * 100).toFixed(0),
+                                  n: local.sample_size,
+                                })}
+                              </span>
+                            ) : (
+                              <span className="text-[var(--ui-text-muted)]">
+                                {t("costs.catalog.localLowSample", { n: local.sample_size })}
+                              </span>
+                            )
+                          ) : (
+                            <span className="text-[var(--ui-text-muted)]">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             )}
           </div>
         )}

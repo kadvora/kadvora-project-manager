@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .config import detect_providers, get_db_path, load_roster
+from .config import detect_providers, get_db_path, load_custom_pricing, load_roster
 from .db import (
     ACTIVE_RUN_STATUSES_SET,
     FINAL_RESOLUTION_STATUSES,
@@ -36,6 +36,7 @@ from .drivers import (
     apply_headless_worker_guardrail,
     get_driver,
 )
+from .model_identity import resolve_model_identity
 from .pricing import compute_cost
 from .routing import get_paid_api_protection_state, validate_dispatch_eligibility
 from .security import build_isolated_child_env, get_or_create_auth_token, resolve_project_root
@@ -411,7 +412,13 @@ def _prepare_delegation_unlocked(
         if clean_req_model
         else ((pstatus.default_model if pstatus else "").strip() or driver_default_model)
     )
-    effort = (req.effort or "").strip() or (pstatus.default_effort if pstatus else "medium")
+    raw_req_effort = (req.effort or "").strip().lower()
+    has_explicit_effort = bool(raw_req_effort and raw_req_effort != "inherit")
+    effort = (
+        raw_req_effort
+        if has_explicit_effort
+        else (pstatus.default_effort if pstatus else "medium")
+    )
     billing_type = pstatus.billing if pstatus else ("api" if driver.is_api_driver else "subscription")
 
     # Resolve resume target if requested — fast pre-checks (re-verified atomically inside `admit_delegated_run`)
@@ -452,7 +459,13 @@ def _prepare_delegation_unlocked(
             raise RuntimeError(f"Provider '{provider_id}' does not support native session resume.")
         pstatus = providers_map.get(provider_id)
         model = clean_req_model or (prev_run["model"] or "").strip() or ((pstatus.default_model if pstatus else "").strip())
-        effort = (req.effort or "").strip() or prev_run["effort"]
+        if not has_explicit_effort and prev_run.get("effective_effort"):
+            raw_prev_eff = str(prev_run["effective_effort"]).strip().lower()
+            if raw_prev_eff and raw_prev_eff != "inherit":
+                effort = raw_prev_eff
+                has_explicit_effort = provider_id == "codex"
+        else:
+            effort = (raw_req_effort if has_explicit_effort else "") or prev_run["effort"] or "medium"
         billing_type = pstatus.billing if pstatus else (prev_run.get("billing_type") or ("api" if driver.is_api_driver else "subscription"))
 
     try:
@@ -470,15 +483,27 @@ def _prepare_delegation_unlocked(
     # Resolve project upfront so supersede & duplicate checks can validate project ownership
     project_dir = Path(req.project_path).expanduser().resolve()
     if prev_run and prev_run.get("working_subdir"):
-        # Resume in the same scope, even when the caller supplied the dashboard project root.
-        original_root = Path(prev_run["project_root_path"])
-        project_dir = (original_root / prev_run["working_subdir"]).resolve()
-        if not project_dir.is_relative_to(original_root) or resolve_project_root(project_dir) != original_root:
+        # Resume in the same scope (subdirectory or linked Git worktree), even when the caller supplied the project root.
+        original_root = Path(prev_run["project_root_path"]).resolve()
+        raw_ws = Path(prev_run["working_subdir"])
+        candidate_dir = raw_ws.resolve() if raw_ws.is_absolute() else (original_root / raw_ws).resolve()
+        if (
+            (not raw_ws.is_absolute() and not candidate_dir.is_relative_to(original_root))
+            or not candidate_dir.exists()
+            or not candidate_dir.is_dir()
+            or resolve_project_root(candidate_dir) != original_root
+        ):
             raise GuardrailError("Cannot resume: original working directory is no longer in this project.")
+        project_dir = candidate_dir
     if not project_dir.exists() or not project_dir.is_dir():
         raise ValueError(f"Project path does not exist: {project_dir}")
     project = hub_db.upsert_project(project_dir)
-    subdir = project_dir.relative_to(project["root_path"])
+    proj_root_path = Path(project["root_path"]).resolve()
+    if project_dir.is_relative_to(proj_root_path):
+        rel_subdir = project_dir.relative_to(proj_root_path)
+        working_subdir_val: str | None = str(rel_subdir) if rel_subdir.parts else None
+    else:
+        working_subdir_val = str(project_dir)
 
     # Resolve supersedes target if requested (or when resuming a previously failed/killed run)
     effective_supersedes_id: str | None = (req.supersedes_run_id or "").strip() or None
@@ -621,12 +646,23 @@ def _prepare_delegation_unlocked(
                 f"Use `--isolation worktree` or supersede it with `--supersedes {active_inplace[0]['id']}`."
             )
 
-    effective_autonomy = (
-        req.autonomy_profile
-        or project.get("autonomy_profile")
-        or str(guardrails.get("default_autonomy_profile", "project_autonomous"))
-    ).strip().lower()
-    if effective_autonomy not in {"supervised", "project_autonomous", "full_auto"}:
+    autonomy_rank = {"supervised": 0, "project_autonomous": 1, "full_auto": 2}
+    if req.autonomy_profile and req.autonomy_profile.strip():
+        effective_autonomy = req.autonomy_profile.strip().lower()
+    else:
+        proj_aut = str(
+            project.get("autonomy_profile")
+            or guardrails.get("default_autonomy_profile", "project_autonomous")
+        ).strip().lower()
+        prev_aut = str((prev_run or {}).get("autonomy_profile") or "").strip().lower()
+        if prev_aut in autonomy_rank and proj_aut in autonomy_rank:
+            # Never escalate execution permissions on session resume across external worktrees or consolidated projects
+            effective_autonomy = (
+                prev_aut if autonomy_rank[prev_aut] <= autonomy_rank[proj_aut] else proj_aut
+            )
+        else:
+            effective_autonomy = prev_aut if prev_aut in autonomy_rank else proj_aut
+    if effective_autonomy not in autonomy_rank:
         effective_autonomy = "project_autonomous"
 
     if req.mode:
@@ -731,9 +767,19 @@ def _prepare_delegation_unlocked(
         autonomy_profile=effective_autonomy,
         extra_env=child_env,
         timeout_seconds=timeout_s,
+        explicit_effort=has_explicit_effort,
     )
 
     argv = driver.build_command(spec)
+    base_ident = resolve_model_identity(provider_id, model)
+    if provider_id == "agy":
+        effective_effort = base_ident.fixed_effort or (effort if "--effort" in argv else "")
+    elif provider_id == "codex":
+        effective_effort = effort if (has_explicit_effort and effort != "inherit") else ""
+    else:
+        effective_effort = ""
+    ident = resolve_model_identity(provider_id, model, effective_effort=effective_effort or None)
+    stored_effort = effective_effort or ("inherit" if provider_id == "codex" else "")
     api_endpoint = getattr(driver, "completions_url", "") or provider_id
     cmd_preview = (
         shlex.join(argv[:-1] + ["<prompt>"])
@@ -779,7 +825,9 @@ def _prepare_delegation_unlocked(
                 "role_name": req.role_name,
                 "provider": provider_id,
                 "model": model,
-                "effort": effort,
+                "effort": stored_effort,
+                "effective_effort": effective_effort,
+                "task_tier": ident.task_tier,
                 "mode": mode,
                 "isolation": isolation,
                 "billing_type": billing_type,
@@ -791,7 +839,7 @@ def _prepare_delegation_unlocked(
                 "base_branch": base_branch,
                 "base_commit": base_commit,
                 "worktree_path": worktree_path,
-                "working_subdir": str(subdir) if subdir.parts and isolation != "worktree" else None,
+                "working_subdir": working_subdir_val if isolation != "worktree" else None,
                 "branch_name": branch_name,
                 "max_budget_usd": effective_budget,
                 "origin": "delegated",
@@ -1072,7 +1120,7 @@ async def _execute_single_attempt(
     roster = prepared.roster
     child_env = spec.extra_env
     root_run_id = str(run_record.get("root_run_id") or run_id)
-    custom_pricing = roster.get("custom_pricing_per_mtok", {})
+    custom_pricing = load_custom_pricing(roster)
 
     created_wt_info: Any = None
     running_transitioned = False
@@ -1434,6 +1482,7 @@ async def _stream_running_attempt(
         if should_flush_metrics:
             live_cost = compute_cost(
                 model=model,
+                provider_id=provider_id,
                 billing_type=billing_type,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
@@ -1452,6 +1501,7 @@ async def _stream_running_attempt(
                     "cost_usd": live_cost.cost_usd,
                     "estimated_equivalent_usd": live_cost.estimated_equivalent_usd,
                     "cost_source": live_cost.cost_source,
+                    "pricing_snapshot_json": live_cost.snapshot_json(),
                 },
             )
             last_flushed_session = captured_session_id
@@ -1469,6 +1519,7 @@ async def _stream_running_attempt(
             return False
         live_cost = compute_cost(
             model=model,
+            provider_id=provider_id,
             billing_type=billing_type,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
@@ -1774,6 +1825,7 @@ async def _stream_running_attempt(
         if latest_c and latest_c["status"] in ACTIVE_RUN_STATUSES_SET:
             cancel_cost = compute_cost(
                 model=model,
+                provider_id=provider_id,
                 billing_type=billing_type,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
@@ -1794,6 +1846,7 @@ async def _stream_running_attempt(
                     "cost_usd": cancel_cost.cost_usd,
                     "estimated_equivalent_usd": cancel_cost.estimated_equivalent_usd,
                     "cost_source": cancel_cost.cost_source,
+                    "pricing_snapshot_json": cancel_cost.snapshot_json(),
                     "duration_ms": int((time.monotonic() - t0) * 1000),
                     "finished_at": utc_now(),
                     "error_message": "Execution cancelled (client or server interrupted).",
@@ -1810,6 +1863,7 @@ async def _stream_running_attempt(
     duration_ms = int((time.monotonic() - t0) * 1000)
     cost = compute_cost(
         model=model,
+        provider_id=provider_id,
         billing_type=billing_type,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
@@ -1935,6 +1989,7 @@ async def _stream_running_attempt(
             "cost_usd": cost.cost_usd,
             "estimated_equivalent_usd": cost.estimated_equivalent_usd,
             "cost_source": cost.cost_source,
+            "pricing_snapshot_json": cost.snapshot_json(),
             "duration_ms": duration_ms,
             "finished_at": utc_now(),
             "summary": summary_text,

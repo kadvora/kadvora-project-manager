@@ -9,6 +9,7 @@ import type {
   LessonRecord,
   MissionTemplateRecord,
   MissionTree,
+  ModelCatalogResponse,
   PostMortemReport,
   ProjectRecord,
   ProviderStatus,
@@ -16,6 +17,7 @@ import type {
   RosterResponse,
   RunEvent,
   RunRecord,
+  UsageComparisonResponse,
   UsageSummary,
   UsageHistoryQuery,
 } from "./types";
@@ -2122,6 +2124,165 @@ export const demoApi = {
     return entry;
   },
   getUsage: async (projectId?: string, days = 30, history?: UsageHistoryQuery) => buildUsageSummary(projectId, days, history),
+  getUsageComparison: async (
+    projectId?: string,
+    days = 7,
+    normalizePrices = true,
+  ): Promise<UsageComparisonResponse> => {
+    const scale = Math.max(1, Math.round(days / 7));
+    const projFactor = projectId ? 0.55 : 1;
+    const curResolved = Math.max(8, Math.round(28 * scale * projFactor));
+    const prevResolved = Math.max(8, Math.round(24 * scale * projFactor));
+    const curCostPerTask = normalizePrices ? 0.94 : 0.98;
+    const prevCostPerTask = normalizePrices ? 1.68 : 1.54;
+    const curTotalEq = Number((curResolved * curCostPerTask).toFixed(2));
+    const prevTotalEq = Number((prevResolved * prevCostPerTask).toFixed(2));
+    const nowMs = Date.now();
+    const dayMs = 86_400_000;
+    const curStart = new Date(nowMs - days * dayMs).toISOString();
+    const prevStart = new Date(nowMs - days * 2 * dayMs).toISOString();
+    const nowIso = new Date(nowMs).toISOString();
+
+    return {
+      window_days: days,
+      normalize_prices: normalizePrices,
+      min_required_resolved: 8,
+      verdict: "improved",
+      reason_code: "efficiency_gain_verified",
+      current: {
+        start_at: curStart,
+        end_at: nowIso,
+        started_tasks: curResolved + 2,
+        resolved_tasks: curResolved,
+        external_director_runs: Math.max(2, Math.round(6 * scale * projFactor)),
+        measured_token_runs: curResolved,
+        telemetry_coverage_pct: 96.4,
+        cost_per_resolved_task_usd: curCostPerTask,
+        total_equivalent_usd: curTotalEq,
+        api_spend_usd: Number((0.18 * scale * projFactor).toFixed(4)),
+        first_pass_rate_pct: 89.3,
+        rework_rate_pct: 10.7,
+        median_duration_s: 41.2,
+        p90_duration_s: 118.5,
+        cache_hit_pct: 84.6,
+        light_tier_share_pct: 39.3,
+        by_tier: [
+          {
+            tier: "architecture_deep",
+            run_count: Math.max(2, Math.round(curResolved * 0.25)),
+            share_pct: 25.0,
+            equivalent_usd: Number((curTotalEq * 0.56).toFixed(2)),
+          },
+          {
+            tier: "coding_standard",
+            run_count: Math.max(3, Math.round(curResolved * 0.357)),
+            share_pct: 35.7,
+            equivalent_usd: Number((curTotalEq * 0.37).toFixed(2)),
+          },
+          {
+            tier: "mechanical_light",
+            run_count: Math.max(3, Math.round(curResolved * 0.393)),
+            share_pct: 39.3,
+            equivalent_usd: Number((curTotalEq * 0.07).toFixed(2)),
+          },
+        ],
+        by_model: [
+          {
+            provider: "codex",
+            model: "gpt-6.3-astra",
+            tier: "architecture_deep",
+            run_count: Math.max(2, Math.round(curResolved * 0.25)),
+            equivalent_usd: Number((curTotalEq * 0.56).toFixed(2)),
+            first_pass_rate_pct: 92.9,
+          },
+          {
+            provider: "agy",
+            model: "gemini-4-neon-high",
+            tier: "coding_standard",
+            run_count: Math.max(3, Math.round(curResolved * 0.357)),
+            equivalent_usd: Number((curTotalEq * 0.37).toFixed(2)),
+            first_pass_rate_pct: 90.0,
+          },
+          {
+            provider: "codex",
+            model: "gpt-6-luna",
+            tier: "mechanical_light",
+            run_count: Math.max(3, Math.round(curResolved * 0.393)),
+            equivalent_usd: Number((curTotalEq * 0.07).toFixed(2)),
+            first_pass_rate_pct: 86.4,
+          },
+        ],
+      },
+      previous: {
+        start_at: prevStart,
+        end_at: curStart,
+        started_tasks: prevResolved + 3,
+        resolved_tasks: prevResolved,
+        external_director_runs: Math.max(2, Math.round(5 * scale * projFactor)),
+        measured_token_runs: prevResolved - 1,
+        telemetry_coverage_pct: 91.7,
+        cost_per_resolved_task_usd: prevCostPerTask,
+        total_equivalent_usd: prevTotalEq,
+        api_spend_usd: Number((0.31 * scale * projFactor).toFixed(4)),
+        first_pass_rate_pct: 87.5,
+        rework_rate_pct: 12.5,
+        median_duration_s: 54.8,
+        p90_duration_s: 152.0,
+        cache_hit_pct: 79.2,
+        light_tier_share_pct: 8.3,
+        by_tier: [
+          {
+            tier: "architecture_deep",
+            run_count: Math.max(4, Math.round(prevResolved * 0.625)),
+            share_pct: 62.5,
+            equivalent_usd: Number((prevTotalEq * 0.78).toFixed(2)),
+          },
+          {
+            tier: "coding_standard",
+            run_count: Math.max(2, Math.round(prevResolved * 0.292)),
+            share_pct: 29.2,
+            equivalent_usd: Number((prevTotalEq * 0.2).toFixed(2)),
+          },
+          {
+            tier: "mechanical_light",
+            run_count: Math.max(1, Math.round(prevResolved * 0.083)),
+            share_pct: 8.3,
+            equivalent_usd: Number((prevTotalEq * 0.02).toFixed(2)),
+          },
+        ],
+        by_model: [
+          {
+            provider: "codex",
+            model: "gpt-6.3-astra",
+            tier: "architecture_deep",
+            run_count: Math.max(4, Math.round(prevResolved * 0.625)),
+            equivalent_usd: Number((prevTotalEq * 0.78).toFixed(2)),
+            first_pass_rate_pct: 88.0,
+          },
+          {
+            provider: "agy",
+            model: "gemini-4-neon-high",
+            tier: "coding_standard",
+            run_count: Math.max(2, Math.round(prevResolved * 0.292)),
+            equivalent_usd: Number((prevTotalEq * 0.2).toFixed(2)),
+            first_pass_rate_pct: 85.7,
+          },
+        ],
+      },
+      deltas: {
+        cost_per_resolved_pct: Number(
+          (((curCostPerTask - prevCostPerTask) / prevCostPerTask) * 100).toFixed(1),
+        ),
+        first_pass_pp: 1.8,
+        rework_pp: -1.8,
+        median_duration_pct: -24.8,
+        p90_duration_pct: -22.0,
+        api_spend_delta_usd: Number(((-0.13 * scale * projFactor)).toFixed(4)),
+      },
+    };
+  },
+  getCatalog: async (): Promise<ModelCatalogResponse> => buildDemoCatalog(false),
+  refreshCatalog: async (): Promise<ModelCatalogResponse> => buildDemoCatalog(true),
   getLessons: async (projectId?: string) =>
     projectId
       ? state.lessons.filter((l) => l.project_id === projectId || l.scope === "global")
@@ -2207,3 +2368,220 @@ export const demoApi = {
     return { status: "ok", run: { ...run } };
   },
 };
+
+let demoCatalogSyncedAt = new Date(Date.now() - 42 * 60_000).toISOString();
+
+function buildDemoCatalog(refreshed: boolean): ModelCatalogResponse {
+  if (refreshed) {
+    demoCatalogSyncedAt = new Date().toISOString();
+  }
+  return {
+    updated_at: demoCatalogSyncedAt,
+    stale: false,
+    ttl_hours: 24,
+    sources: {
+      models_dev: {
+        status: "live",
+        updated_at: demoCatalogSyncedAt,
+        item_count: 842,
+      },
+      openrouter: {
+        status: "live",
+        updated_at: demoCatalogSyncedAt,
+        item_count: 348,
+      },
+      artificial_analysis: {
+        status: "live",
+        updated_at: demoCatalogSyncedAt,
+        item_count: 194,
+        tier: "free",
+      },
+    },
+    models: [
+      {
+        provider: "codex",
+        model: "gpt-6.3-astra",
+        canonical_id: "openai/gpt-6.3-astra",
+        family: "openai",
+        tier: "architecture_deep",
+        identity_confidence: "exact",
+        context_window: 400000,
+        pricing_per_1m: { input: 8.0, cache_read: 0.4, output: 40.0, source: "models_dev" },
+        aa: {
+          slug: "gpt-6-3-astra",
+          intelligence_index: 86.4,
+          coding_index: 88.9,
+          output_tokens_per_second: 94.0,
+        },
+        local: {
+          sample_size: 19,
+          confident: true,
+          first_pass_success_rate: 0.947,
+          median_equivalent_usd: 1.85,
+          median_duration_ms: 68400,
+        },
+      },
+      {
+        provider: "codex",
+        model: "gpt-6-luna",
+        canonical_id: "openai/gpt-6-luna",
+        family: "openai",
+        tier: "mechanical_light",
+        identity_confidence: "exact",
+        context_window: 256000,
+        pricing_per_1m: { input: 0.1, cache_read: 0.01, output: 0.5, source: "models_dev" },
+        aa: {
+          slug: "gpt-6-luna",
+          intelligence_index: 69.2,
+          coding_index: 71.5,
+          output_tokens_per_second: 238.0,
+        },
+        local: {
+          sample_size: 14,
+          confident: true,
+          first_pass_success_rate: 0.857,
+          median_equivalent_usd: 0.04,
+          median_duration_ms: 19200,
+        },
+      },
+      {
+        provider: "agy",
+        model: "gemini-4-carbon-high",
+        canonical_id: "google/gemini-4-carbon",
+        family: "gemini",
+        tier: "architecture_deep",
+        identity_confidence: "canonical",
+        context_window: 2000000,
+        pricing_per_1m: { input: 4.0, cache_read: 0.2, output: 20.0, source: "models_dev" },
+        aa: {
+          slug: "gemini-4-carbon",
+          intelligence_index: 85.8,
+          coding_index: 86.2,
+          output_tokens_per_second: 112.0,
+        },
+        local: {
+          sample_size: 11,
+          confident: true,
+          first_pass_success_rate: 0.909,
+          median_equivalent_usd: 1.12,
+          median_duration_ms: 54000,
+        },
+      },
+      {
+        provider: "agy",
+        model: "gemini-4-neon-high",
+        canonical_id: "google/gemini-4-neon",
+        family: "gemini",
+        tier: "coding_standard",
+        identity_confidence: "canonical",
+        context_window: 1000000,
+        pricing_per_1m: { input: 3.0, cache_read: 0.15, output: 15.0, source: "models_dev" },
+        aa: {
+          slug: "gemini-4-neon",
+          intelligence_index: 82.9,
+          coding_index: 84.7,
+          output_tokens_per_second: 148.0,
+        },
+        local: {
+          sample_size: 22,
+          confident: true,
+          first_pass_success_rate: 0.909,
+          median_equivalent_usd: 0.76,
+          median_duration_ms: 41000,
+        },
+      },
+      {
+        provider: "agy",
+        model: "gemini-4-hydrogen-medium",
+        canonical_id: "google/gemini-4-hydrogen",
+        family: "gemini",
+        tier: "mechanical_light",
+        identity_confidence: "canonical",
+        context_window: 1000000,
+        pricing_per_1m: { input: 1.5, cache_read: 0.075, output: 7.5, source: "models_dev" },
+        aa: {
+          slug: "gemini-4-hydrogen",
+          intelligence_index: 75.4,
+          coding_index: 77.1,
+          output_tokens_per_second: 265.0,
+        },
+        local: {
+          sample_size: 9,
+          confident: true,
+          first_pass_success_rate: 0.889,
+          median_equivalent_usd: 0.24,
+          median_duration_ms: 23500,
+        },
+      },
+      {
+        provider: "claude",
+        model: "claude-opus-5-6",
+        canonical_id: "anthropic/claude-opus-5-6",
+        family: "anthropic",
+        tier: "architecture_deep",
+        identity_confidence: "exact",
+        context_window: 500000,
+        pricing_per_1m: { input: 15.0, cache_read: 1.5, output: 75.0, source: "models_dev" },
+        aa: {
+          slug: "claude-opus-5-6",
+          intelligence_index: 86.1,
+          coding_index: 87.8,
+          output_tokens_per_second: 78.0,
+        },
+        local: {
+          sample_size: 7,
+          confident: true,
+          first_pass_success_rate: 0.928,
+          median_equivalent_usd: 2.35,
+          median_duration_ms: 72000,
+        },
+      },
+      {
+        provider: "claude",
+        model: "claude-sonnet-5-6",
+        canonical_id: "anthropic/claude-sonnet-5-6",
+        family: "anthropic",
+        tier: "coding_standard",
+        identity_confidence: "exact",
+        context_window: 500000,
+        pricing_per_1m: { input: 3.0, cache_read: 0.3, output: 15.0, source: "models_dev" },
+        aa: {
+          slug: "claude-sonnet-5-6",
+          intelligence_index: 82.1,
+          coding_index: 84.3,
+          output_tokens_per_second: 124.0,
+        },
+        local: {
+          sample_size: 16,
+          confident: true,
+          first_pass_success_rate: 0.875,
+          median_equivalent_usd: 0.82,
+          median_duration_ms: 46000,
+        },
+      },
+      {
+        provider: "opencode",
+        model: "deepseek-v4.1-flash-1214",
+        canonical_id: "deepseek/deepseek-v4.1-flash",
+        family: "open_weights",
+        tier: "mechanical_light",
+        identity_confidence: "canonical",
+        context_window: 164000,
+        pricing_per_1m: { input: 0.15, cache_read: 0.003, output: 0.6, source: "openrouter" },
+        aa: {
+          slug: "deepseek-v4-1-flash",
+          intelligence_index: 73.8,
+          coding_index: 76.4,
+          output_tokens_per_second: 196.0,
+        },
+        local: {
+          sample_size: 6,
+          confident: true,
+          first_pass_success_rate: 0.833,
+          median_equivalent_usd: 0.03,
+          median_duration_ms: 21000,
+        },
+      },
+    ],
+  };
+}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import secrets
 import time
 from collections.abc import AsyncIterator
@@ -108,6 +109,8 @@ class RegisterExternalRunPayload(BaseModel):
     origin: str = ""  # "director" | "subagent" (auto-resolved from role if empty)
     provider: str = "agy"
     model: str = ""
+    effort: str = ""
+    billing_type: str = ""
     prompt: str = ""
     caller_label: str = "Director"
     root_run_id: str | None = None
@@ -271,6 +274,26 @@ def create_app(
             await asyncio.to_thread(reconcile_orphan_runs, hub_db)
         except Exception:
             logger.exception("Error reconciling orphan runs on startup")
+
+        async def _catalog_refresh_loop() -> None:
+            from .catalog import is_catalog_stale, refresh_model_catalog
+
+            await asyncio.sleep(2.5)
+            while True:
+                try:
+                    if is_catalog_stale():
+                        await asyncio.to_thread(refresh_model_catalog, force=False)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.debug("Background model catalog check skipped", exc_info=True)
+                await asyncio.sleep(6 * 3600)
+
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            cat_task = asyncio.create_task(_catalog_refresh_loop())
+            _BACKGROUND_TASKS.add(cat_task)
+            cat_task.add_done_callback(_BACKGROUND_TASKS.discard)
+
         try:
             yield
         finally:
@@ -341,6 +364,10 @@ def create_app(
     def health() -> dict[str, Any]:
         return {"status": "ok", "version": __version__, "db_id": get_db().get_db_id()}
 
+    @app.get("/api/auth/check")
+    def auth_check() -> dict[str, bool]:
+        return {"authenticated": True}
+
     @app.post("/api/auth/sse-ticket")
     def create_sse_ticket() -> dict[str, Any]:
         now = time.monotonic()
@@ -358,6 +385,9 @@ def create_app(
             "providers": routing["providers"],
             "guardrails": roster.get("guardrails", {}),
             "recommended_by_role": routing["recommended_by_role"],
+            "recommended_by_tier": routing["recommended_by_tier"],
+            "model_intelligence": routing["model_intelligence"],
+            "catalog_status": routing["catalog_status"],
             "paid_api_protection": routing["paid_api_protection"],
             "affinity_policy": routing["affinity_policy"],
             "retired_models": routing["retired_models"],
@@ -693,6 +723,8 @@ def create_app(
                 origin=payload.origin,
                 provider=payload.provider,
                 model=payload.model,
+                effort=payload.effort,
+                billing_type=payload.billing_type,
                 prompt=payload.prompt,
                 caller_label=payload.caller_label,
                 root_run_id=payload.root_run_id,
@@ -965,6 +997,52 @@ def create_app(
         return get_db().get_usage_summary(
             project_id=project_id, days=days, search=search, provider=provider, limit=limit, offset=offset
         )
+
+    @app.get("/api/usage/compare")
+    def usage_compare_endpoint(
+        project_id: str | None = None,
+        days: int = Query(default=7, ge=1, le=90),
+        normalize_prices: bool = Query(default=True),
+    ) -> dict[str, Any]:
+        return get_db().get_usage_comparison(
+            days=days,
+            project_id=project_id,
+            normalize_prices=normalize_prices,
+        )
+
+    def _build_catalog_api_response() -> dict[str, Any]:
+        from .catalog import get_catalog_status_summary
+        from .routing import is_retired_model
+
+        roster = load_roster()
+        pairs: list[tuple[str, str]] = []
+        for p in detect_providers(roster=roster):
+            models = ([p.default_model] if p.default_model else []) + list(p.models or [])
+            for m in models:
+                if m and not is_retired_model(m, roster=roster):
+                    pairs.append((p.id, m))
+        summary = get_catalog_status_summary(roster_models=pairs)
+        local_stats = get_db().get_local_model_stats(days=60)
+        for entry in summary["models"]:
+            key = (entry["provider"].lower(), entry["model"])
+            entry["local"] = local_stats.get(key) or {
+                "sample_size": 0,
+                "confident": False,
+                "first_pass_success_rate": None,
+                "median_equivalent_usd": None,
+            }
+        return summary
+
+    @app.get("/api/catalog")
+    def get_catalog_endpoint() -> dict[str, Any]:
+        return _build_catalog_api_response()
+
+    @app.post("/api/catalog/refresh")
+    async def refresh_catalog_endpoint() -> dict[str, Any]:
+        from .catalog import refresh_model_catalog
+
+        await asyncio.to_thread(refresh_model_catalog, force=True)
+        return await asyncio.to_thread(_build_catalog_api_response)
 
     @app.get("/api/kanban/columns")
     def list_kanban_columns_endpoint(project_id: str | None = None) -> list[dict[str, Any]]:

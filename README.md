@@ -35,11 +35,11 @@ Running parallel AI agents across subscriptions and pay-as-you-go APIs quickly t
 | Area | What it does |
 | --- | --- |
 | **Living 2D Pixel Art Office** | 8 dedicated departments (*Director, Meetings, Security SOC, Accounting, Development, QA & Releases, HR, Café*) with diverse 16-bit role-based characters, real-time wall clock, adaptive dawn/day/dusk/night lighting, and an interactive office cat (*Mishi*). |
-| **Quota-Pool Router & Affinity** | Evaluates live quota pools across **Antigravity (`agy`), Codex, Claude Code, OpenCode**, and API providers: blocks `0%` exhausted pools and retired models, rebalances away from low (`<= 15%`) pools, respects your chosen `default_model`, pairs cross-family reviewers, and preserves warm-cache affinity on single-module tasks. |
+| **Quota-Pool & 3-Tier Router** | Evaluates live quota pools and a **24h Live Model Intelligence & Pricing Catalog** (`models.dev` + `OpenRouter` + optional `Artificial Analysis API v2 Free` + local `hub.db` reliability) across **Antigravity (`agy`), Codex, Claude Code, OpenCode**, and API providers: blocks `0%` exhausted pools and retired models, guides Frontier Directors across 3 tiers (`architecture_deep`, `coding_standard`, `mechanical_light` such as `gpt-6-luna` or `gemini-4-hydrogen`), pairs cross-family reviewers, and preserves warm-cache affinity. |
 | **Double Paid-API Spend Lock** | Pay-per-token APIs (**OpenRouter**, **Lutheos**, **OpenUncensored**, custom OpenAI-compatible endpoints, and **OpenCode** API runs) ship **OFF by default** and are guarded by a configurable **daily USD spend cap** (`max_daily_paid_api_usd`) that blocks new paid-API launches once recorded daily spend reaches your limit. |
 | **Parallel Dispatch & Diff Gate** | Run terminal CLI workers (`max_depth = 1`, zero nested worker loops) on separate Git branches in `.pm-worktrees/`. Track **Pending Merges**, inspect diffs and sensitive-file warnings, then merge or discard changes cleanly. |
 | **FTS5 Lesson Memory & Triage** | Instant diacritic-insensitive SQLite FTS5 lesson search (`search_lessons` / `pm lessons search`) with cross-project privacy isolation, automatic failure triage, `--supersedes` retry auto-resolution, and 1-click post-mortem rules. |
-| **Live Quotas, Costs & Settings** | Separates real API spend from subscription-equivalent value, computes normalized cache-hit savings per model, and lets you configure per-project icons/colors, autonomy profiles, spend guardrails, and live **EN / ES** UI language. |
+| **Live Quotas, 7d Scorecard & Costs** | Separates real API spend from subscription-equivalent value, evaluates **Week-over-Week Efficiency & Quality (`7d vs 7d`)** both in CLI (`pm usage --compare --days 7`) and inside the **Accounting Popup** & **Costs & Usage** dashboard, displays live $/1M rates and AA Coding/Intelligence indexes, and supports live **EN / ES** UI language. |
 
 ## How Dispatch, Affinity & Guardrails Work
 
@@ -67,7 +67,7 @@ The dashboard runs locally on `127.0.0.1:4310`. Your chosen CLI or API provider 
 | Edit the current checkout | `--isolation inplace` | The worker can change your current files directly. Use only when you intend to share that working directory. |
 
 - **Double paid-API protection:** Direct HTTP API providers (`openrouter`, `lutheos`, `openuncensored`, custom endpoints) always run in `readonly` mode with no local file tools, and all `billing: "api"` providers are **blocked by default**. Unlock them globally in **Settings → Guardrails** (**Allow automatic pay-per-token API usage**) or pass `--allow-paid-api` for an explicit one-off run; in both cases, PM stops new paid-API launches once recorded daily spend reaches your **Max daily spend cap when enabled (USD)** (in-flight requests report final cost upon completion).
-- **Effort & mission budgets:** Only adjustable Antigravity models receive a separate `--effort` option (an effort suffix in the model ID takes precedence). Mission budgets count reported or estimated API costs and subscription equivalents; concurrent requests already in flight may report usage slightly above a cap.
+- **Effort & mission budgets:** Adjustable Antigravity models receive `--effort`, and Codex models accept explicit reasoning effort overrides (`inherit`, `low`, `medium`, `high`, `xhigh` via safe `-c model_reasoning_effort="<level>"`). Mission budgets count reported or estimated API costs and subscription equivalents backed by per-run pricing snapshots; concurrent requests already in flight may report usage slightly above a cap.
 - **Resuming vs. retrying:** To continue a specialist's existing worktree session, run `pm resume <run_id> "<follow-up>"`. To replace a failed or stuck worker cleanly, pass `--supersedes <failed_run_id>`.
 
 ---
@@ -202,7 +202,7 @@ pm roster
 | `lutheos` | `https://lutheos.com/v1` | `LUTHEOS_API_KEY` | `deepseek-v4.1-flash-abliterated` |
 | `openuncensored` | `https://api.openuncensored.com/v1` | `OPENUNCENSORED_API_KEY` | `deepseek-v4.1-flash-1214-uncensored` |
 
-By default, pay-per-token API providers remain locked (`allow_paid_api_delegation: false`) even after an API key is configured. Enable **Allow automatic pay-per-token API usage** and set your **Max daily spend cap when enabled (USD)** in **Settings → Guardrails** (or pass `--allow-paid-api` on an explicit CLI invocation). In **Providers**, use **Discover Models** to refresh catalogs or **+ Add API** to register a compatible HTTPS endpoint.
+By default, pay-per-token API providers remain locked (`allow_paid_api_delegation: false`) even after an API key is configured. Enable **Allow automatic pay-per-token API usage** and set your **Max daily spend cap when enabled (USD)** in **Settings → Guardrails** (or pass `--allow-paid-api` on an explicit CLI invocation). You may also add an optional `ARTIFICIAL_ANALYSIS_API_KEY` (Free Tier `/api/v2/language/models/free`, never exposed to worker subprocesses) to enrich the 24h model catalog with Coding/Intelligence indexes and output tok/s. In **Providers**, use **Discover Models** to refresh catalogs or **+ Add API** to register a compatible HTTPS endpoint.
 
 </details>
 
@@ -250,8 +250,11 @@ pm kanban list
 pm kanban add "QA Gate" --subtitle "Cross-review" --color cyan
 pm kanban move <run_id> qa_gate
 
-# Usage analytics & MCP stdio server
+# Usage analytics, 7d-vs-7d efficiency scorecard, 24h model catalog & MCP server
 pm usage --days 30
+pm usage --compare --days 7  # Week-over-week cost/resolved task, first-pass & rework scorecard
+pm catalog status            # Inspect 24h live catalog sources (models.dev, OpenRouter, AA Free)
+pm catalog refresh           # Force non-blocking 24h catalog sync
 pm mcp
 ```
 

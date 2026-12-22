@@ -63,3 +63,22 @@ test("demo guardrails match backend defaults and exclude retired models from dem
     /retired/i,
   );
 });
+
+test("demo weekly scorecard and 24h model catalog expose verified Dec 2026 tiers and AA Free indexes", async () => {
+  const cmp = await demoApi.getUsageComparison(undefined, 7, true);
+  assert.equal(cmp.verdict, "improved");
+  assert.ok((cmp.deltas.cost_per_resolved_pct ?? 0) < -20);
+  assert.equal(cmp.current.by_tier.length, 3);
+
+  const cat = await demoApi.getCatalog();
+  assert.equal(cat.sources.models_dev.status, "live");
+  assert.equal(cat.sources.openrouter.status, "live");
+  assert.equal(cat.sources.artificial_analysis.tier, "free");
+  const luna = cat.models.find((m) => m.provider === "codex" && m.model === "gpt-6-luna");
+  const astra = cat.models.find((m) => m.provider === "codex" && m.model === "gpt-6.3-astra");
+  assert.ok(luna && astra);
+  assert.equal(luna.tier, "mechanical_light");
+  assert.equal(astra.tier, "architecture_deep");
+  assert.equal(luna.pricing_per_1m?.input, 0.1);
+  assert.equal(astra.pricing_per_1m?.input, 8.0);
+});

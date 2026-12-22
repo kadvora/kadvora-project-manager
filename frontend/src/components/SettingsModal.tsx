@@ -59,6 +59,8 @@ interface GuardrailDraft {
   default_timeout_seconds: number;
   default_stall_timeout_seconds: number;
   auto_resolve_matching_failures: boolean;
+  allow_paid_api_delegation: boolean;
+  max_daily_paid_api_usd: number;
 }
 
 function readGuardrailsDraft(rosterData: RosterResponse | null): GuardrailDraft {
@@ -67,15 +69,27 @@ function readGuardrailsDraft(rosterData: RosterResponse | null): GuardrailDraft 
     const v = g[key];
     return typeof v === "number" && Number.isFinite(v) ? Math.round(v) : fallback;
   };
+  const floatNum = (key: string, fallback: number): number => {
+    const v = g[key];
+    return typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(1000, Number(v.toFixed(2)))) : fallback;
+  };
   return {
     max_concurrent_runs: num("max_concurrent_runs", 3),
     max_concurrent_per_provider: num("max_concurrent_per_provider", 2),
-    max_depth: num("max_depth", 2),
+    max_depth: num("max_depth", 1),
     max_runs_per_tree: num("max_runs_per_tree", 8),
     default_timeout_seconds: num("default_timeout_seconds", 900),
     default_stall_timeout_seconds: num("default_stall_timeout_seconds", 300),
     auto_resolve_matching_failures: g.auto_resolve_matching_failures !== false,
+    allow_paid_api_delegation: g.allow_paid_api_delegation === true,
+    max_daily_paid_api_usd: floatNum("max_daily_paid_api_usd", 2.0),
   };
+}
+
+function clampFloat(raw: string, fallback: number, min: number, max: number): number {
+  const parsed = Number.parseFloat(raw);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Number(Math.max(min, Math.min(max, parsed)).toFixed(2));
 }
 
 function clampInt(raw: string, fallback: number, min: number, max: number): number {
@@ -202,7 +216,9 @@ export function SettingsModal({
     guardrails.max_runs_per_tree !== savedGuardrails.max_runs_per_tree ||
     guardrails.default_timeout_seconds !== savedGuardrails.default_timeout_seconds ||
     guardrails.default_stall_timeout_seconds !== savedGuardrails.default_stall_timeout_seconds ||
-    guardrails.auto_resolve_matching_failures !== savedGuardrails.auto_resolve_matching_failures;
+    guardrails.auto_resolve_matching_failures !== savedGuardrails.auto_resolve_matching_failures ||
+    guardrails.allow_paid_api_delegation !== savedGuardrails.allow_paid_api_delegation ||
+    guardrails.max_daily_paid_api_usd !== savedGuardrails.max_daily_paid_api_usd;
 
   const previewProject = activeProject
     ? {
@@ -267,7 +283,7 @@ export function SettingsModal({
             1,
             16,
           ),
-          max_depth: clampInt(String(guardrails.max_depth), 2, 1, 6),
+          max_depth: clampInt(String(guardrails.max_depth), 1, 1, 6),
           max_runs_per_tree: clampInt(String(guardrails.max_runs_per_tree), 8, 1, 50),
           default_timeout_seconds: clampInt(
             String(guardrails.default_timeout_seconds),
@@ -282,6 +298,8 @@ export function SettingsModal({
             3600,
           ),
           auto_resolve_matching_failures: guardrails.auto_resolve_matching_failures,
+          allow_paid_api_delegation: guardrails.allow_paid_api_delegation,
+          max_daily_paid_api_usd: clampFloat(String(guardrails.max_daily_paid_api_usd), 2.0, 0, 1000),
         },
       };
       await api.saveRoster(nextRoster);
@@ -922,6 +940,79 @@ export function SettingsModal({
                           }`}
                         />
                       </button>
+                    </div>
+
+                    {/* Double Paid-API Protection (OFF by default + Daily USD Hard Cap) */}
+                    <div className="space-y-3 rounded-xl border border-[var(--ui-border-strong)] bg-[var(--ui-inset)] px-3.5 py-3.5">
+                      <div className="text-xs font-semibold text-[var(--ui-text)]">
+                        {t("settings.guardrails.paidApiHeading")}
+                      </div>
+
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-medium text-[var(--ui-text)]">
+                            {t("settings.guardrails.paidApiToggleLabel")}
+                          </div>
+                          <p className="text-[11px] leading-snug text-[var(--ui-text-muted)]">
+                            {t("settings.guardrails.paidApiToggleDesc")}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={guardrails.allow_paid_api_delegation}
+                          aria-label={t("settings.guardrails.paidApiToggleLabel")}
+                          onClick={() =>
+                            setGuardrails((g) => ({
+                              ...g,
+                              allow_paid_api_delegation: !g.allow_paid_api_delegation,
+                            }))
+                          }
+                          className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition cursor-pointer ${
+                            guardrails.allow_paid_api_delegation
+                              ? "border-[var(--ui-accent)] bg-[var(--ui-accent)]"
+                              : "border-[var(--ui-border-strong)] bg-[var(--ui-surface-2)]"
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                              guardrails.allow_paid_api_delegation
+                                ? "translate-x-4"
+                                : "translate-x-0.5"
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      <label className="block space-y-1 border-t border-[var(--ui-border)] pt-2.5">
+                        <span className="block text-xs font-medium text-[var(--ui-text-secondary)]">
+                          {t("settings.guardrails.paidApiCapLabel")}
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={1000}
+                          step={0.5}
+                          value={guardrails.max_daily_paid_api_usd}
+                          onChange={(e) =>
+                            setGuardrails((g) => ({
+                              ...g,
+                              max_daily_paid_api_usd: clampFloat(
+                                e.target.value,
+                                g.max_daily_paid_api_usd,
+                                0,
+                                1000,
+                              ),
+                            }))
+                          }
+                          className="ui-input w-full sm:max-w-[220px] px-3 py-1.5 text-sm tabular-nums"
+                        />
+                        <span className="block text-[11px] text-[var(--ui-text-muted)]">
+                          {t("settings.guardrails.paidApiCapHint", {
+                            spent: (rosterData?.paid_api_protection?.spent_today_usd ?? 0).toFixed(2),
+                          })}
+                        </span>
+                      </label>
                     </div>
                   </>
                 )}

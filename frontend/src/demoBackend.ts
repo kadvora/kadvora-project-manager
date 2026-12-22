@@ -93,7 +93,7 @@ const DEMO_PROVIDERS: ProviderStatus[] = [
     monthly_subscription_usd: 100,
     default_model: "gpt-6.3-astra",
     default_effort: "high",
-    models: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"],
+    models: ["gpt-6.3-astra", "gpt-6-luna"],
     strengths: ["Complex backend reasoning", "Independent code review"],
     note: "Demo CLI provider (simulated)",
   },
@@ -776,7 +776,7 @@ const state: {
       caller_label: "Director (Codex)",
       role_name: "backend",
       provider: "codex",
-      model: "gpt-6.2-sol",
+      model: "gpt-6.3-astra",
       effort: "medium",
       mode: "auto",
       isolation: "worktree",
@@ -784,7 +784,7 @@ const state: {
       provider_session_id: "thr_demo_pulse01",
       task_title: "Add ClickHouse rollup materialized views for 1m metrics",
       prompt: "Implement rolling 1-minute latency percentiles with zero-downtime migration.",
-      command_preview: "codex exec --json --sandbox workspace-write --model gpt-6.2-sol",
+      command_preview: "codex exec --no-subagents --disable multi_agent --disable multi_agent_v2 --json --sandbox workspace-write --model gpt-6.3-astra",
       status: "done",
       base_branch: "main",
       base_commit: "77d1b20",
@@ -1459,7 +1459,7 @@ function scheduleDemoQueue(emitEvenIfUnchanged = false): void {
 }
 
 let demoGuardrails: Record<string, unknown> = {
-  max_depth: 2,
+  max_depth: 1,
   max_runs_per_tree: 8,
   max_concurrent_runs: DEMO_MAX_CONCURRENT_RUNS,
   max_concurrent_per_provider: DEMO_MAX_CONCURRENT_PER_PROVIDER,
@@ -1469,7 +1469,27 @@ let demoGuardrails: Record<string, unknown> = {
   default_stall_timeout_seconds: 300,
   default_autonomy_profile: "project_autonomous",
   auto_resolve_matching_failures: true,
+  allow_worker_subdelegation: false,
+  allow_paid_api_delegation: false,
+  max_daily_paid_api_usd: 2.0,
+  retired_models: ["gpt-6.2-sol"],
 };
+
+function computeDemoPaidApiProtection() {
+  const enabled = Boolean(demoGuardrails.allow_paid_api_delegation);
+  const maxDaily = Math.max(0, Number(demoGuardrails.max_daily_paid_api_usd ?? 2.0) || 0);
+  const spentToday = 0.05;
+  const remaining = Math.max(0, Number((maxDaily - spentToday).toFixed(4)));
+  const capReached = maxDaily <= 0 || spentToday >= maxDaily;
+  return {
+    allow_paid_api_delegation: enabled,
+    max_daily_paid_api_usd: maxDaily,
+    spent_today_usd: spentToday,
+    remaining_today_usd: remaining,
+    daily_cap_reached: capReached,
+    effective_allowed: enabled && !capReached,
+  };
+}
 
 export const demoApi = {
   getHealth: async () => ({
@@ -1481,6 +1501,10 @@ export const demoApi = {
   getRoster: async (): Promise<RosterResponse> => ({
     providers: DEMO_PROVIDERS,
     guardrails: { ...demoGuardrails },
+    paid_api_protection: computeDemoPaidApiProtection(),
+    retired_models: Array.isArray(demoGuardrails.retired_models)
+      ? (demoGuardrails.retired_models as string[])
+      : ["gpt-6.2-sol"],
     roster: {
       guardrails: { ...demoGuardrails },
       providers: Object.fromEntries(DEMO_PROVIDERS.map((p) => [p.id, p])),
@@ -1606,6 +1630,26 @@ export const demoApi = {
     const prov = DEMO_PROVIDERS.find((p) => p.id === payload.provider);
     if (!prov) {
       throw new Error(`Unknown provider '${payload.provider}' in demo roster.`);
+    }
+    const chosenModelCheck = (payload.model || prov.default_model || "").trim().toLowerCase();
+    const retiredList = Array.isArray(demoGuardrails.retired_models)
+      ? (demoGuardrails.retired_models as string[]).map((m) => String(m).trim().toLowerCase())
+      : ["gpt-6.2-sol"];
+    if (chosenModelCheck && retiredList.includes(chosenModelCheck)) {
+      throw new Error(`Model '${payload.model || prov.default_model}' is retired in Guardrails.`);
+    }
+    if (prov.billing === "api") {
+      const paidState = computeDemoPaidApiProtection();
+      if (!paidState.allow_paid_api_delegation) {
+        throw new Error(
+          `Paid API provider '${prov.id}' is disabled by default (double spend protection). Enable it in Settings → Guardrails.`,
+        );
+      }
+      if (paidState.daily_cap_reached) {
+        throw new Error(
+          `Daily paid API spend cap reached ($${paidState.spent_today_usd.toFixed(2)} / $${paidState.max_daily_paid_api_usd.toFixed(2)} USD).`,
+        );
+      }
     }
     const roleLow = (payload.role_name || "worker").trim().toLowerCase();
     const normTitle = normalizeTitleForCollision(payload.task_title || "");

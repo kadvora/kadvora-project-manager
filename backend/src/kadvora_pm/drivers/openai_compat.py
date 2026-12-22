@@ -119,6 +119,17 @@ class OpenAICompatDriver(BaseDriver):
                 payload={"provider": self.provider_id, "error": "Select a model or set default_model."},
             )
             return
+        from ..config import load_roster
+        from ..routing import is_retired_model
+
+        if is_retired_model(model, roster=load_roster()):
+            yield ParsedEvent(
+                kind="error",
+                title=f"Retired model blocked ({model})",
+                is_error=True,
+                payload={"provider": self.provider_id, "error": f"Model '{model}' is retired."},
+            )
+            return
 
         headers = {
             "Authorization": f"Bearer {api_key}",

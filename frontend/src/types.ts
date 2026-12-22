@@ -376,9 +376,22 @@ export interface LessonRecord {
   created_at: string;
 }
 
+export interface PaidApiProtectionState {
+  allow_paid_api_delegation: boolean;
+  max_daily_paid_api_usd: number;
+  spent_today_usd: number;
+  remaining_today_usd: number;
+  daily_cap_reached: boolean;
+  effective_allowed: boolean;
+}
+
 export interface RosterResponse {
   providers: ProviderStatus[];
   guardrails: Record<string, unknown>;
+  paid_api_protection?: PaidApiProtectionState;
+  recommended_by_role?: Record<string, unknown>;
+  affinity_policy?: Record<string, unknown>;
+  retired_models?: string[];
   roster: Record<string, unknown>;
 }
 

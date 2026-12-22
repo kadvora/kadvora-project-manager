@@ -451,6 +451,7 @@ if "TWO_SHORT_BLOCKS" in prompt:
                 task_title="OpenCode narration cleanup",
                 prompt="NARRATION_AND_REPORT",
                 project_path=str(proj_dir),
+                allow_paid_api=True,
             ),
             db=db,
         )
@@ -469,6 +470,7 @@ if "TWO_SHORT_BLOCKS" in prompt:
                 task_title="OpenCode short multi-turn separation",
                 prompt="TWO_SHORT_BLOCKS",
                 project_path=str(proj_dir),
+                allow_paid_api=True,
             ),
             db=db,
         )

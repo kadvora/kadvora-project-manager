@@ -24,7 +24,9 @@ class CodexDriver(BaseDriver):
     def build_command(self, spec: RunSpec) -> list[str]:
         autonomy = (spec.autonomy_profile or "project_autonomous").strip().lower()
         is_readonly = spec.isolation == "readonly" or spec.mode == "plan"
-        # Permission flags belong to exec and must precede the resume subcommand.
+        # Permission and subagent-disable flags belong to exec and must precede the resume subcommand.
+        # Note: in Codex CLI, `features.multi_agent_v2` in ~/.codex/config.toml takes precedence over
+        # `--no-subagents`, so delegated terminal workers disable both flags explicitly.
         cmd = ["codex", "exec"]
         if is_readonly:
             cmd.extend(["--sandbox", "read-only"])
@@ -35,6 +37,12 @@ class CodexDriver(BaseDriver):
             cmd.append("--dangerously-bypass-approvals-and-sandbox")
         else:
             cmd.extend(["--sandbox", "workspace-write"])
+
+        # Codex CLI rejects `--no-subagents` on `exec resume` ("--no-subagents require a fresh local exec prompt"),
+        # while `--disable multi_agent --disable multi_agent_v2` disables subagents cleanly on both fresh and resumed turns.
+        if not spec.resume_session_id:
+            cmd.append("--no-subagents")
+        cmd.extend(["--disable", "multi_agent", "--disable", "multi_agent_v2"])
 
         if spec.resume_session_id:
             cmd.extend(["resume", spec.resume_session_id])

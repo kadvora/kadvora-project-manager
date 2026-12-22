@@ -10,6 +10,7 @@ from mcp.server.mcpserver import MCPServer
 
 from .config import detect_providers, load_local_env, load_roster
 from .db import HubDB
+from .routing import build_routing_snapshot
 from .runner import (
     DelegateRequest,
     GuardrailError,
@@ -26,11 +27,16 @@ load_local_env()
 
 @mcp.tool()
 def list_available_providers(probe_versions: bool = False) -> dict[str, Any]:
-    """List all configured CLI/API providers, whether installed/available today, models, and guardrails."""
+    """List all configured CLI/API providers, live quota pools, eligible models, role-based recommendations, and spend protection."""
     roster = load_roster()
-    providers = [p.to_dict() for p in detect_providers(roster=roster, probe_versions=probe_versions)]
+    prov_objs = detect_providers(roster=roster, probe_versions=probe_versions)
+    routing = build_routing_snapshot(roster=roster, providers=prov_objs)
     return {
-        "providers": providers,
+        "providers": routing["providers"],
+        "recommended_by_role": routing["recommended_by_role"],
+        "paid_api_protection": routing["paid_api_protection"],
+        "affinity_policy": routing["affinity_policy"],
+        "retired_models": routing["retired_models"],
         "guardrails": roster.get("guardrails", {}),
     }
 
@@ -53,9 +59,10 @@ async def delegate_task(
     stall_timeout_seconds: int | None = None,
     autonomy_profile: str | None = None,
     auto_retry_on_recoverable_failure: bool | None = None,
+    allow_paid_api: bool = False,
     wait: bool = True,
 ) -> dict[str, Any]:
-    """Delegate a task to a specific local CLI or isolated API provider (e.g. agy, codex, claude, opencode, openrouter, lutheos, openuncensored, or custom). PM can append shared agreements, unread role notices and custom Kanban columns to the text sent to the provider. Only agy models with adjustable effort receive an effort flag. Always call list_available_providers first to pick the exact provider ID and model. Set role_name accurately so the agent routes to the right office department: 'security'/'auditor' (Security SOC, use isolation='readonly'), 'qa'/'tester'/'release' (QA & Releases), 'frontend'/'backend'/'architect'/'infra'/'devops'/'reviewer'/'worker' (Development — Infra sits beside the Development server rack), 'director' (Director's Office, orchestration only). Set `wait=False` to enqueue the task non-blockingly on the local Hub daemon (returns after admission without waiting for execution, respecting global `max_concurrent_runs` and `max_concurrent_per_provider` FIFO queue so the Director can launch multiple independent worktree tasks in parallel and poll via `get_run_status`). When retrying a previously failed, killed, or stuck running worker, ALWAYS pass `supersedes_run_id`."""
+    """Delegate a task to a specific local CLI or isolated API provider (e.g. agy, codex, claude, opencode, openrouter, lutheos, openuncensored). Always call list_available_providers first and follow its `recommended_by_role` and `eligible_models` (never pick models from exhausted 0% quota pools). Paid API providers (`billing='api'`) are OFF by default; pass `allow_paid_api=True` ONLY when the user explicitly requests a paid API provider. Set role_name accurately so the agent routes to the right office department: 'security'/'auditor' (Security SOC, use isolation='readonly'), 'qa'/'tester'/'release' (QA & Releases), 'frontend'/'backend'/'architect'/'infra'/'devops'/'reviewer'/'worker' (Development), 'director' (Director's Office, orchestration only). Set `wait=False` to enqueue non-blockingly on the local Hub daemon. When retrying a failed, killed, or stuck worker, ALWAYS pass `supersedes_run_id`."""
     req = DelegateRequest(
         provider=provider,
         task_title=task_title,
@@ -73,6 +80,7 @@ async def delegate_task(
         stall_timeout_seconds=stall_timeout_seconds,
         autonomy_profile=autonomy_profile,
         auto_retry_on_recoverable_failure=auto_retry_on_recoverable_failure,
+        allow_paid_api=allow_paid_api,
     )
     if not wait:
         try:
@@ -610,7 +618,7 @@ def save_lesson(
     run_id: str | None = None,
     scope: str = "project",
 ) -> dict[str, Any]:
-    """Record a durable post-mortem lesson for a project (scope: 'project' or 'global')."""
+    """Record a durable post-mortem lesson for a project (scope: 'project' or 'global'). Indexed automatically in SQLite FTS5 for `search_lessons`."""
     db = HubDB()
     proj = db.upsert_project(project_path)
     return db.create_lesson(
@@ -621,6 +629,35 @@ def save_lesson(
         rule_snippet=rule_snippet,
         scope=scope,
     )
+
+
+@mcp.tool()
+def search_lessons(
+    query: str = "",
+    project_path: str = ".",
+    limit: int = 5,
+) -> dict[str, Any]:
+    """Search relevant past errors, root causes, and durable lessons (global + current project only; private lessons of other products are never exposed). Call this before starting non-trivial tasks or retrying failures."""
+    db = HubDB()
+    proj = db.upsert_project(project_path)
+    matches = db.search_lessons(query, project_id=proj["id"], include_global=True, limit=limit)
+    return {
+        "project_id": proj["id"],
+        "project_name": proj["name"],
+        "query": query,
+        "count": len(matches),
+        "lessons": [
+            {
+                "id": item["id"],
+                "scope": item["scope"],
+                "title": item["title"],
+                "root_cause": item["root_cause"],
+                "rule_snippet": item["rule_snippet"],
+                "created_at": item["created_at"],
+            }
+            for item in matches
+        ],
+    }
 
 
 def run_mcp_server() -> None:

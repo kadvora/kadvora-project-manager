@@ -37,6 +37,7 @@ from .drivers import (
     get_driver,
 )
 from .pricing import compute_cost
+from .routing import get_paid_api_protection_state, validate_dispatch_eligibility
 from .security import build_isolated_child_env, get_or_create_auth_token, resolve_project_root
 from .server_ctl import ensure_server_running
 from .worktree import (
@@ -84,6 +85,7 @@ class DelegateRequest:
     max_budget_usd: float | None = None
     autonomy_profile: str | None = None
     auto_retry_on_recoverable_failure: bool | None = None
+    allow_paid_api: bool = False
     retry_count: int = 0
 
 
@@ -401,9 +403,15 @@ def _prepare_delegation_unlocked(
                 "Add it in ~/.config/kadvora-pm/.env and run `pm restart`."
             )
 
-    # Resolve model, effort, billing, isolation
-    model = req.model if req.model is not None else (pstatus.default_model if pstatus else "")
-    effort = req.effort if req.effort is not None else (pstatus.default_effort if pstatus else "medium")
+    # Resolve model, effort, billing, isolation (treat empty/whitespace req.model as unspecified so retired default_model cannot slip past)
+    clean_req_model = (req.model or "").strip()
+    driver_default_model = str(getattr(driver, "default_model", "") or "").strip()
+    model = (
+        clean_req_model
+        if clean_req_model
+        else ((pstatus.default_model if pstatus else "").strip() or driver_default_model)
+    )
+    effort = (req.effort or "").strip() or (pstatus.default_effort if pstatus else "medium")
     billing_type = pstatus.billing if pstatus else ("api" if driver.is_api_driver else "subscription")
 
     # Resolve resume target if requested — fast pre-checks (re-verified atomically inside `admit_delegated_run`)
@@ -442,8 +450,22 @@ def _prepare_delegation_unlocked(
         driver = get_driver(provider_id, roster=roster)
         if not getattr(driver, "supports_resume", True):
             raise RuntimeError(f"Provider '{provider_id}' does not support native session resume.")
-        model = req.model or prev_run["model"]
-        effort = req.effort or prev_run["effort"]
+        pstatus = providers_map.get(provider_id)
+        model = clean_req_model or (prev_run["model"] or "").strip() or ((pstatus.default_model if pstatus else "").strip())
+        effort = (req.effort or "").strip() or prev_run["effort"]
+        billing_type = pstatus.billing if pstatus else (prev_run.get("billing_type") or ("api" if driver.is_api_driver else "subscription"))
+
+    try:
+        validate_dispatch_eligibility(
+            provider_id=provider_id,
+            model=model,
+            billing_type=billing_type,
+            allow_paid_api_override=bool(req.allow_paid_api),
+            roster=roster,
+            db=hub_db,
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise GuardrailError(str(exc)) from exc
 
     # Resolve project upfront so supersede & duplicate checks can validate project ownership
     project_dir = Path(req.project_path).expanduser().resolve()
@@ -524,7 +546,7 @@ def _prepare_delegation_unlocked(
         call_chain = str(prev_run.get("call_chain") or "") if prev_run else ""
 
     # Read guardrail limits strictly from roster.yaml (ignore forged PM_MAX_* env overrides)
-    max_depth = int(guardrails.get("max_depth", 2))
+    max_depth = int(guardrails.get("max_depth", 1))
     max_runs = int(guardrails.get("max_runs_per_tree", 8))
 
     check_guardrails(
@@ -537,6 +559,26 @@ def _prepare_delegation_unlocked(
         max_runs_per_tree=max_runs,
         allow_same_provider_resume=bool(req.resume_run_id),
     )
+
+    # Strict Hub-and-Spoke policy: delegated workers are terminal nodes and cannot spawn sub-delegations
+    # or resume other workers (sync or async via daemon) even when max_depth > 1, unless allow_worker_subdelegation is explicitly enabled.
+    caller_worker_id = proc_env.get("PM_PARENT_RUN_ID")
+    caller_worker_row = hub_db.get_run(caller_worker_id) if caller_worker_id else None
+    explicit_parent_row = hub_db.get_run(req.parent_run_id) if req.parent_run_id else None
+    is_worker_caller = (
+        (caller_worker_row is not None and str(caller_worker_row.get("origin") or "delegated") == "delegated")
+        or (explicit_parent_row is not None and str(explicit_parent_row.get("origin") or "delegated") == "delegated")
+        or (
+            not req.resume_run_id
+            and parent_row is not None
+            and str(parent_row.get("origin") or "delegated") == "delegated"
+        )
+    )
+    if is_worker_caller and not bool(guardrails.get("allow_worker_subdelegation", False)):
+        raise GuardrailError(
+            "Maximum delegation depth / Hub-and-Spoke policy: delegated workers cannot spawn sub-delegations. "
+            "Return your result or report a blocker to the Director via `pm msg send --to parent`."
+        )
 
     run_id = short_id("run_")
     effective_root = root_run_id or run_id
@@ -936,6 +978,22 @@ async def _wait_for_slot(
     try:
         while True:
             wake_ev.clear()
+            # Pre-slot paid-API spend protection check so capped/disabled queued runs never acquire a slot or enter `starting`
+            if prepared.billing_type == "api":
+                fresh_roster = await asyncio.to_thread(load_roster)
+                paid_state = await asyncio.to_thread(get_paid_api_protection_state, roster=fresh_roster, db=db)
+                if (not paid_state["allow_paid_api_delegation"] and not prepared.request.allow_paid_api) or paid_state["daily_cap_reached"]:
+                    cap_msg = (
+                        f"Paid API spend protection stopped queued launch (${paid_state['spent_today_usd']:.2f} / "
+                        f"${paid_state['max_daily_paid_api_usd']:.2f} USD daily cap)."
+                    )
+                    _, did_stop = await asyncio.to_thread(db.claim_run_kill, run_id, cap_msg)
+                    if did_stop:
+                        await asyncio.to_thread(
+                            db.append_event, run_id, "warning", cap_msg, {**paid_state, "paid_api_cutoff": True}
+                        )
+                    return False, "status:killed"
+
             acquired, reason = await asyncio.to_thread(
                 db.try_acquire_run_slot,
                 run_id,
@@ -1032,6 +1090,22 @@ async def _execute_single_attempt(
         budget = await asyncio.to_thread(hub_db.get_tree_budget_status, root_run_id)
         if stopped := await _stop_before_launch(hub_db, run_id, budget):
             return stopped, None
+
+        if prepared.billing_type == "api":
+            fresh_roster = await asyncio.to_thread(load_roster)
+            paid_state = await asyncio.to_thread(get_paid_api_protection_state, roster=fresh_roster, db=hub_db)
+            if (not paid_state["allow_paid_api_delegation"] and not prepared.request.allow_paid_api) or paid_state["daily_cap_reached"]:
+                cap_msg = (
+                    f"Paid API spend protection stopped launch (${paid_state['spent_today_usd']:.2f} / "
+                    f"${paid_state['max_daily_paid_api_usd']:.2f} USD daily cap)."
+                )
+                row, did_stop = await asyncio.to_thread(hub_db.claim_run_kill, run_id, cap_msg)
+                if did_stop:
+                    await asyncio.to_thread(
+                        hub_db.append_event, run_id, "warning", cap_msg, {**paid_state, "paid_api_cutoff": True}
+                    )
+                if row:
+                    return row, None
 
         # 2. Provision deferred worktree during `starting`, verifying cancellation & branch consistency
         if prepared.needs_worktree_creation and prepared.project_dir is not None:
@@ -2287,6 +2361,7 @@ def dispatch_async_via_daemon(
         "max_budget_usd": req.max_budget_usd,
         "autonomy_profile": req.autonomy_profile,
         "auto_retry_on_recoverable_failure": req.auto_retry_on_recoverable_failure,
+        "allow_paid_api": bool(req.allow_paid_api),
     }
     token = get_or_create_auth_token()
     try:

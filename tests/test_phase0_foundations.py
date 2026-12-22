@@ -217,6 +217,7 @@ def test_batched_live_metrics_flush_persists_live_costs_for_api_and_cli(tmp_path
         project_path=str(proj_dir),
         isolation="readonly",
         role_name="qa",
+        allow_paid_api=True,
     )
     result = asyncio.run(execute_delegation(req, db=db))
     assert result["status"] == "done"

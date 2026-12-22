@@ -623,6 +623,7 @@ class HubDB:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_resolution ON runs(resolution_status)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_worktree ON runs(worktree_path)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(provider_session_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_billing_started ON runs(billing_type, started_at)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_resumed_from ON runs(resumed_from_run_id)")
             # Migrate legacy failed/killed runs that were previously parked in `done` before `resolve_failed_run` existed
             conn.execute(
@@ -673,6 +674,51 @@ class HubDB:
                         now,
                     ),
                 )
+            self._init_lessons_fts(conn)
+
+    def _init_lessons_fts(self, conn: sqlite3.Connection) -> None:
+        """Initialize idempotent SQLite FTS5 index & sync triggers on `lessons` (with safe fallback)."""
+        self._fts5_available = False
+        try:
+            conn.executescript(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS lessons_fts USING fts5(
+                    lesson_id UNINDEXED,
+                    title,
+                    root_cause,
+                    rule_snippet,
+                    tokenize='unicode61 remove_diacritics 2'
+                );
+
+                CREATE TRIGGER IF NOT EXISTS trg_lessons_ai AFTER INSERT ON lessons BEGIN
+                    INSERT INTO lessons_fts(lesson_id, title, root_cause, rule_snippet)
+                    VALUES (new.id, new.title, new.root_cause, new.rule_snippet);
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS trg_lessons_ad AFTER DELETE ON lessons BEGIN
+                    DELETE FROM lessons_fts WHERE lesson_id = old.id;
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS trg_lessons_au AFTER UPDATE ON lessons BEGIN
+                    DELETE FROM lessons_fts WHERE lesson_id = old.id;
+                    INSERT INTO lessons_fts(lesson_id, title, root_cause, rule_snippet)
+                    VALUES (new.id, new.title, new.root_cause, new.rule_snippet);
+                END;
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO lessons_fts(lesson_id, title, root_cause, rule_snippet)
+                SELECT l.id, l.title, l.root_cause, l.rule_snippet
+                FROM lessons l
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM lessons_fts f WHERE f.lesson_id = l.id
+                )
+                """
+            )
+            self._fts5_available = True
+        except sqlite3.OperationalError:
+            self._fts5_available = False
 
     # --- Projects ---
 
@@ -3326,6 +3372,130 @@ class HubDB:
                 (lesson_id,),
             )
             self._bump_revision(conn)
+
+    def search_lessons(
+        self,
+        query: str = "",
+        *,
+        project_id: str | None = None,
+        include_global: bool = True,
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        """Search global + current-project lessons via FTS5 (strictly isolating private lessons of other projects)."""
+        safe_limit = max(1, min(int(limit or 5), 25))
+        if project_id:
+            if include_global:
+                scope_sql = "(l.project_id = ? OR l.scope = 'global')"
+            else:
+                scope_sql = "(l.project_id = ?)"
+            scope_params: tuple[Any, ...] = (project_id,)
+        else:
+            # Without an explicit project, ONLY return global lessons so private project lessons never leak.
+            scope_sql = "(l.scope = 'global')"
+            scope_params = ()
+
+        tokens = re.findall(r"[0-9A-Za-zÁÉÍÓÚÜÑáéíóúüñ_]{2,}", (query or "").strip())
+        if not tokens:
+            with self.connect() as conn:
+                order_sql = (
+                    "CASE WHEN l.project_id = ? THEN 0 ELSE 1 END, l.created_at DESC"
+                    if project_id
+                    else "l.created_at DESC"
+                )
+                order_params: tuple[Any, ...] = (project_id,) if project_id else ()
+                rows = conn.execute(
+                    f"""
+                    SELECT l.*, p.name AS project_name, p.root_path AS project_root_path
+                    FROM lessons l
+                    JOIN projects p ON p.id = l.project_id
+                    WHERE {scope_sql}
+                    ORDER BY {order_sql}
+                    LIMIT ?
+                    """,
+                    (*scope_params, *order_params, safe_limit),
+                ).fetchall()
+                return [self._format_lesson_row(r, caller_project_id=project_id) for r in rows]
+
+        with self.connect() as conn:
+            if getattr(self, "_fts5_available", False):
+                fts_expr = " OR ".join(f'"{t}"*' for t in tokens[:12])
+                order_sql = (
+                    "CASE WHEN l.project_id = ? THEN 0 ELSE 1 END, bm25(lessons_fts, 0.0, 3.0, 1.5, 2.5) ASC, l.created_at DESC"
+                    if project_id
+                    else "bm25(lessons_fts, 0.0, 3.0, 1.5, 2.5) ASC, l.created_at DESC"
+                )
+                order_params = (project_id,) if project_id else ()
+                try:
+                    rows = conn.execute(
+                        f"""
+                        SELECT l.*, p.name AS project_name, p.root_path AS project_root_path
+                        FROM lessons_fts
+                        JOIN lessons l ON l.id = lessons_fts.lesson_id
+                        JOIN projects p ON p.id = l.project_id
+                        WHERE lessons_fts MATCH ? AND {scope_sql}
+                        ORDER BY {order_sql}
+                        LIMIT ?
+                        """,
+                        (fts_expr, *scope_params, *order_params, safe_limit),
+                    ).fetchall()
+                    return [self._format_lesson_row(r, caller_project_id=project_id) for r in rows]
+                except sqlite3.OperationalError:
+                    pass
+
+            # Safe parameterized LIKE fallback if FTS5 is unavailable
+            like_clauses = " OR ".join(
+                "(l.title LIKE ? OR l.root_cause LIKE ? OR l.rule_snippet LIKE ?)" for _ in tokens[:8]
+            )
+            like_params: list[Any] = []
+            for tok in tokens[:8]:
+                pat = f"%{tok}%"
+                like_params.extend([pat, pat, pat])
+            order_sql = (
+                "CASE WHEN l.project_id = ? THEN 0 ELSE 1 END, l.created_at DESC"
+                if project_id
+                else "l.created_at DESC"
+            )
+            order_params = (project_id,) if project_id else ()
+            rows = conn.execute(
+                f"""
+                SELECT l.*, p.name AS project_name, p.root_path AS project_root_path
+                FROM lessons l
+                JOIN projects p ON p.id = l.project_id
+                WHERE ({like_clauses}) AND {scope_sql}
+                ORDER BY {order_sql}
+                LIMIT ?
+                """,
+                (*like_params, *scope_params, *order_params, safe_limit),
+            ).fetchall()
+            return [self._format_lesson_row(r, caller_project_id=project_id) for r in rows]
+
+    @staticmethod
+    def _format_lesson_row(row: sqlite3.Row, *, caller_project_id: str | None = None) -> dict[str, Any]:
+        d = dict(row)
+        d["applied_to_agents_md"] = bool(d.get("applied_to_agents_md", 0))
+        d["applied_global"] = bool(d.get("applied_global", 0))
+        d["scope"] = d.get("scope") or "project"
+        if d["scope"] == "global" and d.get("project_id") != caller_project_id:
+            d["project_id"] = "global"
+            d["run_id"] = None
+            d["project_name"] = "Global"
+            d["project_root_path"] = ""
+        return d
+
+    def get_paid_api_spend_today_usd(self, *, since_iso: str | None = None) -> float:
+        """Return total paid-API (`billing_type = 'api'`) USD spend active or completed since UTC start of today."""
+        cutoff = since_iso or datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(CASE WHEN cost_usd > 0 THEN cost_usd ELSE 0.0 END), 0.0) AS spent
+                FROM runs
+                WHERE billing_type = 'api'
+                  AND COALESCE(finished_at, execution_started_at, NULLIF(updated_at, ''), started_at) >= ?
+                """,
+                (cutoff,),
+            ).fetchone()
+            return round(float((row["spent"] if row else 0.0) or 0.0), 6)
 
     # --- Mission tree & Usage/Cost analytics ---
 

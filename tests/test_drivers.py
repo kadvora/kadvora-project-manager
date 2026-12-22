@@ -168,11 +168,33 @@ def test_codex_explicit_sandbox_profiles(session_id, profile, mode, isolation, s
 def test_codex_command_resume_and_parsing() -> None:
     drv = get_driver("codex")
     cmd = drv.build_command(_spec("codex", model="gpt-6.3-astra", isolation="readonly"))
-    assert cmd[:5] == ["codex", "exec", "--sandbox", "read-only", "--json"]
+    assert cmd[:10] == [
+        "codex",
+        "exec",
+        "--sandbox",
+        "read-only",
+        "--no-subagents",
+        "--disable",
+        "multi_agent",
+        "--disable",
+        "multi_agent_v2",
+        "--json",
+    ]
     assert "gpt-6.3-astra" in cmd
 
     res_cmd = drv.build_command(_spec("codex", model="gpt-6.3-astra", resume_session_id="thr_99"))
-    assert res_cmd[:5] == ["codex", "exec", "--approve-for-me", "resume", "thr_99"]
+    assert "--no-subagents" not in res_cmd
+    assert res_cmd[:9] == [
+        "codex",
+        "exec",
+        "--approve-for-me",
+        "--disable",
+        "multi_agent",
+        "--disable",
+        "multi_agent_v2",
+        "resume",
+        "thr_99",
+    ]
 
     evs = drv.parse_line(
         json.dumps(

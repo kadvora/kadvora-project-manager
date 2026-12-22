@@ -17,7 +17,7 @@ DEFAULT_DATA_DIR = Path.home() / ".local" / "share" / "kadvora-pm"
 
 DEFAULT_ROSTER: dict[str, Any] = {
     "guardrails": {
-        "max_depth": 2,
+        "max_depth": 1,
         "max_runs_per_tree": 8,
         "max_concurrent_runs": 3,
         "max_concurrent_per_provider": 2,
@@ -27,6 +27,10 @@ DEFAULT_ROSTER: dict[str, Any] = {
         "default_stall_timeout_seconds": 300,
         "default_autonomy_profile": "project_autonomous",
         "auto_resolve_matching_failures": True,
+        "allow_worker_subdelegation": False,
+        "allow_paid_api_delegation": False,
+        "max_daily_paid_api_usd": 2.0,
+        "retired_models": ["gpt-6.2-sol"],
     },
     "providers": {
         "agy": {
@@ -45,6 +49,10 @@ DEFAULT_ROSTER: dict[str, Any] = {
                 "gemini-4-neon-high",
                 "gemini-4-neon-medium",
                 "gemini-4-neon-low",
+                "gemini-helium-xhigh",
+                "gemini-helium-high",
+                "gemini-helium-medium",
+                "gemini-helium-low",
                 "gemini-4-hydrogen-high",
                 "gemini-4-hydrogen-medium",
                 "gemini-4-hydrogen-low",
@@ -59,8 +67,8 @@ DEFAULT_ROSTER: dict[str, Any] = {
             "strengths": [
                 "Architecture & deep analysis (Gemini 4 Carbon)",
                 "Daily development & UI (Gemini 4 Neon High/XHigh)",
-                "Fast, quota-efficient execution (Gemini 4 Hydrogen) + Orchestrator",
-                "Included partner models (Claude Opus 5.5 / Sonnet 5.5)",
+                "Fast, quota-efficient execution (Gemini 4 Hydrogen / Helium) + Orchestrator",
+                "Included partner models (Claude Opus 5.5 / Sonnet 5.5 when third-party pool has quota)",
             ],
         },
         "codex": {
@@ -71,10 +79,10 @@ DEFAULT_ROSTER: dict[str, Any] = {
             "monthly_subscription_usd": 100.0,
             "default_model": "gpt-6.3-astra",
             "default_effort": "high",
-            "models": ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"],
+            "models": ["gpt-6.3-astra", "gpt-6-luna"],
             "strengths": [
-                "General orchestration & complex reasoning (gpt-6.3-astra)",
-                "Independent debugging & code review",
+                "Backend, complex reasoning & debugging (gpt-6.3-astra)",
+                "Independent cross-family code & security review",
             ],
         },
         "claude": {
@@ -387,6 +395,10 @@ def detect_providers(
             # "auto"
             available = installed
 
+        raw_billing = pcfg.get("billing")
+        default_billing = "subscription" if (is_cli and pid != "opencode") else "api"
+        resolved_billing = str(raw_billing) if raw_billing in ("subscription", "api") else default_billing
+
         results.append(
             ProviderStatus(
                 id=pid,
@@ -397,7 +409,7 @@ def detect_providers(
                 enabled_setting=enabled_setting,
                 binary_path=binary_path,
                 version=version,
-                billing=str(pcfg.get("billing", "subscription" if is_cli else "api")),
+                billing=resolved_billing,
                 subscription_label=str(pcfg.get("subscription_label", "")),
                 monthly_subscription_usd=float(pcfg.get("monthly_subscription_usd", 0.0) or 0.0),
                 default_model=str(pcfg.get("default_model", "")),

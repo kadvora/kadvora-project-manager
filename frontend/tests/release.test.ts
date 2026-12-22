@@ -26,3 +26,40 @@ test("unknown API cost is distinct from a confirmed zero and an estimate", () =>
   assert.match(line("reported"), /\$0\.0000/);
   assert.match(line("estimated_api"), /est/i);
 });
+
+test("demo guardrails match backend defaults and exclude retired models from demo catalog", async () => {
+  const roster = await demoApi.getRoster();
+  assert.equal(roster.guardrails.max_depth, 1);
+  assert.equal(roster.guardrails.allow_worker_subdelegation, false);
+  assert.equal(roster.guardrails.allow_paid_api_delegation, false);
+  assert.equal(roster.guardrails.max_daily_paid_api_usd, 2.0);
+  assert.deepEqual(roster.retired_models, ["gpt-6.2-sol"]);
+  assert.equal(roster.paid_api_protection?.effective_allowed, false);
+  for (const provider of roster.providers) {
+    assert.ok(!provider.models.includes("gpt-6.2-sol"), `${provider.id} must not list retired gpt-6.2-sol`);
+  }
+  for (const run of await demoApi.getRuns()) {
+    assert.notEqual(run.model, "gpt-6.2-sol");
+  }
+  await assert.rejects(
+    () =>
+      demoApi.createRun({
+        project_path: "/workspace/acme-checkout",
+        provider: "openrouter",
+        prompt: "audit",
+        task_title: "Blocked paid API run in demo",
+      }),
+    /disabled by default/i,
+  );
+  await assert.rejects(
+    () =>
+      demoApi.createRun({
+        project_path: "/workspace/acme-checkout",
+        provider: "codex",
+        model: "gpt-6.2-sol",
+        prompt: "retired",
+        task_title: "Blocked retired model in demo",
+      }),
+    /retired/i,
+  );
+});

@@ -20,6 +20,41 @@ from .config import get_config_dir, get_data_dir, get_repo_root, parse_dotenv_fi
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 4310
+SYSTEMD_USER_UNIT = "kadvora-pm.service"
+
+
+def _systemd_user_unit_installed(port: int = DEFAULT_PORT) -> bool:
+    """Return True when kadvora-pm.service is installed for the default port outside pytest."""
+    if port != DEFAULT_PORT or os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    if not shutil.which("systemctl"):
+        return False
+    unit_path = Path.home() / ".config" / "systemd" / "user" / SYSTEMD_USER_UNIT
+    return unit_path.exists()
+
+
+def _build_runtime_env() -> dict[str, str]:
+    """Build clean daemon environment with stripped PM_* vars, local CLI PATHs, and parsed .env."""
+    repo = get_repo_root()
+    env = strip_pm_env()
+    extra_bins = [
+        Path.home() / ".local" / "share" / "fnm" / "aliases" / "default" / "bin",
+        Path.home() / ".local" / "bin",
+    ]
+    path_parts = [str(p) for p in extra_bins if p.exists()]
+    cur_path = env.get("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    for part in cur_path.split(":"):
+        if part and part not in path_parts:
+            path_parts.append(part)
+    env["PATH"] = ":".join(path_parts)
+
+    for env_path in (get_config_dir(create=False) / ".env", repo / ".env"):
+        for k, v in parse_dotenv_file(env_path).items():
+            if k.startswith("PM_"):
+                continue
+            if v:
+                env.setdefault(k, v)
+    return env
 
 
 def get_pid_file(port: int = DEFAULT_PORT) -> Path:
@@ -150,12 +185,34 @@ def build_frontend() -> None:
 
 
 def stop_server(port: int = DEFAULT_PORT) -> dict[str, Any]:
-    """Stop any running Kadvora Project Manager server on `port` cleanly (including Ctrl+Z suspended ones)."""
+    """Stop any running Kadvora Project Manager server on `port` cleanly (including systemd --user or Ctrl+Z)."""
+    pids_before = _find_uvicorn_pids(port)
+    systemd_stopped = False
+    if _systemd_user_unit_installed(port):
+        try:
+            proc_sd = subprocess.run(
+                ["systemctl", "--user", "stop", SYSTEMD_USER_UNIT],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            systemd_stopped = proc_sd.returncode == 0 and bool(pids_before)
+        except (subprocess.SubprocessError, OSError):
+            pass
+
     pids = _find_uvicorn_pids(port)
     pid_file = get_pid_file(port)
 
     if not pids:
         pid_file.unlink(missing_ok=True)
+        if systemd_stopped:
+            return {
+                "stopped": True,
+                "pids": pids_before,
+                "port": port,
+                "message": f"Server stopped on port {port} via systemd (PID {', '.join(map(str, pids_before))}).",
+            }
         return {"stopped": False, "pids": [], "port": port, "message": f"No active server running on port {port}."}
 
     for pid in pids:
@@ -216,6 +273,39 @@ def start_server(
     if build or not static_index.exists():
         build_frontend()
 
+    if _systemd_user_unit_installed(port) and not reload and host == DEFAULT_HOST:
+        # Stop any legacy non-systemd uvicorn instance before systemd binds the port
+        stop_server(port)
+        try:
+            proc_ctl = subprocess.run(
+                ["systemctl", "--user", "restart", SYSTEMD_USER_UNIT],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            ctl_ok = proc_ctl.returncode == 0
+        except (subprocess.SubprocessError, OSError):
+            ctl_ok = False
+        if ctl_ok:
+            deadline_sd = time.monotonic() + 6.0
+            healthy_sd = False
+            while time.monotonic() < deadline_sd:
+                if _health_check(host, port):
+                    healthy_sd = True
+                    break
+                time.sleep(0.2)
+            pids_sd = _find_uvicorn_pids(port)
+            if healthy_sd:
+                return {
+                    "running": True,
+                    "healthy": True,
+                    "pid": pids_sd[0] if pids_sd else 0,
+                    "url": f"http://{host}:{port}",
+                    "log_path": str(get_log_file(port)),
+                    "managed_by": "systemd",
+                }
+
     # Stop any existing instance on this port first
     stop_server(port)
 
@@ -224,13 +314,7 @@ def start_server(
     pid_file = get_pid_file(port)
     log_file = get_log_file(port)
 
-    env = strip_pm_env()
-    for env_path in (get_config_dir(create=False) / ".env", repo / ".env"):
-        for k, v in parse_dotenv_file(env_path).items():
-            if k.startswith("PM_"):
-                continue
-            if v:
-                env.setdefault(k, v)
+    env = _build_runtime_env()
 
     uvicorn_bin = repo / ".venv" / "bin" / "uvicorn"
     if uvicorn_bin.exists():
@@ -356,3 +440,46 @@ def read_server_logs(port: int = DEFAULT_PORT, lines: int = 50) -> str:
         return "\n".join(all_lines[-max(1, lines) :])
     except OSError as exc:
         return f"(Could not read {log_file}: {exc})"
+
+
+def run_foreground_daemon(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
+    """Entrypoint for `systemd --user`: loads .env, reconciles orphan runs, logs to hub.log, and execs uvicorn."""
+    repo = get_repo_root()
+    data_dir = get_data_dir()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    pid_file = get_pid_file(port)
+    log_file = get_log_file(port)
+    env = _build_runtime_env()
+
+    with contextlib.suppress(Exception):
+        from .runner import reconcile_orphan_runs
+
+        reconcile_orphan_runs()
+
+    pid_file.write_text(str(os.getpid()), encoding="utf-8")
+    uvicorn_bin = repo / ".venv" / "bin" / "uvicorn"
+    cmd = [str(uvicorn_bin)] if uvicorn_bin.exists() else [sys.executable, "-m", "uvicorn"]
+    cmd.extend(
+        [
+            "kadvora_pm.api:app",
+            "--host",
+            host,
+            "--port",
+            str(port),
+            "--timeout-graceful-shutdown",
+            "2",
+        ]
+    )
+
+    os.chdir(str(repo))
+    log_fd = os.open(str(log_file), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    os.write(log_fd, f"\n--- [kadvora-pm systemd] Starting on http://{host}:{port} ---\n".encode())
+    os.dup2(log_fd, 1)
+    os.dup2(log_fd, 2)
+    if log_fd > 2:
+        os.close(log_fd)
+    os.execvpe(cmd[0], cmd, env)
+
+
+if __name__ == "__main__":
+    run_foreground_daemon()

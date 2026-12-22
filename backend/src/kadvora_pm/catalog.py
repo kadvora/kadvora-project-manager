@@ -57,16 +57,19 @@ CREATOR_TO_VENDOR: dict[str, str] = {
 }
 
 _MINOR_VER_HYPHEN_RE = re.compile(r"([a-z])-(\d+)-(\d+)(?=-|$)")
+_ALNUM_MINOR_HYPHEN_RE = re.compile(r"([a-z]\d)-(\d+)(?=-|$)")
 _V_MINOR_HYPHEN_RE = re.compile(r"(^|[/-])v(\d+)-(\d+)(?=-|$)")
+_DATE_SNAPSHOT_RE = re.compile(r"-\d{4}(?=-(?:none|minimal|low|medium|high|xhigh|max)$|$)")
 _CATALOG_MEMO: tuple[str, int, dict[str, Any]] | None = None
 _REFRESH_LOCK = threading.Lock()
 
 
 def normalize_version_key(identifier: str) -> str:
-    """Normalize minor version separators (`claude-opus-5-5` -> `5.5`, `deepseek-v4-1-flash` -> `v4.1`) without crossing versions."""
+    """Normalize minor version separators (`claude-opus-5-5` -> `5.5`, `deepseek-v4-1` -> `v4.1`, `kimi-k3-1` -> `k3.1`)."""
     low = (identifier or "").strip().lower()
     step1 = _V_MINOR_HYPHEN_RE.sub(r"\1v\2.\3", low)
-    return _MINOR_VER_HYPHEN_RE.sub(r"\1-\2.\3", step1)
+    step2 = _ALNUM_MINOR_HYPHEN_RE.sub(r"\1.\2", step1)
+    return _MINOR_VER_HYPHEN_RE.sub(r"\1-\2.\3", step2)
 
 
 def get_catalog_path() -> Path:
@@ -320,22 +323,23 @@ def _fetch_artificial_analysis_records(
     api_key: str,
     *,
     prefer_pro: bool = False,
-) -> tuple[dict[str, dict[str, Any]], str]:
+) -> tuple[dict[str, dict[str, Any]], str, int]:
     """Fetch paginated Artificial Analysis v2 records (defaults to Free Tier `/api/v2/language/models/free`)."""
     headers = {"x-api-key": api_key, "Accept": "application/json"}
     endpoint = AA_PRO_MODELS_URL if prefer_pro else AA_FREE_MODELS_URL
     tier_used = "pro" if prefer_pro else "free"
 
     records: dict[str, dict[str, Any]] = {}
+    unique_slugs: set[str] = set()
     page = 1
-    max_pages = 10
+    max_pages = 25
     completed_pagination = False
     while page <= max_pages:
-        resp = client.get(endpoint, headers=headers, params={"page": page, "page_size": 100})
+        resp = client.get(endpoint, headers=headers, params={"page": page, "page_size": 200})
         if resp.status_code == 403 and endpoint == AA_PRO_MODELS_URL:
             endpoint = AA_FREE_MODELS_URL
             tier_used = "free"
-            resp = client.get(endpoint, headers=headers, params={"page": page, "page_size": 100})
+            resp = client.get(endpoint, headers=headers, params={"page": page, "page_size": 200})
         if resp.status_code in {301, 302, 303, 307, 308}:
             # Never follow redirects that could forward x-api-key across origins
             raise ValueError("redirect_blocked")
@@ -375,6 +379,11 @@ def _fetch_artificial_analysis_records(
                 "coding_index",
                 "livecodebench",
             )
+            engineering_idx = _extract_aa_metric(
+                evals,
+                "artificial_analysis_engineering_index",
+                "engineering_index",
+            )
             intel_idx = _extract_aa_metric(
                 evals,
                 "artificial_analysis_intelligence_index",
@@ -397,19 +406,26 @@ def _fetch_artificial_analysis_records(
                 "name": str(item.get("name") or slug),
                 "creator": creator_name,
                 "coding_index": coding_idx,
+                "engineering_index": engineering_idx,
                 "intelligence_index": intel_idx,
                 "agentic_index": agentic_idx,
                 "output_tokens_per_second": tps,
                 "price_1m_input": _safe_float(pricing.get("price_1m_input_tokens")),
                 "price_1m_output": _safe_float(pricing.get("price_1m_output_tokens")),
             }
+            unique_slugs.add(slug)
             norm_slug = normalize_version_key(slug)
             records[norm_slug] = rec
             if vendor:
                 records[normalize_version_key(f"{vendor}/{slug}")] = rec
 
-        has_more = bool(body.get("has_more")) if isinstance(body, dict) else False
-        total_pages = int(body.get("total_pages") or 1) if isinstance(body, dict) else 1
+        pag = (
+            body.get("pagination")
+            if isinstance(body, dict) and isinstance(body.get("pagination"), dict)
+            else (body if isinstance(body, dict) else {})
+        )
+        has_more = bool(pag.get("has_more"))
+        total_pages = int(pag.get("total_pages") or 1)
         if not has_more and page >= total_pages:
             completed_pagination = True
             break
@@ -420,7 +436,7 @@ def _fetch_artificial_analysis_records(
     if not records:
         raise ValueError("empty_catalog")
 
-    return records, tier_used
+    return records, tier_used, len(unique_slugs)
 
 
 def _classify_safe_sync_error(exc: Exception) -> str:
@@ -538,14 +554,14 @@ def refresh_model_catalog(*, force: bool = False, timeout_seconds: float = 8.0) 
                     prefer_pro = read_hub_only_secret("ARTIFICIAL_ANALYSIS_TIER").lower() == "pro"
                     try:
                         with httpx.Client(timeout=timeout_seconds, follow_redirects=False) as aa_client:
-                            aa_records, tier_used = _fetch_artificial_analysis_records(
+                            aa_records, tier_used, aa_unique_count = _fetch_artificial_analysis_records(
                                 aa_client, aa_key, prefer_pro=prefer_pro
                             )
                         next_cat["artificial_analysis"] = aa_records
                         next_cat["sources"]["artificial_analysis"] = {
                             "status": "live",
                             "updated_at": now_iso,
-                            "item_count": len(aa_records),
+                            "item_count": aa_unique_count,
                             "tier": tier_used,
                             "key_fp": key_fp,
                             "error": "",
@@ -649,10 +665,37 @@ def lookup_catalog_intelligence(
         ):
             aa_entry = exact_aa
     else:
+        can_vendor = norm_can.split("/", 1)[0] if "/" in norm_can else ""
         tail_slug = norm_can.split("/", 1)[1] if "/" in norm_can else norm_can
-        aa_cand = aa_map.get(norm_can) or aa_map.get(tail_slug)
-        if isinstance(aa_cand, dict):
-            aa_entry = aa_cand
+        exec_clean = norm_exec.removesuffix(":batch").removesuffix(":free").removesuffix(":tee")
+        if pid == "opencode" and "/" in exec_clean:
+            first_seg, rest = exec_clean.split("/", 1)
+            if first_seg in {"lutheos", "openuncensored", "openrouter", "opencode"}:
+                exec_clean = rest
+        exec_tail = exec_clean.split("/", 1)[1] if "/" in exec_clean else exec_clean
+
+        # Check effort-preserved execution slug first (e.g. `gemini-4-neon-high`), then canonical base, then dateless snapshot
+        candidate_keys: list[str] = []
+        for raw_cand in (
+            f"{can_vendor}/{exec_tail}" if can_vendor and exec_tail else "",
+            exec_clean,
+            exec_tail,
+            f"{can_vendor}/{tail_slug}-{ident.fixed_effort}" if can_vendor and ident.fixed_effort else "",
+            f"{tail_slug}-{ident.fixed_effort}" if ident.fixed_effort else "",
+            norm_can,
+            tail_slug,
+        ):
+            if raw_cand and raw_cand not in candidate_keys:
+                candidate_keys.append(raw_cand)
+            dateless = _DATE_SNAPSHOT_RE.sub("", raw_cand) if raw_cand else ""
+            if dateless and dateless not in candidate_keys:
+                candidate_keys.append(dateless)
+
+        for ckey in candidate_keys:
+            cand = aa_map.get(ckey)
+            if isinstance(cand, dict):
+                aa_entry = cand
+                break
 
     return {
         "identity": ident,
@@ -663,6 +706,7 @@ def lookup_catalog_intelligence(
             {
                 "slug": aa_entry.get("aa_slug"),
                 "coding_index": aa_entry.get("coding_index"),
+                "engineering_index": aa_entry.get("engineering_index"),
                 "intelligence_index": aa_entry.get("intelligence_index"),
                 "agentic_index": aa_entry.get("agentic_index"),
                 "output_tokens_per_second": aa_entry.get("output_tokens_per_second"),
@@ -711,6 +755,7 @@ def get_catalog_status_summary(
                     "family": ident.family,
                     "tier": ident.task_tier,
                     "identity_confidence": ident.identity_confidence,
+                    "has_modified_weights": ident.has_modified_weights,
                     "context_window": info["context_window"],
                     "pricing_per_1m": rates,
                     "aa": info["aa"],

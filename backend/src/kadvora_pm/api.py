@@ -1012,25 +1012,52 @@ def create_app(
 
     def _build_catalog_api_response() -> dict[str, Any]:
         from .catalog import get_catalog_status_summary
-        from .routing import is_retired_model
+        from .routing import build_routing_snapshot, is_retired_model
 
+        hub_db = get_db()
         roster = load_roster()
-        pairs: list[tuple[str, str]] = []
-        for p in detect_providers(roster=roster):
-            models = ([p.default_model] if p.default_model else []) + list(p.models or [])
-            for m in models:
+        prov_objs = detect_providers(roster=roster)
+        routing = build_routing_snapshot(roster=roster, providers=prov_objs, db=hub_db)
+        local_stats = hub_db.get_local_model_stats(days=60)
+
+        active_pairs: set[tuple[str, str]] = set()
+        ordered_pairs: list[tuple[str, str]] = []
+        for card in routing.get("model_intelligence") or []:
+            pid_low = str(card.get("provider") or "").lower()
+            mid_str = str(card.get("model") or "")
+            if pid_low and mid_str and not is_retired_model(mid_str, roster=roster):
+                active_pairs.add((pid_low, mid_str))
+                ordered_pairs.append((pid_low, mid_str))
+
+        for p in prov_objs:
+            pid_low = p.id.lower()
+            if p.default_model and not is_retired_model(p.default_model, roster=roster):
+                active_pairs.add((pid_low, p.default_model))
+                ordered_pairs.append((pid_low, p.default_model))
+            for m in p.models or []:
                 if m and not is_retired_model(m, roster=roster):
-                    pairs.append((p.id, m))
-        summary = get_catalog_status_summary(roster_models=pairs)
-        local_stats = get_db().get_local_model_stats(days=60)
+                    if (pid_low, m) in local_stats:
+                        active_pairs.add((pid_low, m))
+                    ordered_pairs.append((pid_low, m))
+
+        summary = get_catalog_status_summary(roster_models=ordered_pairs)
         for entry in summary["models"]:
             key = (entry["provider"].lower(), entry["model"])
+            entry["is_active"] = key in active_pairs
             entry["local"] = local_stats.get(key) or {
                 "sample_size": 0,
                 "confident": False,
                 "first_pass_success_rate": None,
                 "median_equivalent_usd": None,
             }
+
+        summary["models"].sort(
+            key=lambda e: (
+                0 if e.get("is_active") else 1,
+                0 if (e.get("aa") and (e["aa"].get("intelligence_index") is not None or e["aa"].get("output_tokens_per_second") is not None)) else 1,
+                -(int((e.get("local") or {}).get("sample_size") or 0)),
+            )
+        )
         return summary
 
     @app.get("/api/catalog")

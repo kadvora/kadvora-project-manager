@@ -155,33 +155,78 @@ def test_catalog_refresh_uses_aa_free_endpoint_and_isolates_commercial_routes(
             )
         if url == catalog_mod.AA_FREE_MODELS_URL:
             assert kwargs.get("headers", {}).get("x-api-key") == "aa_free_key_ok"
+            req_page = int((kwargs.get("params") or {}).get("page", 1))
+            if req_page == 1:
+                return httpx.Response(
+                    200,
+                    request=req,
+                    json={
+                        "tier": "free",
+                        "pagination": {
+                            "page": 1,
+                            "page_size": 200,
+                            "total_pages": 2,
+                            "has_more": True,
+                        },
+                        "data": [
+                            {
+                                "slug": "gpt-6-3-astra",
+                                "name": "GPT-6.3 Astra",
+                                "model_creator": {"name": "OpenAI"},
+                                "evaluations": {
+                                    "artificial_analysis_intelligence_index": 61.0,
+                                    "artificial_analysis_coding_index": None,
+                                    "artificial_analysis_engineering_index": 65.0,
+                                },
+                                "performance_v3": {"mean_output_tokens_per_second": 52.0},
+                            },
+                            {
+                                "slug": "gemini-4-neon",
+                                "name": "Gemini 4 Neon (Xhigh)",
+                                "model_creator": {"name": "Google"},
+                                "evaluations": {
+                                    "artificial_analysis_intelligence_index": 59.0,
+                                    "artificial_analysis_coding_index": None,
+                                    "artificial_analysis_engineering_index": 63.0,
+                                },
+                                "performance_v3": {"mean_output_tokens_per_second": 131.0},
+                            },
+                        ],
+                    },
+                )
             return httpx.Response(
                 200,
                 request=req,
                 json={
                     "tier": "free",
-                    "has_more": False,
-                    "total_pages": 1,
+                    "pagination": {
+                        "page": 2,
+                        "page_size": 200,
+                        "total_pages": 2,
+                        "has_more": False,
+                    },
                     "data": [
                         {
-                            "slug": "gpt-6-3-astra",
-                            "name": "GPT-6.3 Astra",
-                            "model_creator": {"name": "OpenAI"},
+                            "slug": "gemini-4-neon-high",
+                            "name": "Gemini 4 Neon (High)",
+                            "model_creator": {"name": "Google"},
                             "evaluations": {
-                                "artificial_analysis_intelligence_index": 86.4,
-                                "artificial_analysis_coding_index": 88.9,
+                                "artificial_analysis_intelligence_index": 57.0,
+                                "artificial_analysis_coding_index": None,
+                                "artificial_analysis_engineering_index": 61.0,
                             },
-                            "performance_v3": {"mean_output_tokens_per_second": 94.0},
+                            "performance_v3": {"mean_output_tokens_per_second": 127.0},
                         },
                         {
                             "slug": "deepseek-v4-1-flash",
-                            "name": "DeepSeek V4.1 Flash",
+                            "name": "DeepSeek V4.1 Flash 1214 (Max)",
                             "model_creator": {"name": "DeepSeek"},
                             "evaluations": {
-                                "artificial_analysis_intelligence_index": 73.8,
-                                "artificial_analysis_coding_index": 76.4,
+                                "artificial_analysis_intelligence_index": 38.0,
+                                "artificial_analysis_coding_index": None,
+                                "artificial_analysis_engineering_index": 41.0,
                             },
-                            "performance_v3": {"mean_output_tokens_per_second": 195.0},
+                            "performance_v3": {"mean_output_tokens_per_second": 228.0},
                         },
                     ],
                 },
@@ -191,18 +236,35 @@ def test_catalog_refresh_uses_aa_free_endpoint_and_isolates_commercial_routes(
     monkeypatch.setattr(httpx.Client, "get", fake_get)
 
     cat = catalog_mod.refresh_model_catalog(force=True)
-    # Strictly queries AA Free Tier endpoint (/api/v2/language/models/free), never Pro by default
+    # Strictly queries AA Free Tier endpoint (/api/v2/language/models/free) across all paginated pages
     assert catalog_mod.AA_FREE_MODELS_URL in requested_urls
     assert catalog_mod.AA_PRO_MODELS_URL not in requested_urls
     assert cat["sources"]["models_dev"]["status"] == "live"
     assert cat["sources"]["openrouter"]["status"] == "live"
     assert cat["sources"]["artificial_analysis"]["status"] == "live"
     assert cat["sources"]["artificial_analysis"]["tier"] == "free"
+    assert cat["sources"]["artificial_analysis"]["item_count"] == 4
 
-    # Codex GPT-6.3-Astra gets models.dev pricing + AA Free indexes
+    # Codex GPT-6.3-Astra gets models.dev pricing + AA Free Intelligence & Engineering indexes
     astra_info = catalog_mod.lookup_catalog_intelligence("codex", "gpt-6.3-astra", catalog=cat)
     assert astra_info["pricing"]["input"] == 8.0
-    assert astra_info["aa"]["coding_index"] == 88.9
+    assert astra_info["aa"]["intelligence_index"] == 61.0
+    assert astra_info["aa"]["engineering_index"] == 65.0
+
+    # Effort-suffixed AGY model resolves to its exact High AA slug (57/61) from page 2, while Xhigh falls back to base (59/63)
+    neon_high = catalog_mod.lookup_catalog_intelligence("agy", "gemini-4-neon-high", catalog=cat)
+    neon_xhigh = catalog_mod.lookup_catalog_intelligence("agy", "gemini-4-neon-xhigh", catalog=cat)
+    assert neon_high["aa"]["intelligence_index"] == 57.0
+    assert neon_high["aa"]["engineering_index"] == 61.0
+    assert neon_xhigh["aa"]["intelligence_index"] == 59.0
+
+    # Dated snapshot slug (`deepseek-v4.1-flash-1214`) resolves cleanly to AA's `deepseek-v4-1-flash`
+    ds_dated = catalog_mod.lookup_catalog_intelligence(
+        "openrouter", "deepseek/deepseek-v4.1-flash-1214", catalog=cat
+    )
+    assert ds_dated["aa"]["intelligence_index"] == 38.0
+    assert ds_dated["aa"]["engineering_index"] == 41.0
+    assert ds_dated["aa"]["output_tokens_per_second"] == 228.0
 
     # OpenRouter uses exact OpenRouter marketplace rate ($0.22/$0.88), while Lutheos abliterated
     # keeps its own contractual fallback rate ($0.10/$0.40) and NEVER inherits stock AA benchmarks!

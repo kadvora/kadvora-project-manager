@@ -417,6 +417,8 @@ export interface CatalogModelEntry {
   family: string;
   tier: "architecture_deep" | "coding_standard" | "mechanical_light" | string;
   identity_confidence: "exact" | "canonical" | "unresolved" | string;
+  is_active?: boolean;
+  has_modified_weights?: boolean;
   context_window?: number | null;
   pricing_per_1m?: {
     input: number;
@@ -427,6 +429,7 @@ export interface CatalogModelEntry {
   aa?: {
     slug?: string | null;
     coding_index?: number | null;
+    engineering_index?: number | null;
     intelligence_index?: number | null;
     agentic_index?: number | null;
     output_tokens_per_second?: number | null;
